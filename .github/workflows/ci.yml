@@ -1,10 +1,9 @@
 name: CI
 
+# Not run for a push or a pull request. The release workflow calls this for the
+# tagged commit, and that is the only time it runs; `make ci` is what checks a
+# commit before it is pushed.
 on:
-  push:
-    branches: [main]
-  pull_request:
-  # The release workflow runs all of this for the tagged commit.
   workflow_call:
 
 # Jobs that need more say so.

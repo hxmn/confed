@@ -13,8 +13,8 @@ permissions:
 
 jobs:
   # All of CI — every system's tests, lints, MSRV, audit, licences — for the
-  # tagged commit itself: nothing irrevocable happens unless it passes. The
-  # same workflow, not a part of it repeated, so the two cannot disagree.
+  # tagged commit itself: nothing irrevocable happens unless it passes. This
+  # is the only place it runs: no push or pull request is checked on GitHub.
   ci:
     uses: ./.github/workflows/ci.yml
     permissions:

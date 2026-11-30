@@ -9,7 +9,6 @@
 Edit pages in your editor, review them in git, sync them like git —
 or hand the whole space to an AI agent.
 
-[![CI](https://github.com/hxmn/confed/actions/workflows/ci.yml/badge.svg)](https://github.com/hxmn/confed/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/tag/hxmn/confed?label=release&sort=semver&color=brightgreen)](https://github.com/hxmn/confed/blob/main/CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
 [![Rust](https://img.shields.io/badge/rust-1.89%2B-orange?logo=rust&logoColor=white)](https://www.rust-lang.org)
@@ -240,7 +239,7 @@ implementation plan in [docs/plan](https://github.com/hxmn/confed/blob/main/docs
 ```bash
 make            # list the available tasks
 make test       # unit, wiremock and scenario tests
-make ci         # everything the CI pipeline runs — green here means green there
+make ci         # what a release is checked with — run it before you push
 ```
 
 Eight crates, dependencies flowing one way:

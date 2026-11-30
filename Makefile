@@ -1,7 +1,8 @@
 # confed — common development tasks.
 #
-# `make` on its own lists the targets. `make ci` runs everything the GitHub
-# Actions workflow runs, so a green `make ci` means a green pipeline.
+# `make` on its own lists the targets. `make ci` runs what the release workflow
+# checks a tagged commit with. Nothing on GitHub checks a push or a pull
+# request, so run it before pushing.
 
 CARGO ?= cargo
 MSRV  ?= 1.89.0
@@ -109,9 +110,9 @@ deny:
 		|| { echo "cargo-deny is not installed: cargo install cargo-deny"; exit 127; }
 	$(CARGO) deny check
 
-## ci: everything the CI pipeline runs
+## ci: what a release is checked with; run it before pushing
 ci: fmt-check lint doc test
-	@echo 'ok — CI also runs "make msrv", "make audit" and "make deny"'
+	@echo 'ok — a release is also checked with "make msrv", "make audit" and "make deny"'
 
 # ----------------------------------------------------------------- tidying --
 

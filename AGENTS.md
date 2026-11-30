@@ -78,10 +78,17 @@ Every change that reaches the binary is a release:
    its own directory. A test fails if the copy is stale.
 4. `make ci`, commit, tag `vX.Y.Z`, push the commit and the tag.
 
-Pushing the tag runs `.github/workflows/release.yml`, which builds `confed` for Linux
-(x86_64, aarch64), macOS (x86_64, aarch64) and Windows (x86_64), and attaches the
-archives and their SHA-256 sums to a GitHub release whose notes are the version's
-`CHANGELOG.md` section.
+Pushing the tag runs `.github/workflows/release.yml`, which checks the tagged commit
+(`ci.yml`: the tests on Linux, macOS and Windows, the lints, the minimum Rust version,
+the audits), builds `confed` for Linux (x86_64, aarch64), macOS (x86_64, aarch64) and
+Windows (x86_64), and attaches the archives and their SHA-256 sums to a GitHub release
+whose notes are the version's `CHANGELOG.md` section.
+
+That is the only time GitHub runs the checks: a push to `main` and a pull request are
+not checked there. `make ci` before pushing is all that checks `main`, and it runs on
+one system — a failure that only macOS or Windows shows is first seen at the tag. To
+try a commit on all three before tagging it, run the release workflow by hand (Actions
+→ Release → Run workflow): it checks and builds without releasing.
 
 ### crates.io
 
