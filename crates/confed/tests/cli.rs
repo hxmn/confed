@@ -3144,6 +3144,23 @@ async fn status_counts_attachments_waiting_to_be_pushed() {
     assert!(stdout(&short).contains("+1 attachment"), "{}", stdout(&short));
 }
 
+/// A page file moved by hand is not "in sync": status names the move.
+#[tokio::test]
+async fn status_names_a_file_moved_by_hand() {
+    let server = dc_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(exit_code(&init(dir.path(), &server)), 0);
+    assert_eq!(exit_code(&run(confed_authed(dir.path(), &["pull"]))), 0);
+    std::fs::rename(dir.path().join(CHILD_FILE), dir.path().join("Moved.md")).unwrap();
+
+    let output = run(confed(dir.path(), &["status"]));
+    let text = stdout(&output);
+    assert!(!text.contains("Everything is in sync"), "{text}");
+    assert!(text.contains("Moved locally") && text.contains(CHILD_FILE), "{text}");
+    let output = run(confed(dir.path(), &["status", "--json"]));
+    assert_eq!(envelope(&output, "status")["result"]["clean"], json!(false));
+}
+
 /// A path that names no page is exit 6 for export, as for pull and push.
 #[tokio::test]
 async fn exporting_a_path_that_names_no_page_is_not_found() {

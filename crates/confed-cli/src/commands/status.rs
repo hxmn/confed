@@ -111,7 +111,7 @@ fn render(ctx: &Context, args: &StatusArgs, scan: Scan) -> Result<Output> {
         .pages
         .iter()
         .zip(&attachments)
-        .filter(|(p, &a)| p.state != PageState::Unchanged || a > 0)
+        .filter(|(p, &a)| p.state != PageState::Unchanged || a > 0 || p.moved_from.is_some())
         .map(|(p, _)| p)
         .collect();
 
@@ -313,6 +313,30 @@ fn render_long(
             }
             let _ = writeln!(out, "{line}");
         }
+    }
+
+    // A file moved by hand whose content is as it was: in no section above,
+    // but not where pull would put it.
+    let moved: Vec<&PageStatus> = scan
+        .pages
+        .iter()
+        .filter(|p| p.state == PageState::Unchanged && p.moved_from.is_some())
+        .collect();
+    if !moved.is_empty() {
+        any = true;
+        let _ = writeln!(out, "\n{}", style.yellow("Moved locally"));
+        for page in moved {
+            let from = page.moved_from.as_deref().unwrap_or_default();
+            let _ =
+                writeln!(out, "  {}  {}", display_path(page), style.dim(&format!("(was {from})")));
+        }
+        let _ = writeln!(
+            out,
+            "{}",
+            style.dim(
+                "  the page's place on the server is unchanged; `confed mv` moves a page there too"
+            )
+        );
     }
 
     let tampered: Vec<&PageStatus> =
