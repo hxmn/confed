@@ -188,7 +188,7 @@ write a link as `<https://…>` or `[label](https://…)`. The full mapping in b
 | `status` | its block kept as a ` ```confluence ` fence (the colour has no Markdown form) |
 | dates (`<time>`) | their block kept as a ` ```confluence ` fence (a plain date would go back as text) |
 | images and links to attachments | `![alt](.Page/file.png)`; a `%` or `#` in the file name is written `%25` / `%23`, and any path into the sidecar is read back as a file name |
-| links to pages in this workspace | relative `.md` links — `Team%20Handbook/Onboarding.md` and `<Team Handbook/Onboarding.md>` are the same link; written back by the page's title (`ri:content-title`) on both Cloud and Data Center, since Cloud drops a link's page id |
+| links to pages in this workspace | relative `.md` links — `Team%20Handbook/Onboarding.md` and `<Team Handbook/Onboarding.md>` are the same link; a link to a page created in the same push is linked once that page exists, and one to a file that is not there is a warning in `push` and `push --dry-run`; written back by the page's title (`ri:content-title`) on both Cloud and Data Center, since Cloud drops a link's page id |
 | links to pages elsewhere, users | absolute URLs built from the base URL |
 | Cloud smart links (`data-card-appearance`: inline card, block card, embed) | plain links; an edited paragraph gives a link whose address is unchanged its card back |
 | `ac:emoticon` | the Unicode emoji: Cloud's `ac:emoji-fallback` or `ac:emoji-id`, else one of 22 legacy names; an edited paragraph gets its emoticon elements back as they were. A custom emoji (no character) keeps its block as a ` ```confluence ` fence |

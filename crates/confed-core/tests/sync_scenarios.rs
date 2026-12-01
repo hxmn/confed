@@ -5414,3 +5414,36 @@ both_flavors!(a_page_that_leaves_the_scope_leaves_the_workspace, |mut h: Harness
     assert!(!h.path("Root/Inside.md").exists(), "{outcome:?}");
     assert!(h.ws.state().get_page("1002").unwrap().is_none());
 });
+
+// Two new pages that link to each other, created in one push, both end up
+// with page links: the one created first gets its link once the other
+// exists. A relative `.md` link to nothing is a warning, in the dry run
+// too, naming the file and the link.
+both_flavors!(new_pages_linking_each_other_keep_their_links, |mut h: Harness| async move {
+    h.mock.seed_page("1001", "Home", None, "<p>Home.</p>");
+    h.pull().await;
+    h.write("Pair A.md", "---\ntitle: Pair A\nlabels: []\n---\n\nSee [B](<Pair B.md>).\n");
+    h.write(
+        "Pair B.md",
+        "---\ntitle: Pair B\nlabels: []\n---\n\nSee [A](<Pair A.md>) and [gone](Missing.md).\n",
+    );
+
+    let dry = PushOptions { dry_run: true, with_comments: true, ..Default::default() };
+    let planned = h.engine.push(&mut h.ws, &dry).await.expect("dry run");
+    assert!(
+        planned.warnings.iter().any(|w| w.contains("Pair B.md") && w.contains("Missing.md")),
+        "{planned:?}"
+    );
+    assert!(!planned.warnings.iter().any(|w| w.contains("Pair A.md:")), "{planned:?}");
+
+    let outcome = h.push().await;
+    assert_eq!(outcome.created.len(), 2, "{outcome:?}");
+    assert!(outcome.warnings.iter().any(|w| w.contains("Missing.md")), "{outcome:?}");
+    for path in ["Pair A.md", "Pair B.md"] {
+        let id = h.ws.state().get_page_by_path(path).unwrap().unwrap().page_id;
+        let body = h.mock.page_body(&id).unwrap();
+        assert!(body.contains("<ri:page ri:content-title=\"Pair"), "{path}: {body}");
+        assert!(!body.contains("href=\"Pair"), "{path}: {body}");
+    }
+    assert!(h.pull().await.is_empty(), "nothing left to bring in");
+});

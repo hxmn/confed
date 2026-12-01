@@ -384,6 +384,45 @@ pub(super) fn refuse_unpushed_block(
     ))
 }
 
+/// The relative `.md` destinations of the plain links in `storage`: what the
+/// converter could not make a page link.
+fn raw_md_links(storage: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = storage;
+    while let Some(at) = rest.find("<a href=\"") {
+        let tail = &rest[at + "<a href=\"".len()..];
+        let Some(end) = tail.find('"') else { break };
+        let href = tail[..end]
+            .replace("&quot;", "\"")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&");
+        let target = href.split('#').next().unwrap_or_default();
+        if !href.contains("://") && !href.starts_with("mailto:") && target.ends_with(".md") {
+            out.push(href);
+        }
+        rest = &tail[end..];
+    }
+    out
+}
+
+/// Whether a relative `.md` link from `page_path` names a file there.
+fn md_target_exists(ws: &Workspace, page_path: &str, link: &str) -> bool {
+    let target = link.split('#').next().unwrap_or_default();
+    let target = percent_encoding::percent_decode_str(target)
+        .decode_utf8()
+        .map(|t| t.into_owned())
+        .unwrap_or_else(|_| target.to_string());
+    let dir = page_path.rsplit_once('/').map_or("", |(d, _)| d);
+    let joined = if dir.is_empty() { target } else { format!("{dir}/{target}") };
+    paths::checked_relative(&joined).is_ok_and(|p| ws.absolute(&p).is_file())
+}
+
+/// The plain `.md` links in `storage` that name no file in the workspace.
+fn dead_md_links(ws: &Workspace, page_path: &str, storage: &str) -> Vec<String> {
+    raw_md_links(storage).into_iter().filter(|l| !md_target_exists(ws, page_path, l)).collect()
+}
+
 /// Confluence cannot store a label with whitespace in it: Cloud splits it in
 /// two, and the file would keep a label the page does not have. Refused
 /// before anything is sent (exit 2), naming the label and the file.
@@ -841,6 +880,8 @@ impl SyncEngine {
                     AttachmentOpKind::Delete => outcome.skipped.push(blocked_attachment(op)),
                 }
             }
+            self.warn_dead_links(ws, &plan.ops)?;
+            outcome.warnings.extend(self.take_notes());
             outcome.comments_pending = plan.comment_ops.clone();
             outcome.failed.extend(plan.comment_failures.clone());
             if opts.show_storage {
@@ -883,6 +924,17 @@ impl SyncEngine {
             return Ok(outcome.by_page());
         }
 
+        // A page created here that links to another created after it went up
+        // with that link raw: now that the other exists, it is linked.
+        self.relink_created(ws, &created_ids, opts, &mut outcome).await?;
+        let done: Vec<PushOp> = plan
+            .ops
+            .iter()
+            .filter(|op| !outcome.failed.iter().any(|f| f.path == op.path))
+            .cloned()
+            .collect();
+        self.warn_dead_links(ws, &done)?;
+
         // Attachments after page bodies: a body that references a new file is
         // uploaded first, so the reference is never dangling for long.
         if opts.with_attachments {
@@ -913,6 +965,86 @@ impl SyncEngine {
 
         self.progress.finish();
         Ok(outcome.by_page())
+    }
+
+    /// Say, for each page whose body this push sends, which of its relative
+    /// `.md` links reach no file: they go up as plain links, dead in
+    /// Confluence.
+    fn warn_dead_links(&self, ws: &Workspace, ops: &[PushOp]) -> Result<()> {
+        for op in ops {
+            let sends_body = op.kind == PushKind::Create || op.ops.iter().any(|o| o == "body");
+            if !sends_body {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(ws.absolute(&op.path)) else { continue };
+            let Ok(file) = crate::frontmatter::parse(&text, &op.path) else { continue };
+            let opts = page_convert_options(ws, &op.path)?;
+            let Ok(storage) = confed_converter::markdown_to_storage(&file.body, &opts) else {
+                continue;
+            };
+            for link in dead_md_links(ws, &op.path, &storage) {
+                self.note(format!(
+                    "{}: the link to {link} reaches no page in this workspace; it goes up as a \
+                     plain link, dead in Confluence",
+                    op.path
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Pages created in this push whose bodies went up with a link to a page
+    /// created after them, as a plain link: their bodies again, now that
+    /// every page has an id — one more version, for those pages only.
+    async fn relink_created(
+        &self,
+        ws: &mut Workspace,
+        created: &HashMap<String, String>,
+        opts: &PushOptions,
+        outcome: &mut PushOutcome,
+    ) -> Result<()> {
+        for (path, page_id) in created {
+            let Some(base) = ws.state().get_page(page_id)? else { continue };
+            if !raw_md_links(&base.storage_body).iter().any(|l| md_target_exists(ws, path, l)) {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(ws.absolute(path)) else { continue };
+            let file = crate::frontmatter::parse(&text, path)?;
+            let convert_opts = page_convert_options(ws, path)?;
+            let storage = confed_converter::markdown_to_storage(&file.body, &convert_opts)?;
+            if storage == base.storage_body {
+                continue;
+            }
+            let updated = self
+                .client
+                .update_page(
+                    &PageId::new(page_id),
+                    &PageUpdate {
+                        title: base.title.clone(),
+                        body_storage: Some(storage),
+                        version: base.version + 1,
+                        parent_id: None,
+                        status: None,
+                        message: opts.message.clone(),
+                    },
+                )
+                .await;
+            match updated {
+                Ok(updated) => {
+                    self.commit_page(ws, &updated, path, &file, None)?;
+                    if let Some(change) = outcome.created.iter_mut().find(|c| &c.page_id == page_id)
+                    {
+                        change.to_version = Some(updated.summary.version);
+                    }
+                }
+                Err(e) => self.note(format!(
+                    "{path}: created, but its links to pages created after it could not be \
+                     made page links ({}); push it again",
+                    ConfedError::from(e)
+                )),
+            }
+        }
+        Ok(())
     }
 
     /// Take out of the plan every page whose `parent_id` names a page in

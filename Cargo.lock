@@ -753,6 +753,7 @@ dependencies = [
  "futures",
  "globset",
  "keyring",
+ "percent-encoding",
  "proptest",
  "rusqlite",
  "serde",
