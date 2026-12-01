@@ -16,21 +16,27 @@ Everything below uses stand-in data (`AGENTS.md`). Ids such as `1001` and keys s
 
 ## Status (2026-12-01)
 
-Fixed, each with an offline test (one commit per finding, on `phase-11-cloud-fixes`):
+Fixed, each with an offline test unless noted (one commit per finding, on
+`phase-11-cloud-fixes`):
 
-- **P0:** CONV-1, CM-4, CM-9, CM-11, TREE-2, CONV-2, CONV-3, CONV-5 — all.
-- **P1:** L11, CM-3, CM-20, CONV-4, CM-15/CM-14, CM-13, CM-7, CM-8, CM-5, SYNC-1, SYNC-5/TREE-9,
-  SYNC-4, L1, TREE-3, TREE-4/TREE-5, L7, INST-8, INST-9 — all.
-- **P2:** L2/INST-10 (dead-link warning in push and dry run, second pass for pages created
-  together; no `status` lint yet), CM-10 (pinned by a test; the cause was CM-4), TREE-6,
-  TREE-13, CONV-7, CONV-6 (b only: editor panels), CM-16, CM-17, INST-6, CM-12, CM-2, CM-6,
-  SYNC-2, SYNC-3, TREE-7, TREE-10, L8, INST-7, INST-1, INST-2, INST-3.
-- **P3:** TREE-12, SYNC-6, SYNC-8, SYNC-9, SYNC-11, CM-21, L3 (Cloud only), L5 (no test: a log line),
-  L6, L9, L10; WP13 docs items except the `MockClient` checklist.
+- **P0:** all — CONV-1, CM-4, CM-9, CM-11, TREE-2, CONV-2, CONV-3, CONV-5.
+- **P1:** all — L11, CM-3, CM-20, CONV-4, CM-15/CM-14, CM-13, CM-7, CM-8, CM-5, SYNC-1,
+  SYNC-5/TREE-9, SYNC-4, L1, TREE-3, TREE-4/TREE-5, L7, INST-8, INST-9.
+- **P2:** all — L2/INST-10 (no `status` lint yet), INST-4, CM-10 (cause was CM-4), TREE-6,
+  TREE-13, CONV-7, CONV-6, CM-16, CM-17, CM-18 (warning and docs; comment files are not
+  downloaded), INST-6, CM-7, CM-12, CM-2, CM-6, SYNC-2, SYNC-3, TREE-7, TREE-8, TREE-10,
+  TREE-11, L8, INST-7, INST-1, INST-2, INST-3.
+- **P3:** TREE-12, SYNC-6, SYNC-7 (status only), SYNC-8, SYNC-9, SYNC-10, SYNC-11, CM-19,
+  CM-21, CM-22, CONV-8, CONV-9, CONV-10, CONV-11 (titles only), L3 (Cloud only), L4, L5 (no
+  test), L6, L9, L10; INST-5: export exit 6, search, `--role` not found, `--exclude`
+  lists, discard messages, grantee kind, `user groups` kind, revoke of no role,
+  `instance mv --before` alone, unfinished-move warning at the root, role names in plans.
+- **WP13:** docs done; the `MockClient` checklist is covered by the mock changes above.
 
-Still open: INST-4, CONV-6 (a: single-column layouts), CM-18, TREE-8, TREE-11; CONV-8,
-CONV-9, CONV-10, CONV-11, CM-19, CM-22, SYNC-7, SYNC-10, L4, INST-5; the
-release.
+Still open: CONV-11 (tabs, a space after a line break), SYNC-7 (a hand move into another
+page's folder as a parent change; sidecars following), INST-5 (`instance resume -q`, role
+grant read-back, the three `doctor` items, an interrupted `instance mv --json`), L3 on Data
+Center; the live re-run; the release.
 
 ## How to work this plan
 
