@@ -442,7 +442,10 @@ pub fn keyring_available() -> bool {
     let probe = keyring_account("confed://probe", Some("probe"));
     !matches!(
         off_runtime(move || keyring::Entry::new(KEYRING_SERVICE, &probe)?.get_password()),
-        Err(keyring::Error::PlatformFailure(_)) | Err(keyring::Error::Invalid(_, _))
+        Err(keyring::Error::PlatformFailure(_))
+            | Err(keyring::Error::Invalid(_, _))
+            // The store could not start at all, e.g. no Secret Service to talk to.
+            | Err(keyring::Error::NoDefaultStore)
     )
 }
 

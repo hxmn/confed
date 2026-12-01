@@ -67,14 +67,10 @@ crossterm = "0.29"
 diffy = "0.5"
 futures = "0.3"
 globset = "0.4"
-# Pure-Rust Secret Service (zbus) so confed builds with no system dbus headers.
-keyring = { version = "3", default-features = false, features = [
-    "async-secret-service",
-    "crypto-rust",
-    "tokio",
-    "apple-native",
-    "windows-native",
-] }
+# The default ("v1") stores: Keychain, Windows Credential Manager, and a pure-Rust
+# Secret Service (zbus), so confed builds with no system dbus headers. They find
+# the credentials keyring 3 stored.
+keyring = "4"
 percent-encoding = "2"
 quick-xml = "0.42"
 # Only the crossterm backend; the others would only grow the lockfile.
