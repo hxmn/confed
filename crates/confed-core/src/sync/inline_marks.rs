@@ -90,6 +90,16 @@ fn marks_in_mode(
         .collect())
 }
 
+/// Whether the page as last synced, `stored`, lacks the marker of the
+/// comment anchored so: then the comment is not on the page, wherever its
+/// text is found — the server may still call it open for a while.
+pub(super) fn marker_gone(stored: Option<&str>, anchor: &confed_api::InlineAnchor) -> bool {
+    match (&anchor.marker_ref, stored) {
+        (Some(marker), Some(storage)) => !storage.contains(&format!("ac:ref=\"{marker}\"")),
+        _ => false,
+    }
+}
+
 /// A mark's preview: its author — by name where the workspace knows the
 /// account id Cloud gave — and the start of its text.
 pub(super) fn mark_preview(
@@ -255,17 +265,7 @@ pub fn sync_marks(ws: &mut Workspace, page_id: &str, page_path: &str) -> Result<
         if mode == MarksMode::Off {
             continue;
         }
-        let marker_gone = match (&anchor.marker_ref, &stored) {
-            (Some(marker), Some(storage)) => !storage.contains(&format!("ac:ref=\"{marker}\"")),
-            _ => false,
-        };
-        if marker_gone {
-            if !anchor.orphaned {
-                let mut updated = record.clone();
-                let orphaned = confed_api::InlineAnchor { orphaned: true, ..anchor };
-                updated.anchor = serde_json::to_string(&orphaned).ok();
-                ws.state().upsert_comment(&updated)?;
-            }
+        if marker_gone(stored.as_deref(), &anchor) || anchor.orphaned {
             continue;
         }
         // A mark is written only where the anchor text sits verbatim. A fuzzy

@@ -1424,6 +1424,25 @@ impl SyncEngine {
                 }
             }
         }
+        // A comment whose marker the page as last synced does not have is
+        // not on the page, whatever the server calls it: Cloud says `open`
+        // for a while after a push took its marker away.
+        if let Some(stored) = state.get_page(id)?.map(|p| p.storage_body) {
+            for record in &mut after {
+                let Some(mut anchor) = record
+                    .anchor
+                    .as_deref()
+                    .and_then(|a| serde_json::from_str::<confed_api::InlineAnchor>(a).ok())
+                else {
+                    continue;
+                };
+                let gone = super::inline_marks::marker_gone(Some(&stored), &anchor);
+                if gone && !anchor.orphaned && record.kind == "inline" && !record.resolved {
+                    anchor.orphaned = true;
+                    record.anchor = serde_json::to_string(&anchor).ok();
+                }
+            }
+        }
 
         // Replaced whole or not at all: a half-written set would lose threads.
         state.atomically(|state| {

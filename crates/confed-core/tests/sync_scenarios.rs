@@ -5248,6 +5248,10 @@ both_flavors!(
         h.engine.refresh_comments(&mut h.ws, "1001").await.unwrap();
         let file = h.read("Notes.md");
         assert!(!file.contains("<!--c"), "not placed by a refresh:\n{file}");
+        let records = h.ws.state().page_comments("1001").unwrap();
+        let anchor: confed_api::InlineAnchor =
+            serde_json::from_str(records[0].anchor.as_deref().unwrap()).unwrap();
+        assert!(anchor.orphaned, "known to be orphaned, though the server still says open");
         h.write("Notes.md", &file.replace("Repeated words.", "Repeated words, edited."));
         h.push().await;
         let body = h.mock.page_body("1001").unwrap();

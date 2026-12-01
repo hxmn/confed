@@ -538,6 +538,23 @@ impl MockClient {
         let id = CommentId::new(self.fresh_id());
         let mut state = self.state.lock().expect("mock poisoned");
         state.comment_modified.insert(id.0.clone(), SystemTime::now());
+        // An inline comment's text carries its marker on the page, as on a
+        // server, wherever the page has the text and no marker yet.
+        if kind == CommentKind::Inline {
+            if let Some(page) = state.pages.get_mut(page_id) {
+                let text = "first week checklist";
+                if page.body.contains(text) && !page.body.contains("ac:ref=\"marker-1\"") {
+                    page.body = page.body.replacen(
+                        text,
+                        &format!(r#"<ac:inline-comment-marker ac:ref="marker-1">{text}</ac:inline-comment-marker>"#),
+                        1,
+                    );
+                    let version = page.summary.version;
+                    let body = page.body.clone();
+                    page.bodies.insert(version, body);
+                }
+            }
+        }
         state.comments.push(Comment {
             id: id.clone(),
             page_id: PageId::new(page_id),

@@ -1817,6 +1817,7 @@ impl SyncEngine {
         let Ok(content) = std::fs::read_to_string(ws.absolute(path)) else { return Ok(0) };
         let body = crate::frontmatter::split(&content).map(|(_, b)| b).unwrap_or(&content);
         let body = &marks::strip(body).body;
+        let synced = ws.state().get_page(page_id)?.map(|p| p.storage_body);
 
         let mut orphaned = 0;
         for record in
@@ -1827,6 +1828,17 @@ impl SyncEngine {
                 continue;
             };
 
+            // Off the page as last synced: orphaned, not found again by text.
+            if super::inline_marks::marker_gone(synced.as_deref(), &anchor) {
+                orphaned += 1;
+                if !anchor.orphaned {
+                    let mut updated = record;
+                    let flagged = confed_api::InlineAnchor { orphaned: true, ..anchor };
+                    updated.anchor = serde_json::to_string(&flagged).ok();
+                    ws.state().upsert_comment(&updated)?;
+                }
+                continue;
+            }
             let result = crate::reanchor::reanchor(&anchor, body);
             if result.is_orphaned() {
                 orphaned += 1;
