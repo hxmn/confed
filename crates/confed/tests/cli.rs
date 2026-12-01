@@ -3144,6 +3144,26 @@ async fn status_counts_attachments_waiting_to_be_pushed() {
     assert!(stdout(&short).contains("+1 attachment"), "{}", stdout(&short));
 }
 
+/// `diff --conf-format` diffs the storage laid out one block per line, so a
+/// new paragraph is one added line, not the whole body replaced.
+#[tokio::test]
+async fn a_storage_diff_shows_the_blocks_that_change() {
+    let server = dc_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(exit_code(&init(dir.path(), &server)), 0);
+    assert_eq!(exit_code(&run(confed_authed(dir.path(), &["pull"]))), 0);
+    let path = dir.path().join(ROOT_FILE);
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, format!("{text}\nA new paragraph.\n")).unwrap();
+
+    let output = run(confed(dir.path(), &["diff", "--conf-format", "--json"]));
+    assert_eq!(exit_code(&output), 0, "{}", stderr(&output));
+    let value = envelope(&output, "diff");
+    let page = &value["result"]["pages"][0];
+    assert_eq!(page["deletions"], json!(0), "{page}");
+    assert_eq!(page["additions"], json!(1), "{page}");
+}
+
 /// `confed new` writes the workspace, so it waits its turn like every
 /// command that does: with another confed holding the lock, it refuses.
 #[tokio::test]

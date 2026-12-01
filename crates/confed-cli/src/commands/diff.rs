@@ -166,8 +166,9 @@ fn collect(ctx: &Context, args: &DiffArgs, against_remote: bool) -> Result<Vec<P
         };
 
         let right_text = if args.storage {
-            // What push would actually upload.
-            build_push_storage(base_record, &local.file.marked_body(), &convert_opts)?
+            // What push would actually upload, laid out as `storage.xml` is,
+            // so the diff is of the blocks that change, not of one long line.
+            laid_out(&build_push_storage(base_record, &local.file.marked_body(), &convert_opts)?)
         } else {
             local.file.body.clone()
         };
@@ -262,9 +263,19 @@ fn one_sided(
 
 fn render_side(storage: &str, opts: &ConvertOptions, args: &DiffArgs) -> Result<String> {
     if args.storage {
-        return Ok(storage.to_string());
+        return Ok(laid_out(storage));
     }
     confed_core::sync::comparable_markdown(storage, opts)
+}
+
+/// Storage one block per line, ending in a newline, so two of them diff by
+/// block.
+fn laid_out(storage: &str) -> String {
+    let mut text = confed_converter::pretty::format(storage);
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text
 }
 
 fn build_push_storage(base: &PageRecord, new_body: &str, opts: &ConvertOptions) -> Result<String> {
