@@ -20,6 +20,135 @@ notes are compiled into it, so no network access or checkout is needed.
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-01
+
+The fixes from the first run against a live Confluence Cloud site (#119). Several of them
+stopped confed from changing content on the server it should have left alone: links,
+inline comments, emoji, invisible characters and numbered table rows that an edit of
+their paragraph destroyed on Cloud. The first pull after upgrading re-renders the pages
+the converter now reads differently (converter version 20).
+
+### Fixed — content changed or lost on the server
+
+- **Page links are written by title on Cloud too.** Cloud drops the id of a page link
+  written by id (`<ri:page ri:content-id="…"/>` becomes `<ri:page />`, a link to
+  nothing), so editing any paragraph or comment with a link to a page in the workspace
+  destroyed the link and its text.
+- **Inline-comment markers others added are kept.** Cloud adds a marker without a new page
+  version; the base never had it, so a push of any edit on the page orphaned the thread.
+  A fetch that finds a page's comments changed, and every push, now take such markers in.
+- **Markers of comments the file does not show are kept**, with `comments.marks off`,
+  after `pull --no-comments`, or with a mark deleted by hand: push places them by finding
+  their text again, and says when it cannot.
+- **A `<!--c new …-->` draft is not posted twice** after a lost answer: body drafts are
+  journaled and looked for on the page, as sidecar drafts are.
+- **A page renamed on the server never takes a sibling's file.** Every tracked page keeps
+  the name it has on disk; names are compared as macOS and Windows compare them. Before,
+  the sibling's unpushed edit was lost and `push --allow-delete` would have deleted it.
+- **Cloud emoji** (`ac:name="blue-star"` with `ac:emoji-fallback`/`ac:emoji-id`) read as
+  themselves instead of 💙, and an edited paragraph gets its emoticon elements back. A
+  custom emoji keeps its block as a fence.
+- **Named entities** — `&zwnj;`, `&zwj;`, `&shy;`, `&lrm;` and every HTML 4 entity — are
+  their characters; an edit no longer uploads `&amp;zwnj;` or deletes `&shy;`. Em and
+  thin spaces are kept.
+- **Numbered table rows** are no column: an edited row gets its number cell back, and
+  every edited row keeps its cells' kinds (a first row of data no longer becomes headers).
+- **A note panel stays a note panel.** It read as `> [!NOTE]`, like an info panel, and
+  came back as one when edited; it now reads as `> [!IMPORTANT]`.
+- A comment on a line's first word covers the whole word on the server.
+- A page moved on the server while it had local edits follows the move: Cloud moves a page
+  without a new version, so it stayed where it was, and the push that sent the edit moved
+  it back.
+- **A comment is never moved to another occurrence of its text.** Deleting the sentence a
+  comment is on orphans it, with a warning. Before, the other occurrence could take it —
+  at once, or, with two alike paragraphs, at the next `comment list --refresh` or pull,
+  since Cloud goes on calling such a comment open for a while — and the next edit of that
+  paragraph moved the thread on the server.
+- Smart links (`data-card-appearance`), ticked tasks' ids, editor panels'
+  `containerLevel`, and link and image titles survive an edit.
+
+### Fixed — Cloud
+
+- Comment replies are posted (they named both the page and the parent, which Cloud
+  refuses), read (Cloud lists only the top of each thread), and deleted with their
+  comment. Footer comments can be resolved.
+- Attachments are uploaded with a media type: a new version of an attachment was refused
+  with 415, and first uploads had no preview.
+- An inline comment's selection is sent with plain spaces where the page has
+  non-breaking ones; Cloud refused it with a bare 400.
+- A wrong or revoked token is exit 3 (Cloud answers 403 on v1 and 404 on v2, not 401).
+- A page at the top of the workspace is created at the top of the space
+  (`root-level=true`), not under the home page.
+- Moving a page to the top, or `mv --position`, never puts it inside a folder; `clone
+  --root` reaches pages in folders under the root; `mv --position` counts from the
+  server's order.
+- Labels changed on the server reach the workspace: a pull that names a page, `--force`,
+  `--reset` and `fetch --page` read them, and status shows such a page as behind. A
+  labels-only change is pushed without a body or a new version.
+- An archived page leaves the workspace like a deleted one.
+- Page authors and comment authors show by name, not account id (also in `confed log`,
+  whose JSON keeps the id as `author_id`), including what confed itself just created and
+  the marks a pull or a refresh writes.
+- A page that the server stores differently after a push (a macro's parameters
+  reordered) is taken in, so the next edit does not resend it.
+- A page whose whole body is in a layout is editable: single-column sections read as
+  Markdown, with the layout kept around them.
+- An http address for a Cloud site, or one without `/wiki`, is refused (exit 2) with the
+  address to use; a web page in an error is named by its title, not quoted whole. The docs
+  say that Cloud needs a classic API token (not a scoped one) and how to remove a stored
+  credential.
+- Admin: dry runs refuse what Cloud refuses; an unknown account id is an unknown user;
+  group members are read back until they show the change.
+
+### Changed
+
+- **JSON schema 2.** Two results no longer change shape with a flag (#108): `new --push`
+  reports the fields `new` does, with `push` beside them (they were nested under
+  `created`), and an unset setting is `value: null, source: "unset"` in both `config
+  --get` and `config --list` (`--get` said `source: null`, `--list` said `value: ""`).
+- **A pull blocked by local work pulls everything else.** The pages it left alone are
+  named in the message and in `result.skipped_dirty` (path, page id, reason), the
+  command still exits 7, and the hint offers a way out for a page removed on the server.
+  A page whose file is deleted and whose page is gone is simply forgotten.
+- A page in scope that is still conflicted makes `pull` exit 4 again, listed in
+  `result.conflicted` with `"ops": ["unresolved"]`.
+- `status` counts attachments waiting to be pushed (`attachments_pending`; not clean,
+  `--exit-code` 10) and names a file moved by hand.
+- An edit typed after a blank line on a page whose body was empty — what `confed new`
+  leaves — no longer shows the page as modified after every push.
+- A label with a space is refused before pushing (exit 2).
+- A relative `.md` link that names no file is a warning in `push` and `push --dry-run`;
+  two new pages linking to each other in one push are linked.
+- `mv <page> <dir>/` moves into the folder; `mv` keeps a page's title when only its
+  folder changes. `attach --rm --push` deletes only the file named.
+- A page that leaves a `--root`/`--label` workspace's scope leaves the workspace.
+- `.state.db` and `.pages.db` are created readable by their owner only.
+- `push --dry-run` losses come from the patch itself; `diff --conf-format` diffs block
+  by block; `export --format html` copies each page's files; `export` of a path that names
+  no page exits 6.
+- `instance add` refuses to re-point a registered space without `--force`; `instance mv
+  --before X` needs no destination; `--exclude` takes a comma list; `instance status`,
+  `pull` and `push` warn of an unfinished move. A cross-space move repairs a link the
+  server's own rewrite broke, and `verified` gains `links_resolve`.
+- Smaller fixes: `search 'a AND b'` searches words; `--role` with an unknown role, a
+  missing grantee and `user groups` of an unknown user name their `kind`; `revoke --role`
+  of no role sends nothing; mark line numbers count from the top of the file; a
+  hand-edited `page_id` is tampering, not a deletion; Windows device names with an
+  extension are escaped (`CON.txt`).
+
+### Internal
+
+- A live suite for Cloud (`make test-live-cloud`, `docs/testing-live.md`): every endpoint
+  `confed-cloud` calls, and the CLI end to end — init, sync, attachments, editor-made
+  pages, comments, moves between spaces, admin — against a throwaway site;
+  `CONFED_LIVE_CLOUD_SCALE=1` adds a 600-page clone.
+- `MockClient` behaves like Cloud where it mattered: link ids dropped, markers added in
+  place, folders, archived pages, reordered macro parameters, refused inline comments,
+  authors named by account id, inline comments answered without their occurrence.
+- `confed-api`: `PageSummary` gains `container_id`, and `ConfluenceClient` gains
+  `container_parent`. `ConvertOptions::links_by_title` is gone (page links always go by
+  title when it is known).
+
 ## [0.24.5] - 2026-12-01
 
 Dependency updates; nothing confed does changes.
@@ -1801,7 +1930,8 @@ Confluence flavors.
   SQLite file, with secrets that cannot be printed. `confed config
   --no-keychain` / `--force-keychain` moves the credential between the two.
 
-[Unreleased]: https://github.com/hxmn/confed/compare/v0.24.5...HEAD
+[Unreleased]: https://github.com/hxmn/confed/compare/v0.25.0...HEAD
+[0.25.0]: https://github.com/hxmn/confed/compare/v0.24.5...v0.25.0
 [0.24.5]: https://github.com/hxmn/confed/compare/v0.24.4...v0.24.5
 [0.24.4]: https://github.com/hxmn/confed/compare/v0.24.3...v0.24.4
 [0.24.3]: https://github.com/hxmn/confed/compare/v0.24.2...v0.24.3
