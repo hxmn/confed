@@ -845,3 +845,17 @@ async fn a_link_broken_before_the_move_is_left_alone_and_reported() {
     );
     assert!(links_of(&h.mock, "2005").await.iter().all(|(_, _, found)| *found));
 }
+
+/// A page renamed by the move, into a space where a page links to it: the
+/// linking file shows a relative link to the moved page's new file, as a
+/// fresh clone would — not the absolute URL of a page it does not know.
+#[tokio::test]
+async fn a_renamed_page_is_linked_relatively_in_its_new_space() {
+    let mut h = Harness::new().await;
+    let mut request = h.request("1003", "2002");
+    request.new_title = Some("Week One Renamed".into());
+    let (_, plan) = h.run(&request).await;
+    let runbooks = h.read("ENG", "Engineering Home/Runbooks.md");
+    assert!(!runbooks.contains("/display/"), "{runbooks}\n{:?}", plan.warnings);
+    assert!(runbooks.contains("Week One Renamed.md"), "{runbooks}");
+}

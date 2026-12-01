@@ -99,8 +99,12 @@ impl ConvertContext {
             .filter(|r| !r.deleted)
             .map(|r| (r.page_id, r.title))
             .collect();
+        // The server's title, where the server has the page: links in storage
+        // name a page by the title it has there now — a page renamed on the
+        // server, or by a move, before its base caught up. The base's title
+        // only for a page the server listing does not have.
         for page in state.page_index()? {
-            titles.insert(page.page_id, page.title);
+            titles.entry(page.page_id).or_insert(page.title);
         }
         let users = state
             .all_users()?
