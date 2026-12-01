@@ -882,9 +882,11 @@ async fn clone_takes_only_the_missing_spaces_and_a_second_run_does_nothing() {
     );
     assert_eq!(code(&out), 0, "{}", stderr(&out));
 
-    let out = run(root.path(), &["instance", "clone", "--all", "--exclude", "OPS", "--json"]);
+    // A comma list excludes each key in it; one that names no space is said.
+    let out = run(root.path(), &["instance", "clone", "--all", "--exclude", "OPS,NOPE", "--json"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let env = envelope(&out, "instance");
+    assert!(env["warnings"].to_string().contains("--exclude NOPE"), "{env}");
     let statuses: Vec<(String, String)> = env["result"]["spaces"]
         .as_array()
         .unwrap()

@@ -911,7 +911,14 @@ pub async fn clone(
         .filter(|k| !listed.iter().any(|s| s.id.key.eq_ignore_ascii_case(k)))
         .cloned()
         .collect();
-    clone_spaces(ctx, args, &connection, client, chosen, unknown).await
+    // An --exclude that names no space excludes nothing: likely a typo.
+    let unmatched: Vec<String> = args
+        .exclude
+        .iter()
+        .filter(|k| !listed.iter().any(|s| s.id.key.eq_ignore_ascii_case(k)))
+        .map(|k| format!("--exclude {k} names no space this account can see"))
+        .collect();
+    Ok(clone_spaces(ctx, args, &connection, client, chosen, unknown).await?.warn_all(unmatched))
 }
 
 /// Clone `chosen` into the root, and report `unknown` keys as not found: the

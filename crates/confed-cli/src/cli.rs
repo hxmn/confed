@@ -327,8 +327,8 @@ pub struct CloneArgs {
     #[arg(long, value_name = "LABEL", conflicts_with = "all")]
     pub label: Option<String>,
 
-    /// With --all: leave this space out. Repeatable.
-    #[arg(long = "exclude", value_name = "KEY", requires = "all")]
+    /// With --all: leave this space out. Repeatable, or comma-separated.
+    #[arg(long = "exclude", value_name = "KEY", requires = "all", value_delimiter = ',')]
     pub exclude: Vec<String>,
 
     #[command(flatten)]
@@ -1326,8 +1326,8 @@ pub struct InstanceCloneArgs {
     #[arg(long, conflicts_with = "keys")]
     pub all: bool,
 
-    /// Leave this space out. Repeatable.
-    #[arg(long, value_name = "KEY")]
+    /// Leave this space out. Repeatable, or comma-separated.
+    #[arg(long, value_name = "KEY", value_delimiter = ',')]
     pub exclude: Vec<String>,
 
     /// With --all: which kind of space [default: global]. A personal space
