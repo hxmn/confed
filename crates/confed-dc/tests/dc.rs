@@ -285,7 +285,6 @@ async fn create_page_posts_the_v1_shape_and_applies_labels() {
         parent_id: Some(PageId::new("900")),
         body_storage: "<p>Body</p>".into(),
         labels: vec!["draft".into()],
-        message: None,
     };
     let page = client(&server).create_page(&new).await.unwrap();
     assert_eq!(page.summary.id, PageId::new("2002"));
@@ -318,7 +317,6 @@ async fn a_refused_label_does_not_turn_a_created_page_into_an_error() {
         parent_id: None,
         body_storage: "<p>Body</p>".into(),
         labels: vec!["draft".into()],
-        message: None,
     };
     let page = client(&server).create_page(&new).await.expect("the page was created");
     assert_eq!(page.summary.id, PageId::new("2002"));

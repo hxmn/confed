@@ -1371,7 +1371,6 @@ impl SyncEngine {
                         parent_id: parent_id.as_deref().map(PageId::new),
                         body_storage: storage,
                         labels: file.frontmatter.labels.clone(),
-                        message: opts.message.clone(),
                     })
                     .await;
                 let created = match created {
