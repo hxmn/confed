@@ -182,7 +182,7 @@ write a link as `<https://…>` or `[label](https://…)`. The full mapping in b
 | `ac:task-list` | `- [ ]` / `- [x]` |
 | simple tables | GFM tables (the first row becomes the header). An edited row keeps its cells' kinds — a first row of data stays data, a row header stays one — and a Cloud table's row numbers are not a column: each row gets its number cell back |
 | `code` / `noformat` macros | fenced code blocks with a language |
-| `info`, `note`, `panel` | `> [!NOTE]`; `tip` → `> [!TIP]`; `warning` → `> [!WARNING]` — also a panel made in the Cloud editor, whose `containerLevel` parameter an edit keeps |
+| `info`, `panel` | `> [!NOTE]`; `note` → `> [!IMPORTANT]`; `tip` → `> [!TIP]`; `warning` → `> [!WARNING]` — also a panel made in the Cloud editor (its yellow "warning" panel is `note`), whose `containerLevel` parameter an edit keeps. `> [!CAUTION]` is written as `warning` |
 | `expand` | `<details><summary>…</summary>…</details>` |
 | `toc` | `<!-- confed:toc -->` |
 | `status` | its block kept as a ` ```confluence ` fence (the colour has no Markdown form) |
@@ -431,7 +431,7 @@ paragraph keeps its original bytes, styling and all.
 | `<b>`, `<i>`, `<s>` | normalized to `<strong>`, `<em>`, `<del>` | Markdown has one spelling |
 | `&nbsp;` | becomes a plain space | invisible in Markdown, and it breaks every diff and hash |
 | other named entities | expanded to the character (`&mdash;` → —), invisible ones too (`&zwnj;`, `&shy;`, `&lrm;`): every HTML 4 entity and the HTML5 spacing ones | unknown ones are left literal rather than dropped |
-| `info` vs `note`, and `panel` | all render `> [!NOTE]`; an edited one comes back as `info` | GitHub alerts have no second informational keyword, and a panel has no severity |
+| `panel` | renders `> [!NOTE]`; an edited one comes back as `info` | A panel has no severity, and every other alert keyword is another macro's |
 | table styling, column widths, `<colgroup>` | dropped | not expressible in GFM |
 | the table header row | the first row always becomes the GFM header | GFM requires one |
 | a header column (`<th>` in rows after the first) | an edited row comes back with `<td>` | GFM has header cells in the first row only |

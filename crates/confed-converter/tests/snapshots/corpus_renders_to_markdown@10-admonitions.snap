@@ -4,7 +4,7 @@ source: crates/confed-converter/tests/golden.rs
 > [!NOTE]
 > Plain information, no title.
 
-> [!NOTE] Remember
+> [!IMPORTANT] Remember
 > Rotate the token every 90 days.
 
 > [!WARNING] Data loss

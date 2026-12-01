@@ -120,3 +120,28 @@ fn comment_fragments_render_without_options() {
     .unwrap();
     assert_eq!(out, "Looks good to me, **ship it**.\n");
 }
+
+/// A note panel reads as `[!IMPORTANT]`, the alert that writes back as
+/// `note`, so editing its text keeps it a note panel; an info panel stays
+/// `[!NOTE]`. (Both read as `[!NOTE]` once, and an edited note came back
+/// as info.)
+#[test]
+fn an_edited_note_panel_stays_a_note_panel() {
+    let storage = "<ac:structured-macro ac:name=\"note\"><ac:rich-text-body><p>Mind the gap.</p></ac:rich-text-body></ac:structured-macro>\
+                   <ac:structured-macro ac:name=\"info\"><ac:rich-text-body><p>Good to know.</p></ac:rich-text-body></ac:structured-macro>";
+    let c = storage_to_markdown(storage, &corpus::options()).unwrap();
+    assert!(c.markdown.contains("> [!IMPORTANT]\n> Mind the gap."), "{}", c.markdown);
+    assert!(c.markdown.contains("> [!NOTE]\n> Good to know."), "{}", c.markdown);
+
+    let edited = c.markdown.replace("Mind the gap.", "Mind the step.");
+    let out = confed_converter::markdown_to_storage_patched(
+        storage,
+        &c.block_map,
+        &c.markdown,
+        &edited,
+        &corpus::options(),
+    )
+    .unwrap();
+    assert!(out.contains("ac:name=\"note\"") && out.contains("Mind the step."), "{out}");
+    assert!(out.contains("ac:name=\"info\""), "{out}");
+}

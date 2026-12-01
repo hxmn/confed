@@ -47,13 +47,17 @@ pub fn rich_text_body(el: &Element) -> Option<&Element> {
 /// Confluence admonition macro → GitHub alert keyword.
 ///
 /// Confluence has five severities and GitHub has five keywords, but they do not
-/// line up: `info` and `note` both read as "here is some context", so both map
-/// to `NOTE`. `panel` is a generic coloured box with no severity at all, so it
-/// also becomes `NOTE`. This is intentionally lossy in one direction and is why
-/// `alert_to_admonition` cannot be a perfect inverse.
+/// line up. `info` is `NOTE`; `note` (the Cloud editor's yellow "warning"
+/// panel) is `IMPORTANT`, the one keyword left over, so that each of the four
+/// macros reads as an alert that writes back as itself. `panel` is a generic
+/// coloured box with no severity at all, so it becomes `NOTE`: that is the
+/// one lossy direction, and why `alert_to_admonition` is not a perfect
+/// inverse.
 pub fn admonition_to_alert(name: &str) -> Option<&'static str> {
     match name {
-        "info" | "note" => Some("NOTE"),
+        "info" => Some("NOTE"),
+        // The alert that writes back as `note`, so an edit keeps the panel.
+        "note" => Some("IMPORTANT"),
         "tip" => Some("TIP"),
         "warning" => Some("WARNING"),
         // A panel is a box, not a severity.
@@ -445,7 +449,7 @@ mod tests {
     #[test]
     fn alert_mapping() {
         assert_eq!(admonition_to_alert("info"), Some("NOTE"));
-        assert_eq!(admonition_to_alert("note"), Some("NOTE"));
+        assert_eq!(admonition_to_alert("note"), Some("IMPORTANT"));
         assert_eq!(admonition_to_alert("tip"), Some("TIP"));
         assert_eq!(admonition_to_alert("warning"), Some("WARNING"));
         assert_eq!(admonition_to_alert("panel"), Some("NOTE"));
