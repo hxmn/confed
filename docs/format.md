@@ -144,7 +144,9 @@ A page title becomes a filename component like this:
    sidecar convention) and trailing dots and spaces (invalid on Windows).
 5. Truncate to 120 bytes, on a character boundary.
 6. An empty result becomes `untitled`. A Windows device name — `CON`, `NUL`, `COM1`… —
-   gets `-page` appended.
+   gets `-page` appended, also when an extension follows it, since Windows reserves
+   `CON.txt` as much as `CON`: `CON.txt` → `CON-page.txt`. (A file an older confed
+   already named `CON.txt.md` keeps its name; rename it to move it.)
 
 Examples: `Q3/Q4 Plan` → `Q3-Q4 Plan`, `  Team   Handbook \n` → `Team Handbook`,
 `.hidden` → `hidden`, `CON` → `CON-page`, `Café Menü` → `Café Menü`.

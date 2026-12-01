@@ -54,8 +54,11 @@ pub fn slugify(title: &str) -> String {
     if slug.is_empty() {
         return "untitled".to_string();
     }
-    if RESERVED.iter().any(|r| r.eq_ignore_ascii_case(&slug)) {
-        return format!("{slug}-page");
+    // Windows reserves a device name with any extension too: `CON.txt` is
+    // the console as much as `CON` is.
+    let (stem, rest) = slug.split_at(slug.find('.').unwrap_or(slug.len()));
+    if RESERVED.iter().any(|r| r.eq_ignore_ascii_case(stem.trim_end())) {
+        return format!("{}-page{rest}", stem.trim_end());
     }
     slug
 }
@@ -170,6 +173,13 @@ mod tests {
         assert_eq!(slugify("trailing dots..."), "trailing dots");
         assert_eq!(slugify("trailing space "), "trailing space");
         assert_eq!(slugify("CON"), "CON-page");
+        // …with any extension, too.
+        assert_eq!(slugify("CON.txt"), "CON-page.txt");
+        assert_eq!(slugify("aux.tar.gz"), "aux-page.tar.gz");
+        assert_eq!(slugify("Com1.md"), "Com1-page.md");
+        assert_eq!(slugify("nul."), "nul-page");
+        assert_eq!(slugify("LPT9 .log"), "LPT9-page.log");
+        assert_eq!(slugify("Console.txt"), "Console.txt");
         assert_eq!(slugify("nul"), "nul-page");
     }
 
