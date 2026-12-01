@@ -585,6 +585,24 @@ impl<'a> Generator<'a> {
     fn link(&self, url: &str, label: &str) -> String {
         let url = unwrap_destination(url);
 
+        // A link into this page's sidecar is a link to an attachment, and the
+        // rest of its path is a file name: a `#` in it is part of the name, not
+        // a fragment. Left as a plain <a href> it would be a dead relative link
+        // once the page is back in Confluence. Only paths that really are
+        // inside the sidecar count — a bare `Other.md` is a page, not a file.
+        if let Some(file) = self.sidecar_filename(&url) {
+            let file = percent_decoded(&file).unwrap_or(file);
+            let body = if label.contains('<') {
+                format!("<ac:link-body>{label}</ac:link-body>")
+            } else {
+                format!("<ac:plain-text-link-body>{}</ac:plain-text-link-body>", cdata_text(label))
+            };
+            return format!(
+                r#"<ac:link><ri:attachment ri:filename="{}" />{body}</ac:link>"#,
+                dom::escape_attr(&file)
+            );
+        }
+
         // `Page.md#Section` and `#Section`: the anchor is not part of what the
         // link points at. Split off, it goes back as `ac:anchor` on the page
         // link — or on a link within this page.
@@ -667,22 +685,6 @@ impl<'a> Generator<'a> {
             return page_link_by_title(&title, other, label);
         }
 
-        // A link into this page's sidecar is a link to an attachment. Left as a
-        // plain <a href> it would be a dead relative link once the page is back
-        // in Confluence. Checked after pages, and only for paths that really are
-        // inside the sidecar — a bare `Other.md` is a page, not a file.
-        if let Some(file) = self.sidecar_filename(&url) {
-            let file = percent_decoded(&file).unwrap_or(file);
-            let body = if label.contains('<') {
-                format!("<ac:link-body>{label}</ac:link-body>")
-            } else {
-                format!("<ac:plain-text-link-body>{}</ac:plain-text-link-body>", cdata_text(label))
-            };
-            return format!(
-                r#"<ac:link><ri:attachment ri:filename="{}" />{body}</ac:link>"#,
-                dom::escape_attr(&file)
-            );
-        }
         format!(r#"<a href="{}">{}</a>"#, dom::escape_attr(&url), label)
     }
 

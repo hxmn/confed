@@ -682,9 +682,13 @@ impl Renderer<'_> {
         }
     }
 
+    /// The sidecar path of an attachment. `%` and `#` in its name are
+    /// percent-encoded — a Markdown link would read them as an escape and a
+    /// fragment — and push decodes them back.
     fn attachment_path(&self, filename: &str) -> String {
+        let filename = filename.replace('%', "%25").replace('#', "%23");
         if self.opts.attachment_dir.is_empty() {
-            filename.to_string()
+            filename
         } else {
             format!("{}/{}", self.opts.attachment_dir.trim_end_matches('/'), filename)
         }
@@ -1609,6 +1613,33 @@ mod user_mention_tests {
         // Where Markdown can say it, it still does.
         let md = crate::storage_to_markdown("<p><strong>Note:</strong> text</p>", &opts).unwrap();
         assert_eq!(md.markdown.trim(), "**Note:** text");
+    }
+
+    /// An attachment's name is a file name, whatever it holds: a link to it
+    /// made in Confluence survives an edit of its paragraph — `#` is not read
+    /// as a fragment, `%` not as an escape.
+    #[test]
+    fn attachment_names_round_trip_whatever_they_hold() {
+        let opts = ConvertOptions { attachment_dir: ".Page".into(), ..Default::default() };
+        for name in
+            ["report #1.txt", "50% done.txt", "a (b).txt", "a%20b.txt", "План работ.pdf", "x#y%z.png"]
+        {
+            let link = format!(
+                r#"<p>See <ac:link><ri:attachment ri:filename="{name}" /><ac:plain-text-link-body><![CDATA[file]]></ac:plain-text-link-body></ac:link> and <ac:image><ri:attachment ri:filename="{name}" /></ac:image>.</p>"#
+            );
+            let md = crate::storage_to_markdown(&link, &opts).unwrap().markdown;
+            let back = crate::markdown_to_storage(&md.replace("See", "Read"), &opts).unwrap();
+            assert_eq!(
+                back.matches(&format!(r#"<ri:attachment ri:filename="{name}" />"#)).count(),
+                2,
+                "{name}: {md} → {back}"
+            );
+            assert!(!back.contains("ac:anchor"), "{name}: {back}");
+        }
+        // Written by hand, or by an older confed: a sidecar path is a file
+        // name, `#` and all.
+        let back = crate::markdown_to_storage("[r](<.Page/report #1.txt>)\n", &opts).unwrap();
+        assert!(back.contains(r#"<ri:attachment ri:filename="report #1.txt" />"#), "{back}");
     }
 
     #[test]
