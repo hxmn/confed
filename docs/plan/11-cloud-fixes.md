@@ -14,6 +14,24 @@ here; the maintainer holds it privately (see `SECURITY.md`, `AGENTS.md` "Securit
 Everything below uses stand-in data (`AGENTS.md`). Ids such as `1001` and keys such as
 `DOCS` are placeholders: substitute what your own sandbox gives you.
 
+## Status (2026-12-01)
+
+Fixed, each with an offline test (one commit per finding, on `phase-11-cloud-fixes`):
+
+- **P0:** CONV-1, CM-4, CM-9, CM-11, TREE-2, CONV-2, CONV-3, CONV-5 — all.
+- **P1:** L11, CM-3, CM-20, CONV-4, CM-15/CM-14, CM-13, CM-7, CM-8, CM-5, SYNC-1, SYNC-5/TREE-9,
+  SYNC-4, L1, TREE-3, TREE-4/TREE-5, L7, INST-8, INST-9 — all.
+- **P2:** L2/INST-10 (dead-link warning in push and dry run, second pass for pages created
+  together; no `status` lint yet), CM-10 (pinned by a test; the cause was CM-4), TREE-6,
+  TREE-13, CONV-7, CONV-6 (b only: editor panels), CM-16, CM-17, INST-6, CM-12, CM-2, CM-6,
+  SYNC-2, SYNC-3, TREE-7, TREE-10, L8, INST-7, INST-1, INST-2, INST-3.
+- **P3:** TREE-12, SYNC-6, SYNC-8, SYNC-11, L3 (Cloud only), L5 (no test: a log line),
+  L6, L9, L10; WP13 docs items except the `MockClient` checklist.
+
+Still open: INST-4, CONV-6 (a: single-column layouts), CM-18, TREE-8, TREE-11; CONV-8,
+CONV-9, CONV-10, CONV-11, CM-19, CM-21, CM-22, SYNC-7, SYNC-9, SYNC-10, L4, INST-5; the
+release.
+
 ## How to work this plan
 
 - **One finding (or one root cause) per commit**, with its test in the same commit
