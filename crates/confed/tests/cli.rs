@@ -3144,6 +3144,17 @@ async fn status_counts_attachments_waiting_to_be_pushed() {
     assert!(stdout(&short).contains("+1 attachment"), "{}", stdout(&short));
 }
 
+/// A path that names no page is exit 6 for export, as for pull and push.
+#[tokio::test]
+async fn exporting_a_path_that_names_no_page_is_not_found() {
+    let server = dc_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(exit_code(&init(dir.path(), &server)), 0);
+    assert_eq!(exit_code(&run(confed_authed(dir.path(), &["pull"]))), 0);
+    let output = run(confed(dir.path(), &["export", "nope.md", "--json"]));
+    assert_eq!(exit_code(&output), 6, "{}", stderr(&output));
+}
+
 /// An HTML export carries the page's files beside it, where its relative
 /// links look for them; not confed's own sidecar files.
 #[tokio::test]

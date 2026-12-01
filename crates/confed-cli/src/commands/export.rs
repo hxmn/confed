@@ -17,6 +17,14 @@ pub async fn run(ctx: &mut Context, args: &ExportArgs) -> Result<Output> {
     let mut human = String::new();
 
     let scope = ctx.workspace_paths(&args.paths);
+    // A path that names no page is a mistake, as for pull, push and diff.
+    let unmatched = confed_core::sync::unmatched_scope(
+        &scope,
+        pages.iter().map(|p| (p.page_id.as_str(), p.local_path.as_str())),
+    );
+    if !unmatched.is_empty() {
+        return Err(confed_core::sync::no_page_matches(&unmatched));
+    }
     for page in &pages {
         if !scope.is_empty()
             && !scope.iter().any(|p| {
