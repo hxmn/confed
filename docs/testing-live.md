@@ -38,7 +38,9 @@ suspected of having changed. Nothing runs it on a schedule.
 
 ## Running the suite
 
-Set three variables in the shell — never in a file inside the repository:
+Set these variables in the shell — never in a file inside the repository. Keeping them in
+a private file outside it (`chmod 600`) and sourcing that before a run keeps the token out
+of your shell history and of anything you paste:
 
 ```bash
 export CONFED_LIVE_CLOUD_URL=https://<site>.atlassian.net/wiki
@@ -56,6 +58,10 @@ make live-sweep        # leftovers of an earlier run first
 make test-live-cloud   # every live test, one at a time
 make live-sweep        # and again
 ```
+
+Cloud deletes a space in a background task, after the DELETE has answered, and its v2 space
+listing keeps showing a deleted space as `current` for minutes after that; the suite asks
+v1 (`rest/api/space/{key}`, 404 once deleted) whether a space is gone.
 
 Without the variables each live test prints `skipped: …` and passes; `make ci` never runs
 them. A run prints how many requests its checker made and every `Deprecation`, `Sunset`

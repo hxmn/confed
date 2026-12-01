@@ -114,6 +114,20 @@ impl Raw {
     async fn delete(&self, path: &str) -> (u16, Value) {
         self.send(reqwest::Method::DELETE, path, None).await
     }
+
+    /// Whether a space is deleted, waiting up to a minute for it: Cloud
+    /// deletes a space in a background task, after the DELETE has answered.
+    /// Asked of v1: the v2 space listing keeps showing a deleted space, as
+    /// `current`, for minutes after v1 answers 404 for it (seen 2026-12-01).
+    async fn space_gone(&self, key: &str) -> bool {
+        for _ in 0..30 {
+            if self.get(&format!("rest/api/space/{key}")).await.0 == 404 {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+        false
+    }
 }
 
 /// A space made for one test, deleted when it goes out of scope — also when
@@ -234,10 +248,27 @@ async fn whoami_space_clone_and_teardown() {
         space.key.clone()
     };
 
-    // Gone, or on its way: Cloud deletes a space in the background.
-    let (status, found) = Raw::new(&site).get(&format!("api/v2/spaces?keys={key}")).await;
-    let left = found["results"].as_array().map_or(0, Vec::len);
-    assert!(status == 200 && left <= 1, "{status} {found}");
+    assert!(Raw::new(&site).space_gone(&key).await, "{key} is still there");
+    report();
+}
+
+/// A test that panics still leaves no space behind: the space's guard
+/// deletes it as the panic unwinds.
+#[tokio::test]
+#[ignore = "live: needs CONFED_LIVE_CLOUD_*; run with `make test-live-cloud`"]
+async fn a_failing_test_leaves_no_space_behind() {
+    let Some(site) = site() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let made = std::sync::Mutex::new(String::new());
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let space = TestSpace::create(&site, dir.path());
+        *made.lock().unwrap() = space.key.clone();
+        panic!("a test failing with its space in hand");
+    }));
+    assert!(failed.is_err());
+    let key = made.into_inner().unwrap();
+    assert!(key.starts_with(PREFIX), "{key}");
+    assert!(Raw::new(&site).space_gone(&key).await, "{key} is still there");
     report();
 }
 
