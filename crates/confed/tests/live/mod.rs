@@ -322,9 +322,13 @@ pub fn encode(value: &str) -> String {
         .collect()
 }
 
-/// Run confed in `dir` and require exit 0; the envelope's `result`.
+/// Run confed in `dir`, with `--json`, and require exit 0; the envelope's `result`.
 pub fn ok(site: &Site, dir: &Path, args: &[&str]) -> Value {
-    let out = confed(site, dir, args);
+    let mut args = args.to_vec();
+    if !args.contains(&"--json") {
+        args.push("--json");
+    }
+    let out = confed(site, dir, &args);
     assert_eq!(code(&out), 0, "confed {}: {}{}", args.join(" "), stdout(&out), stderr(&out));
     result(&out)
 }
