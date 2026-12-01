@@ -1062,6 +1062,26 @@ async fn a_dry_run_move_with_push_first_is_refused_before_any_write() {
     assert!(confluence.world().writes.is_empty(), "{:?}", confluence.world().writes);
 }
 
+/// `--push-first` pushes the page and whatever is under it — a page with
+/// nothing under it included: there is no folder of children to push then.
+#[tokio::test]
+async fn push_first_moves_a_page_without_children() {
+    let (server, confluence) = server().await;
+    let root = instance_root(&server);
+    let file = root.path().join("DOCS/Team Handbook/Policies.md");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, format!("{text}\nAn unpushed line.\n")).unwrap();
+
+    let out = run(
+        root.path(),
+        &["instance", "mv", "1004", "ENG:", "--push-first", "-m", "tidy", "-y", "--json"],
+    );
+    assert_eq!(code(&out), 0, "{}{}", String::from_utf8_lossy(&out.stdout), stderr(&out));
+    let world = confluence.world();
+    assert!(world.pages["1004"].body.contains("An unpushed line."), "pushed first");
+    assert_eq!(world.pages["1004"].space, "ENG");
+}
+
 #[tokio::test]
 async fn a_page_tree_moves_to_another_space_and_both_end_clean() {
     let (server, confluence) = server().await;

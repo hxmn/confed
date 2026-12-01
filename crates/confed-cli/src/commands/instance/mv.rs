@@ -248,7 +248,12 @@ pub async fn run(
         for root in &roots {
             if let Some(page) = ws.state().get_page(root)? {
                 scope.push(page.local_path.clone());
-                scope.push(format!("{}/**", paths::children_dir(&page.local_path)));
+                // Its children, when it has a folder of them: a scope entry
+                // that matches nothing is refused (exit 6).
+                let children = paths::children_dir(&page.local_path);
+                if ws.absolute(&children).is_dir() {
+                    scope.push(format!("{children}/**"));
+                }
             }
         }
         let engine = engine_for(ctx, &client, ws, concurrency)?;
