@@ -743,7 +743,8 @@ impl SyncEngine {
                 self.drop_foreign_marks(ws, page_id, &op.path, &mut file)?;
                 let convert_opts = page_convert_options(ws, &op.path)?;
                 self.warn_orphans(ws, &base, &op.path, &file, &convert_opts)?;
-                let _ = self.build_storage(&base, &file.marked_body(), &convert_opts);
+                let (body, opts) = self.upload_body(ws, &base, &op.path, &file, &convert_opts)?;
+                let _ = self.build_storage(&base, &body, &opts);
                 // What the blocks this edit regenerates hold that Markdown
                 // cannot carry: said before it is lost, not found on the page.
                 if let Ok(base_md) =
@@ -1240,7 +1241,9 @@ impl SyncEngine {
                 // The marked body: a regenerated block keeps its inline comment
                 // markers, so an edit next to a thread does not orphan it.
                 let body_storage = if op.ops.iter().any(|o| o == "body") {
-                    Some(self.build_storage(&base_record, &file.marked_body(), &convert_opts)?)
+                    let (body, opts) =
+                        self.upload_body(ws, &base_record, &path, &file, &convert_opts)?;
+                    Some(self.build_storage(&base_record, &body, &opts)?)
                 } else {
                     None
                 };
@@ -1426,6 +1429,63 @@ impl SyncEngine {
             }
             Err(e) => Err(e.into()),
         }
+    }
+
+    /// The body push builds a page's upload from, and the options to build it
+    /// with: the file's body with every open inline comment marked — those the
+    /// file shows where it shows them, and those it does not (marks switched
+    /// off, a `pull --no-comments`, a mark deleted by hand) where their text
+    /// is found again. Each regenerated block so keeps the markers its base
+    /// carried; one whose text is gone is left out, which orphans its thread
+    /// (`warn_orphans` says so), and one whose text cannot be told apart from
+    /// other occurrences is said here.
+    fn upload_body(
+        &self,
+        ws: &Workspace,
+        base: &PageRecord,
+        path: &str,
+        file: &MarkdownFile,
+        opts: &ConvertOptions,
+    ) -> Result<(String, ConvertOptions)> {
+        let mut opts = opts.clone();
+        opts.inline_marks = super::inline_marks::inline_marks_for_upload(ws, &base.page_id)?;
+        let mut placed = file.placed_marks();
+        if opts.inline_marks.is_empty() {
+            return Ok((file.marked_body(), opts));
+        }
+        let rendered = confed_converter::storage_to_markdown(&base.storage_body, &opts)?;
+        let base_marks = confed_converter::marks::strip(&rendered.markdown);
+        let shown: Vec<MarkId> = placed.iter().map(|m| m.id.clone()).collect();
+        for mark in &base_marks.marks {
+            let Some(end) = mark.end else { continue };
+            if mark.id.is_new() || shown.contains(&mark.id) {
+                continue;
+            }
+            let anchor = crate::reanchor::anchor_at(&base_marks.body, mark.start, end, None);
+            let found = crate::reanchor::reanchor(&anchor, &file.body);
+            let placeable = matches!(
+                found.kind,
+                crate::reanchor::MatchKind::Exact
+                    | crate::reanchor::MatchKind::Unique
+                    | crate::reanchor::MatchKind::ByContext
+            );
+            match found.offset.filter(|_| placeable) {
+                Some(start) => placed.push(PlacedMark {
+                    id: mark.id.clone(),
+                    start,
+                    end: start + anchor.text.len(),
+                    note: mark.note.clone(),
+                }),
+                None if file.body.contains(&anchor.text) => self.note(format!(
+                    "{path}: inline comment {} on \"{}\" will be orphaned: its text occurs \
+                     more than once and the edit leaves no way to tell which is meant",
+                    mark.id.as_str(),
+                    anchor.text
+                )),
+                None => {}
+            }
+        }
+        Ok((confed_converter::marks::apply(&file.body, &placed), opts))
     }
 
     /// Take out of `file` the comment marks whose comment is not this page's —

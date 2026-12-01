@@ -196,6 +196,11 @@ impl MockClient {
         id
     }
 
+    /// Which Confluence this mock behaves like.
+    pub fn flavor(&self) -> Flavor {
+        self.capabilities.flavor
+    }
+
     /// Make a Data Center inline comment save a new page version.
     pub fn inline_comments_bump_version(&self, bump: bool) {
         self.inline_bumps_version.store(bump, Ordering::SeqCst);

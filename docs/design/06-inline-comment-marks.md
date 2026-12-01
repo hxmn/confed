@@ -200,7 +200,12 @@ once the hunks are gone.
 1. **Body.** The block patcher aligns stripped blocks. Unchanged blocks copy their
    original storage bytes — markers included, as today. For a *regenerated* block the
    generator now re-inserts `<ac:inline-comment-marker ac:ref="…">` around each span
-   whose mark has a known id, looking the ref up in the `comments` table. A mark that
+   whose mark has a known id, looking the ref up in the `comments` table. Marks are a
+   display layer: an open thread whose marker the base block carried but whose mark the
+   file does not show (marks `off`, `pull --no-comments`, a mark deleted by hand) is
+   placed again from the base rendering — its text and context found in the edited body
+   by `reanchor` (exact, unique or by context; never fuzzy). Not found, it is an orphan,
+   and push says so. A mark that
    crosses an inline element is closed before the element ends and reopened after it,
    the same fragmenting Confluence itself does, so the XML stays well-formed. Today an
    edit anywhere in a paragraph drops its markers and the server orphans the thread;

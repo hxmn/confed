@@ -4990,3 +4990,52 @@ both_flavors!(a_pull_takes_in_a_marker_added_without_a_new_version, |mut h: Harn
     let body = h.mock.page_body("1001").unwrap();
     assert!(body.contains(&marker), "the other person's marker is kept: {body}");
 });
+
+// Marks are a display layer. With them switched off — or after one
+// `pull --no-comments`, which writes the file without them — an edit to a
+// commented paragraph still uploads it with its marker, placed from what
+// confed knows of the comment. Deleting the commented text drops the
+// marker, with a warning.
+both_flavors!(an_edit_keeps_a_marker_the_file_does_not_show, |h: Harness| async move {
+    let storage = "<p>First paragraph has a commented phrase here.</p><p>Second.</p>";
+    for no_comments_pull in [false, true] {
+        let mut h = Harness::new(h.mock.flavor());
+        h.mock.seed_page("1001", "Notes", None, storage);
+        let comment = h.mock.remote_inline_comment("1001", "commented phrase", 0);
+        let marker = format!("<ac:inline-comment-marker ac:ref=\"marker-{comment}\">");
+        h.pull().await;
+        if no_comments_pull {
+            let opts = PullOptions { with_attachments: true, ..Default::default() };
+            h.engine.pull(&mut h.ws, &opts).await.expect("pull");
+        } else {
+            h.ws.state().set_meta(confed_core::sync::MARKS_MODE_KEY, "off").unwrap();
+            h.pull().await;
+        }
+        if !no_comments_pull {
+            assert!(!h.read("Notes.md").contains("<!--c"), "no marks in the file");
+        }
+
+        h.write("Notes.md", &h.read("Notes.md").replace("First paragraph", "Opening paragraph"));
+        h.push().await;
+        let body = h.mock.page_body("1001").unwrap();
+        assert!(body.contains("Opening paragraph"), "{body}");
+        assert!(
+            body.contains(&format!("{marker}commented phrase</ac:inline-comment-marker>")),
+            "no_comments_pull={no_comments_pull}: the marker is kept: {body}"
+        );
+
+        let file: Vec<String> = h
+            .read("Notes.md")
+            .lines()
+            .map(|l| if l.starts_with("Opening") { "Opening has nothing.".into() } else { l.into() })
+            .collect();
+        h.write("Notes.md", &(file.join("\n") + "\n"));
+        let outcome = h.push().await;
+        let body = h.mock.page_body("1001").unwrap();
+        assert!(!body.contains(&marker), "{body}");
+        assert!(
+            outcome.warnings.iter().any(|w| w.contains("orphaned") && w.contains(comment.as_str())),
+            "{outcome:?}"
+        );
+    }
+});

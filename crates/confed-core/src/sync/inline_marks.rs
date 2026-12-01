@@ -52,6 +52,29 @@ pub fn inline_marks_for(ws: &Workspace, page_id: &str) -> Result<HashMap<String,
     if mode == MarksMode::Off {
         return Ok(HashMap::new());
     }
+    marks_in_mode(ws, page_id, mode)
+}
+
+/// A page's open inline comments as push places their markers: all of them,
+/// whatever the file shows. Marks are a display layer, so switching them
+/// off must not make an edit drop a marker; with them off, they are placed
+/// in their short form.
+pub(super) fn inline_marks_for_upload(
+    ws: &Workspace,
+    page_id: &str,
+) -> Result<HashMap<String, InlineMark>> {
+    let mode = match marks_mode(ws) {
+        MarksMode::Off => MarksMode::Ids,
+        mode => mode,
+    };
+    marks_in_mode(ws, page_id, mode)
+}
+
+fn marks_in_mode(
+    ws: &Workspace,
+    page_id: &str,
+    mode: MarksMode,
+) -> Result<HashMap<String, InlineMark>> {
     let records = ws.state().page_comments(page_id)?;
     Ok(live_inline(&records)
         .filter_map(|(record, anchor)| {

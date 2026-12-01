@@ -386,6 +386,10 @@ checklist<!--/c 77120--> before Friday.
   push writes the marker back into the regenerated paragraph.
 - `confed config --set comments.marks ids` writes marks without the preview, and `off`
   keeps page bodies free of marks entirely; `pull --no-comments` skips them for one run.
+  Marks are only a display: with them off, or a mark deleted by hand, push still writes
+  each open thread's marker back into an edited paragraph, finding its text again. A
+  thread whose text you deleted, or whose text now occurs more than once in a way that
+  leaves no telling which is meant, is orphaned, and push (and `push --dry-run`) says so.
 
 ## Accepted lossiness
 
