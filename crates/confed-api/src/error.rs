@@ -89,6 +89,11 @@ impl ApiError {
             400 if body.contains("content.doesnt.exist") => {
                 ApiError::NotFound(format!("{context}: {}", truncate(&body)))
             }
+            // Cloud answers an account id nobody has with a 400 too: a person
+            // not found, as a group or space would be.
+            400 if body.contains("User not found") || body.contains("No user found") => {
+                ApiError::NotFound(format!("{context}: {}", truncate(&body)))
+            }
             // A stale version, in the server's own words; judged from the body
             // as it came, before it is prefixed and cut short for the message.
             409 | 400 if is_stale_version(status, &body) => {
@@ -234,6 +239,20 @@ fn truncate(body: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Cloud's 400s for an account id nobody has are a person not found.
+    #[test]
+    fn an_unknown_cloud_user_is_not_found() {
+        for body in [
+            r#"{"statusCode":400,"message":"User not found in Confluence database"}"#,
+            r#"{"errors":[{"title":"No user found with accountId(s): 557058:x"}]}"#,
+        ] {
+            let err = ApiError::from_status(400, body.into(), "POST group member");
+            assert!(matches!(err, ApiError::NotFound(_)), "{err:?}");
+        }
+        let err = ApiError::from_status(400, "Bad request".into(), "POST x");
+        assert!(matches!(err, ApiError::Server { status: 400, .. }), "{err:?}");
+    }
 
     #[test]
     fn status_classification() {
