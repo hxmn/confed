@@ -773,14 +773,32 @@ pub fn patch(
     out.push_str(prefix);
 
     let ops = capture_diff_slices(Algorithm::RawMyers, &base_hashes, &new_hashes);
+    // The base bytes of the blocks an edit replaces, for what a regenerated
+    // block takes back from them (its emoticons).
+    let base_of = |old_index: usize, old_len: usize| -> &str {
+        match (base_map.blocks.get(old_index), base_map.blocks.get(old_index + old_len - 1)) {
+            (Some(first), Some(last)) if old_len > 0 => {
+                &base_storage[first.storage_span.0..last.storage_span.1.max(first.storage_span.0)]
+            }
+            _ => "",
+        }
+    };
+    let mut deleted: Option<(usize, usize)> = None;
     for op in ops {
+        let start = out.len();
+        let replaced = match op {
+            DiffOp::Replace { old_index, old_len, .. } => Some((old_index, old_len)),
+            DiffOp::Insert { .. } => deleted.take(),
+            _ => None,
+        };
         match op {
             DiffOp::Equal { old_index, len, .. } => {
+                deleted = None;
                 for i in old_index..old_index + len {
                     out.push_str(verbatim_with_gap(base_storage, base_map, i));
                 }
             }
-            DiffOp::Delete { .. } => {}
+            DiffOp::Delete { old_index, old_len, .. } => deleted = Some((old_index, old_len)),
             DiffOp::Insert { new_index, new_len, .. } => {
                 self_generate(&new_texts, &new_ranges, new_index, new_len, opts, &mut out)?;
             }
@@ -821,6 +839,10 @@ pub fn patch(
                     }
                 }
             }
+        }
+        if let Some((old_index, old_len)) = replaced {
+            let generated = out.split_off(start);
+            out.push_str(&restore_emoticons(base_of(old_index, old_len), &generated));
         }
     }
 
@@ -1064,6 +1086,84 @@ fn self_generate(
         out.push('\n');
     }
     Ok(())
+}
+
+/// Put back into a regenerated block the `ac:emoticon` elements its base had.
+///
+/// Markdown shows an emoticon as its character, and the generator writes a
+/// character back as text — which for a Cloud emoji is not what the editor
+/// stores (`ac:emoji-id`, `ac:emoji-shortname`), and for a legacy one is no
+/// emoticon at all. Each character the base showed for an emoticon is turned
+/// back into that element where it occurs in the new text, in order and once
+/// each; an emoji typed in stays a character, and one deleted is gone. Text
+/// in tags, CDATA and code is left alone.
+fn restore_emoticons(base: &str, generated: &str) -> String {
+    if !base.contains("emoticon") {
+        return generated.to_string();
+    }
+    let Ok(nodes) = dom::parse_fragment(base) else { return generated.to_string() };
+    fn collect(nodes: &[dom::Node], base: &str, found: &mut Vec<(String, String)>) {
+        for node in nodes {
+            let dom::Node::Element(el) = node else { continue };
+            if el.local() == "emoticon" && el.name.starts_with("ac:") {
+                if let Some(text) = macros::emoticon_text(el) {
+                    found.push((text, base[el.span.0..el.span.1].to_string()));
+                }
+            }
+            collect(&el.children, base, found);
+        }
+    }
+    let mut found = Vec::new();
+    collect(&nodes, base, &mut found);
+    if found.is_empty() {
+        return generated.to_string();
+    }
+    let mut used = vec![false; found.len()];
+    let mut out = String::with_capacity(generated.len() + found.len() * 64);
+    let mut code = 0usize;
+    let mut rest = generated;
+    while let Some(ch) = rest.chars().next() {
+        if rest.starts_with("<![CDATA[") {
+            let end = rest.find("]]>").map_or(rest.len(), |e| e + 3);
+            out.push_str(&rest[..end]);
+            rest = &rest[end..];
+            continue;
+        }
+        if ch == '<' {
+            let end = rest.find('>').map_or(rest.len(), |e| e + 1);
+            let tag = &rest[..end];
+            let name: String = tag
+                .trim_start_matches(['<', '/'])
+                .chars()
+                .take_while(|c| c.is_alphanumeric())
+                .collect();
+            if matches!(name.as_str(), "code" | "pre") && !tag.ends_with("/>") {
+                if tag.starts_with("</") {
+                    code = code.saturating_sub(1);
+                } else {
+                    code += 1;
+                }
+            }
+            out.push_str(tag);
+            rest = &rest[end..];
+            continue;
+        }
+        let hit = (code == 0)
+            .then(|| (0..found.len()).find(|&i| !used[i] && rest.starts_with(found[i].0.as_str())))
+            .flatten();
+        match hit {
+            Some(i) => {
+                used[i] = true;
+                out.push_str(&found[i].1);
+                rest = &rest[found[i].0.len()..];
+            }
+            None => {
+                out.push(ch);
+                rest = &rest[ch.len_utf8()..];
+            }
+        }
+    }
+    out
 }
 
 /// A block's original bytes *plus* the whitespace that followed it, so copying
@@ -1571,6 +1671,69 @@ fn display_url(base: &str, url: &str) -> Option<(String, String)> {
     let title = title.split(['?', '#']).next()?.replace('+', " ");
     let title = percent_encoding::percent_decode_str(&title).decode_utf8().ok()?.to_string();
     Some((space.to_string(), title))
+}
+
+#[cfg(test)]
+mod emoji_tests {
+    use crate::ConvertOptions;
+
+    const STANDARD: &str = r#"<ac:emoticon ac:name="blue-star" ac:emoji-shortname=":smile:" ac:emoji-id="1f604" ac:emoji-fallback="😄"/>"#;
+    const ATLASSIAN: &str = r#"<ac:emoticon ac:name="tick" ac:emoji-shortname=":check_mark:" ac:emoji-id="atlassian-check_mark" ac:emoji-fallback=":check_mark:"/>"#;
+    const LEGACY: &str = r#"<ac:emoticon ac:name="smile"/>"#;
+
+    fn edit(storage: &str, from: &str, to: &str) -> (String, String) {
+        let opts = ConvertOptions::default();
+        let base = crate::storage_to_markdown(storage, &opts).unwrap();
+        assert!(base.markdown.contains(from), "{}", base.markdown);
+        let out = crate::markdown_to_storage_patched(
+            storage,
+            &base.block_map,
+            &base.markdown,
+            &base.markdown.replace(from, to),
+            &opts,
+        )
+        .unwrap();
+        (base.markdown, out)
+    }
+
+    /// Cloud's `ac:name="blue-star"` is a placeholder: the emoji is the
+    /// fallback (or the code point), and an edit of its paragraph puts the
+    /// element back as it was — never 💙, never the bare character.
+    #[test]
+    fn cloud_emoji_read_as_themselves_and_survive_an_edit() {
+        let storage = format!(
+            "<p>Hi {STANDARD} and {LEGACY} and {ATLASSIAN} and {STANDARD} end.</p><p>Other.</p>"
+        );
+        let (markdown, out) = edit(&storage, "end.", "the end.");
+        assert!(markdown.starts_with("Hi 😄 and 🙂 and ✅ and 😄 end."), "{markdown}");
+        assert!(!markdown.contains('💙'));
+        assert!(
+            out.starts_with(&format!(
+                "<p>Hi {STANDARD} and {LEGACY} and {ATLASSIAN} and {STANDARD} the end.</p>"
+            )),
+            "{out}"
+        );
+    }
+
+    /// An emoji typed into the paragraph stays a character; one deleted
+    /// takes its element with it.
+    #[test]
+    fn a_typed_emoji_is_text_and_a_deleted_one_is_gone() {
+        let storage = format!("<p>One {STANDARD} two.</p>");
+        let (_, out) = edit(&storage, "One 😄 two.", "One two 😄 and 🚀.");
+        assert_eq!(out.trim_end(), format!("<p>One two {STANDARD} and 🚀.</p>"));
+        let (_, out) = edit(&storage, "One 😄 two.", "One two.");
+        assert_eq!(out.trim_end(), "<p>One two.</p>");
+    }
+
+    /// A custom emoji has no character to show, so its block is kept as it is.
+    #[test]
+    fn a_custom_emoji_keeps_its_block() {
+        let custom = r#"<ac:emoticon ac:name="blue-star" ac:emoji-shortname=":party-parrot:" ac:emoji-id="0f3c5bd8-8c1a-4c5e-9d5e-2a6f1b7c9e01" ac:emoji-fallback=":party-parrot:"/>"#;
+        let opts = ConvertOptions::default();
+        let base = crate::storage_to_markdown(&format!("<p>Yay {custom}</p>"), &opts).unwrap();
+        assert!(base.markdown.starts_with("```confluence"), "{}", base.markdown);
+    }
 }
 
 #[cfg(test)]

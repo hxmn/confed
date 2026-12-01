@@ -1,0 +1,8 @@
+---
+source: crates/confed-converter/tests/golden.rs
+---
+Paragraph md 0..2 storage 0..263
+Paragraph md 2..4 storage 264..389
+Paragraph md 4..6 storage 390..545
+Preserved md 6..10 storage 546..735
+Paragraph md 10..11 storage 736..793

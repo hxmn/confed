@@ -1,0 +1,14 @@
+---
+source: crates/confed-converter/tests/golden.rs
+---
+Standard: 😄 and a flag 🇩🇪 here.
+
+No fallback, only the code point: 🚀
+
+Atlassian: ✅ done.
+
+```confluence
+<p>Custom: <ac:emoticon ac:name="blue-star" ac:emoji-shortname=":party-parrot:" ac:emoji-id="0f3c5bd8-8c1a-4c5e-9d5e-2a6f1b7c9e01" ac:emoji-fallback=":party-parrot:"/> has no character.</p>
+```
+
+Legacy: 🙂 still maps.

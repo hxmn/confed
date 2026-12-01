@@ -1,0 +1,5 @@
+<p>Standard: <ac:emoticon ac:name="blue-star" ac:emoji-shortname=":smile:" ac:emoji-id="1f604" ac:emoji-fallback="😄"/> and a flag <ac:emoticon ac:name="blue-star" ac:emoji-shortname=":flag_de:" ac:emoji-id="1f1e9-1f1ea" ac:emoji-fallback="🇩🇪"/> here.</p>
+<p>No fallback, only the code point: <ac:emoticon ac:name="blue-star" ac:emoji-shortname=":rocket:" ac:emoji-id="1f680"/></p>
+<p>Atlassian: <ac:emoticon ac:name="tick" ac:emoji-shortname=":check_mark:" ac:emoji-id="atlassian-check_mark" ac:emoji-fallback=":check_mark:"/> done.</p>
+<p>Custom: <ac:emoticon ac:name="blue-star" ac:emoji-shortname=":party-parrot:" ac:emoji-id="0f3c5bd8-8c1a-4c5e-9d5e-2a6f1b7c9e01" ac:emoji-fallback=":party-parrot:"/> has no character.</p>
+<p>Legacy: <ac:emoticon ac:name="smile"/> still maps.</p>

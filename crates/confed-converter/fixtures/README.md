@@ -53,4 +53,5 @@ elements.
 | `33-deep-list-content.xml` | multi-paragraph and macro-bearing list items |
 | `34-empty-and-degenerate.xml` | empty elements, empty CDATA, empty table |
 | `35-unicode.xml` | emoji, CJK, RTL, combining marks, numeric refs |
+| `36-cloud-emoji.xml` | Cloud emoji: `ac:name="blue-star"` placeholder with `ac:emoji-fallback`/`ac:emoji-id`, an Atlassian emoji, a custom one with no character (→ preserved), a legacy name |
 | `37-invisible-entities.xml` | named entities Cloud writes for invisible and spacing characters (`&zwnj;`, `&shy;`, `&lrm;`…) and Latin-1 letters — each is its character |

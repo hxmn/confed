@@ -112,6 +112,46 @@ pub fn emoticon(name: &str) -> Option<&'static str> {
     EMOTICONS.iter().find(|(k, _)| *k == name).map(|(_, v)| *v)
 }
 
+/// The character an `ac:emoticon` element shows, if it has one.
+///
+/// Cloud writes every emoji as `<ac:emoticon ac:name="blue-star"
+/// ac:emoji-shortname=":smile:" ac:emoji-id="1f604" ac:emoji-fallback="😄"/>`:
+/// `ac:name` is a placeholder there, and the emoji is the fallback, else the
+/// code points the id spells. An Atlassian emoji's fallback is its short name
+/// (`:check_mark:`), so it is known by its legacy `ac:name`, as an emoticon
+/// written by Data Center or an older editor is. A custom emoji has no
+/// character at all: `None`, and its block is kept as it is.
+pub fn emoticon_text(el: &Element) -> Option<String> {
+    let attr =
+        |name: &str| el.attr_local(name).map(crate::dom::unescape).filter(|v| !v.trim().is_empty());
+    if let Some(fallback) = attr("emoji-fallback").filter(|f| !f.is_ascii()) {
+        return Some(fallback);
+    }
+    if let Some(text) = attr("emoji-id").as_deref().and_then(code_points) {
+        return Some(text);
+    }
+    let cloud = ["emoji-id", "emoji-shortname", "emoji-fallback"].iter().any(|a| attr(a).is_some());
+    let name = el.attr_local("name")?;
+    if cloud && name == "blue-star" {
+        return None;
+    }
+    emoticon(name).map(str::to_string)
+}
+
+/// `1f1e9-1f1ea` → 🇩🇪. Only ids made of code points, 4 to 6 hex digits each:
+/// a custom emoji's uuid is not one.
+fn code_points(id: &str) -> Option<String> {
+    id.split('-')
+        .map(|part| {
+            (4..=6)
+                .contains(&part.len())
+                .then(|| u32::from_str_radix(part, 16).ok())
+                .flatten()
+                .and_then(char::from_u32)
+        })
+        .collect()
+}
+
 /// Attributes on `<ac:image>` that Markdown can express. Anything else (width,
 /// height, border, alignment, thumbnail…) sends the block to a preserved fence,
 /// as design 03 §2 requires.
@@ -316,7 +356,7 @@ pub fn renderable(el: &Element) -> bool {
             Some(name) => macro_is_renderable(el, name),
             None => match local {
                 // An emoticon we have no character for would silently vanish.
-                "emoticon" => el.attr_local("name").and_then(emoticon).is_some(),
+                "emoticon" => emoticon_text(el).is_some(),
                 "image" => image_attrs_are_expressible(el),
                 other => is_known_ac(other),
             },

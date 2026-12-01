@@ -549,8 +549,8 @@ impl Renderer<'_> {
             "image" => out.push_str(&self.render_image(el)),
             "link" => self.render_link(el, out),
             "emoticon" => {
-                if let Some(e) = el.attr_local("name").and_then(macros::emoticon) {
-                    out.push_str(e);
+                if let Some(e) = macros::emoticon_text(el) {
+                    out.push_str(&e);
                 }
             }
             "time" => {

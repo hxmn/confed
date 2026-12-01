@@ -61,7 +61,7 @@ Both are enforced by tests, not by convention:
 | `ac:link` → `ri:attachment` | `<attachment_dir>/file` | |
 | `ac:link` → `ri:url`, `a href` | plain Markdown link | |
 | `ac:link ac:anchor` | `#anchor` appended | |
-| `ac:emoticon` | unicode emoji | 22 names mapped |
+| `ac:emoticon` | unicode emoji | Cloud's `ac:emoji-fallback` / `ac:emoji-id` (its `ac:name="blue-star"` is a placeholder), else 22 legacy names; a regenerated block gets its base's emoticon elements back |
 | `ac:inline-comment-marker`, `span` | children only | wrapper dropped |
 | `time datetime` | the date text | |
 | **everything else** | ` ```confluence ` fence | see below |
@@ -98,7 +98,7 @@ anything inside it — cannot be said in Markdown without losing information:
   `borderStyle`)
 - `ac:image` with any attribute other than `ac:alt` / `ac:title` (width, height,
   align, border, thumbnail)
-- `ac:emoticon` whose name has no unicode mapping
+- `ac:emoticon` with no character: an unknown legacy name, or a custom Cloud emoji
 - a table with `colspan` / `rowspan`, a nested table, or a cell containing block
   content (a list, two paragraphs, a macro)
 - **a paragraph, list item or table cell containing any of the above** — the
