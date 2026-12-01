@@ -23,6 +23,11 @@ pub struct PullOptions {
     pub with_comments: bool,
     /// See [`FetchOptions::allow_mass_delete`].
     pub allow_mass_delete: bool,
+    /// Pages whose local work the pull would overwrite are left alone and
+    /// listed in `skipped_dirty`, and the pull still succeeds — the caller
+    /// says what that means. Without it, such a pull fails (exit 7) after
+    /// pulling everything else, naming them.
+    pub report_blocked: bool,
 }
 
 impl PullOptions {
@@ -185,6 +190,37 @@ pub(super) enum PullAction {
     Blocked(String),
 }
 
+/// A pull that left pages alone to keep their local work: each named, with
+/// why, and the ways out.
+pub fn blocked_error(blocked: &[BlockedPage]) -> ConfedError {
+    let named: Vec<String> =
+        blocked.iter().map(|b| format!("{} ({}): {}", b.path, b.page_id, b.reason)).collect();
+    ConfedError::state_with_hint(
+        format!(
+            "{} page(s) have local changes that `pull` would overwrite, so they were left as \
+             they are (everything else was pulled): {}",
+            blocked.len(),
+            named.join("; ")
+        ),
+        blocked_hint(blocked),
+    )
+}
+
+/// What to do about pages a pull left alone.
+pub fn blocked_hint(blocked: &[BlockedPage]) -> String {
+    if blocked.iter().any(|b| b.reason.contains("on the server")) {
+        "a page removed on the server has nothing to push to: `confed pull --force <path>` drops \
+         your copy, or keep the text as a new page — `confed rm --keep-local <path>`, take \
+         `page_id` out of the file, and push; for the others, `confed diff` and push first, or \
+         `confed pull --force <path>`"
+            .to_string()
+    } else {
+        "review with `confed diff`, then push your changes first, or re-run with --force \
+         (or `confed pull --force <path>`) to discard local edits"
+            .to_string()
+    }
+}
+
 /// `scope` with the id of every tracked page whose file a pattern matches
 /// where it is now, though the page is placed elsewhere; `None` when that adds
 /// nothing.
@@ -219,9 +255,11 @@ pub(super) fn decide_pull(
             return PullAction::Nothing;
         }
         return match status.map(|s| s.local_dirty) {
-            Some(true) if !opts.force => {
-                PullAction::Blocked("deleted on the server but modified locally".to_string())
-            }
+            Some(true) if !opts.force => PullAction::Blocked(
+                "removed on the server (deleted, trashed, archived or moved to another space) \
+                 but modified locally"
+                    .to_string(),
+            ),
             _ => PullAction::Delete,
         };
     }
@@ -431,19 +469,10 @@ impl SyncEngine {
             insist: !opts.scope.is_empty() || opts.force || opts.reset,
         };
 
-        // Pass one: decide, and refuse the whole operation if anything would
-        // be clobbered. Nothing is written until the plan is known to be safe.
+        // Pass one: decide. A page whose local work would be clobbered is
+        // left as it is — named, with why — and everything else is pulled:
+        // one such page must not hold up the rest of the space.
         let plan = self.plan_pull(ws, opts, &view, &mut outcome)?;
-        if !outcome.skipped_dirty.is_empty() && !opts.force && !opts.reset {
-            return Err(ConfedError::state_with_hint(
-                format!(
-                    "{} page(s) have local changes that `pull` would overwrite",
-                    outcome.skipped_dirty.len()
-                ),
-                "review with `confed diff`, then re-run with --force to discard local edits \
-                 (or push your changes first)",
-            ));
-        }
 
         if view.insist {
             self.reread_extras(ws, opts, &view, &read, &mut outcome).await?;
@@ -475,6 +504,9 @@ impl SyncEngine {
         outcome.warnings.extend(self.take_notes());
 
         self.progress.finish();
+        if !outcome.skipped_dirty.is_empty() && !opts.force && !opts.reset && !opts.report_blocked {
+            return Err(blocked_error(&outcome.skipped_dirty));
+        }
         Ok(outcome)
     }
 

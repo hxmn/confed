@@ -5197,3 +5197,48 @@ both_flavors!(a_page_renamed_on_the_server_pulls_by_its_old_path, |mut h: Harnes
     assert!(!h.path("Home/Delta.md").exists());
     assert_eq!(h.status("1002"), PageState::Unchanged);
 });
+
+// One page removed on the server while it has local edits holds up nothing
+// else: the rest of the space is pulled, the page is named with why, and
+// the error (without `report_blocked`) names it too. Once its file is gone
+// as well, there is nothing left to lose and the page is forgotten.
+both_flavors!(a_blocked_page_is_named_and_holds_up_nothing_else, |mut h: Harness| async move {
+    h.mock.seed_page("1001", "Alpha", None, "<p>Alpha.</p>");
+    h.mock.seed_page("1002", "Beta", None, "<p>Beta.</p>");
+    h.mock.seed_page("1003", "Gamma", None, "<p>Gamma.</p>");
+    h.mock.seed_space("ENG", "Engineering", "global", None);
+    h.mock.seed_page_in("ENG", "2001", "Elsewhere", None, "<p>Other space.</p>");
+    h.pull().await;
+    h.edit_body("Beta.md", "\nUnpushed work.\n");
+    h.edit_body("Gamma.md", "\nMore unpushed work.\n");
+    h.mock.delete_page_directly("1002");
+    use confed_api::ConfluenceClient;
+    h.mock
+        .move_page_to(
+            &confed_api::PageId::new("1003"),
+            confed_api::MovePosition::Append,
+            &confed_api::PageId::new("2001"),
+        )
+        .await
+        .unwrap();
+    h.mock.remote_edit("1001", "<p>Alpha, edited on the server.</p>");
+
+    let report = PullOptions { report_blocked: true, ..PullOptions::everything() };
+    let outcome = h.engine.pull(&mut h.ws, &report).await.expect("pull");
+    assert!(h.read("Alpha.md").contains("edited on the server"), "the rest is pulled");
+    let blocked: Vec<&str> = outcome.skipped_dirty.iter().map(|b| b.path.as_str()).collect();
+    assert_eq!(blocked, ["Beta.md", "Gamma.md"], "{outcome:?}");
+    assert!(outcome.skipped_dirty[0].reason.contains("removed on the server"));
+    assert!(h.read("Beta.md").contains("Unpushed work."));
+
+    let err = h.engine.pull(&mut h.ws, &PullOptions::everything()).await.expect_err("blocked");
+    assert_eq!(err.exit_code(), confed_core::ExitCode::State);
+    let said = format!("{err} {}", err.hint().unwrap_or_default());
+    assert!(said.contains("Beta.md (1002)") && said.contains("--keep-local"), "{said}");
+
+    std::fs::remove_file(h.path("Beta.md")).unwrap();
+    let outcome = h.engine.pull(&mut h.ws, &report).await.expect("pull");
+    let blocked: Vec<&str> = outcome.skipped_dirty.iter().map(|b| b.path.as_str()).collect();
+    assert_eq!(blocked, ["Gamma.md"], "Beta is forgotten: {outcome:?}");
+    assert!(h.ws.state().get_page("1002").unwrap().is_none());
+});

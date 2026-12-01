@@ -399,7 +399,9 @@ pub fn compute_status(
                 state,
                 base_version: Some(record.version),
                 remote_version: remote_record.map(|r| r.version),
-                local_dirty: true,
+                // A file deleted here whose page is gone on the server too has
+                // nothing left to lose: the page is simply forgotten.
+                local_dirty: state != PageState::RemoteDeleted,
                 remote_ahead: remote_record.is_some_and(|r| r.version > record.version),
                 field_changes: FieldChanges::default(),
                 moved_from: None,

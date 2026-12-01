@@ -141,6 +141,7 @@ pub mod pull {
             with_attachments: !args.no_attachments,
             with_comments: !args.no_comments,
             allow_mass_delete: args.allow_mass_delete,
+            report_blocked: true,
         };
 
         let ws = ctx.workspace_mut()?;
@@ -226,6 +227,23 @@ pub mod pull {
         }
         if conflicts > 0 {
             output.exit = ExitCode::Conflict;
+        }
+        // Pages left alone to keep their local work: named in `skipped_dirty`
+        // and the warnings, with the ways out, and the pull exits 7.
+        if !outcome.skipped_dirty.is_empty() && !args.force && !args.reset {
+            let _ = writeln!(
+                output.human,
+                "\n{}\n{}",
+                style.yellow(&format!(
+                    "{} left as {} because of local changes.",
+                    plural(outcome.skipped_dirty.len(), "page", "pages"),
+                    if outcome.skipped_dirty.len() == 1 { "it is" } else { "they are" }
+                )),
+                style.dim(&confed_core::sync::blocked_hint(&outcome.skipped_dirty))
+            );
+            if conflicts == 0 {
+                output.exit = ExitCode::State;
+            }
         }
         Ok(output)
     }

@@ -322,9 +322,13 @@ Fetch, then materialize pages, attachments and comment sidecars into files.
 | `--no-comments` | Skip writing comment sidecars. |
 | `--allow-mass-delete` | Mark pages deleted, and remove their files, even when the server says most of the space is gone (see `fetch`). |
 
-Safety rule: `pull` decides the whole plan before writing anything. If any page in scope
-would lose local work, nothing is written at all and the command exits 7 listing what was
-blocked. Diverged pages are merged by default; a merge that leaves markers exits 4.
+Safety rule: `pull` never overwrites local work it cannot merge. A page in scope that
+would lose it is left as it is, and everything else is pulled; the command exits 7 and
+lists each such page in `result.skipped_dirty` (`path`, `page_id`, `reason`) and in the
+warnings, with the way out — for a page removed on the server, `pull --force <path>` or
+keeping the text as a new page. A page whose file you deleted and whose page is gone on
+the server too is simply forgotten. Diverged pages are merged by default; a merge that
+leaves markers exits 4.
 
 Comments are pulled even when their page did not change: a page whose comments were
 added or edited on the server is listed in `result.updated` with `"ops": ["comments"]`.
