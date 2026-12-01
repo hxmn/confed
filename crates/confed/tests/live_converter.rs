@@ -137,12 +137,15 @@ fn editor_page(account: &str) -> Value {
     })
 }
 
-/// The ADF with what Cloud may renumber taken out: node `localId`s.
+/// The ADF with what Cloud itself changes on any storage write taken out:
+/// node `localId`s, and the `_parentId` it gives a macro — the page's parent,
+/// added to TOC, children and anchor macros by a plain REST write too (seen
+/// 2026-12-01).
 fn normalized(adf: &Value) -> Value {
     match adf {
         Value::Object(map) => Value::Object(
             map.iter()
-                .filter(|(k, _)| k.as_str() != "localId")
+                .filter(|(k, _)| k.as_str() != "localId" && k.as_str() != "_parentId")
                 .map(|(k, v)| (k.clone(), normalized(v)))
                 .collect(),
         ),
