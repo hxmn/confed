@@ -5525,3 +5525,16 @@ both_flavors!(a_hand_edited_page_id_is_tampering_not_a_deletion, |mut h: Harness
     assert!(h.mock.page_exists("1001"));
     assert!(outcome.skipped.iter().any(|s| s.reason.contains("page_id")), "{outcome:?}");
 });
+
+// A line named for a mark counts from the top of the file, frontmatter
+// included, as an editor numbers it.
+both_flavors!(mark_lines_count_from_the_top_of_the_file, |mut h: Harness| async move {
+    h.mock.seed_page("1001", "Doc", None, "<p>First.</p><p>Second.</p>");
+    h.pull().await;
+    let file = h.read("Doc.md").replace("Second.", "Sec<!--c new-->ond<!--/c new-->.");
+    let line = file.lines().position(|l| l.contains("<!--c new")).unwrap() + 1;
+    h.write("Doc.md", &file);
+    let opts = PushOptions { with_comments: true, ..Default::default() };
+    let err = h.engine.push(&mut h.ws, &opts).await.expect_err("an empty draft is refused");
+    assert!(err.to_string().contains(&format!("line {line}:")), "line {line}: {err}");
+});

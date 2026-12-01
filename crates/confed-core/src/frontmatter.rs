@@ -380,10 +380,24 @@ pub fn parse(content: &str, path: &str) -> Result<MarkdownFile> {
     // Line endings are not content: a CRLF file (an editor setting, git's
     // `autocrlf`) reads exactly like its LF copy, so it is neither dirty nor
     // pushed with stray carriage returns.
-    Ok(MarkdownFile::new(
+    let mut file = MarkdownFile::new(
         Frontmatter { title, labels, parent_id, managed, extra: map },
         body.replace("\r\n", "\n"),
-    ))
+    );
+    // A mark's line is reported to a person, who counts from the top of the
+    // file, frontmatter included.
+    let head = content[..content.len() - body.len()].matches('\n').count();
+    for mark in &mut file.marks {
+        mark.line += head;
+    }
+    for issue in &mut file.mark_issues {
+        match issue {
+            MarkIssue::Unterminated { line, .. }
+            | MarkIssue::UnmatchedClose { line, .. }
+            | MarkIssue::InFence { line, .. } => *line += head,
+        }
+    }
+    Ok(file)
 }
 
 /// Differences between a file's managed block and what confed recorded at the
