@@ -54,4 +54,4 @@ highlight rendering and TUI highlighting.
 ## Milestone check
 
 - [x] Scenario e2e (both flavors): pull page with two inline threads → marks in body, status clean → edit inside one span, wrap a new span with `new` → status shows 1 draft, page `Modified` only because of the text edit → push → uploaded storage keeps the edited marker, new comment created at the right occurrence, file rewritten with its id → remote user resolves the first → pull removes its mark, keeps the second → DC path renders marks and refuses `new` with exit 9.
-- [ ] Open question 1 in design 06 answered against a real Cloud tenant and recorded there.
+- [x] Open question 1 in design 06 answered against a real Cloud tenant and recorded there (2026-12-01: yes, with the caveat that confed must know the marker — design 06 §6, §11).
