@@ -511,6 +511,18 @@ impl MockClient {
         id
     }
 
+    /// Give a seeded inline comment the selection and marker the server has
+    /// for it.
+    pub fn set_comment_anchor(&self, id: &CommentId, text: &str, marker_ref: &str) {
+        let mut state = self.state.lock().expect("mock poisoned");
+        let comment = state.comments.iter_mut().find(|c| c.id == *id).expect("comment seeded");
+        comment.anchor = Some(InlineAnchor {
+            text: text.into(),
+            marker_ref: Some(marker_ref.into()),
+            ..Default::default()
+        });
+    }
+
     /// Edit a comment the way a colleague would in the browser: its text and
     /// its own version change, the page's version does not.
     pub fn edit_comment_directly(&self, id: &CommentId, body_storage: &str) {

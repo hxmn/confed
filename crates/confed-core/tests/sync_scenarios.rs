@@ -5447,3 +5447,29 @@ both_flavors!(new_pages_linking_each_other_keep_their_links, |mut h: Harness| as
     }
     assert!(h.pull().await.is_empty(), "nothing left to bring in");
 });
+
+// A comment across formatting keeps its place through a pull without
+// comments: the next pull with them shows its mark again.
+both_flavors!(
+    a_comment_across_formatting_survives_a_pull_without_comments,
+    |mut h: Harness| async move {
+        h.mock.seed_page(
+        "1001",
+        "Notes",
+        None,
+        "<p>This has <ac:inline-comment-marker ac:ref=\"m-9\">bold </ac:inline-comment-marker>\
+         <strong><ac:inline-comment-marker ac:ref=\"m-9\">words inside</ac:inline-comment-marker></strong>\
+         <ac:inline-comment-marker ac:ref=\"m-9\"> and more</ac:inline-comment-marker> text.</p>",
+    );
+        let id = h.mock.seed_comment("1001", "<p>Why bold?</p>", confed_api::CommentKind::Inline);
+        h.mock.set_comment_anchor(&id, "bold words inside and more", "m-9");
+        h.pull().await;
+        assert!(h.read("Notes.md").contains(&format!("<!--c {id}")), "{}", h.read("Notes.md"));
+
+        let without = PullOptions { with_attachments: true, ..Default::default() };
+        h.engine.pull(&mut h.ws, &without).await.expect("pull");
+        h.pull().await;
+        let file = h.read("Notes.md");
+        assert!(file.contains(&format!("<!--c {id}")), "placed again: {file}");
+    }
+);
