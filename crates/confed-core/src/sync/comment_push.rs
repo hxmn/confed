@@ -484,6 +484,12 @@ impl SyncEngine {
                 Err(ConfedError::NotFound(_)) if self.page_gone(&record).await?.is_some() => {
                     work.failed.extend(self.page_gone(&record).await?);
                 }
+                Err(ConfedError::Partial(error)) => work.failed.push(FailedPage {
+                    page_id: record.page_id.clone(),
+                    title: record.title.clone(),
+                    error,
+                    path: record.local_path.clone(),
+                }),
                 Err(e) => return Err(e),
             }
         }
@@ -786,10 +792,27 @@ impl SyncEngine {
             })?;
 
             ws.state().set_meta(&journal, &crate::state::now())?;
-            let posted = self
+            let posted = match self
                 .client
                 .add_inline_comment(&PageId::new(&record.page_id), &anchor, &storage)
-                .await?;
+                .await
+            {
+                Ok(posted) => posted,
+                // Refused by the server: this page's drafts stop here, as a
+                // failure of the push, not its end — the rest of the push is
+                // still done and reported. The draft stays in the file.
+                Err(
+                    e @ (confed_api::ApiError::Rejected(_) | confed_api::ApiError::Server { .. }),
+                ) => {
+                    ws.state().delete_meta(&journal)?;
+                    return Err(ConfedError::Partial(format!(
+                        "{path}: line {}: the inline comment draft was refused: {}",
+                        draft.line,
+                        ConfedError::from(e)
+                    )));
+                }
+                Err(e) => return Err(e.into()),
+            };
             let new_record = comment_record(&record.page_id, &posted);
             ws.state().upsert_comment(&new_record)?;
             self.name_draft(ws, &abs, &content, &mut file, &draft, &new_record)?;

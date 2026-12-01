@@ -5347,3 +5347,25 @@ both_flavors!(one_attachment_is_pushed_alone, |mut h: Harness| async move {
     assert_eq!(left.iter().map(|a| a.filename.as_str()).collect::<Vec<_>>(), ["b.txt"]);
     assert_eq!(h.status("1001"), PageState::Modified, "the edit waits");
 });
+
+// A draft the server refuses is one failure, not the whole push: the page
+// edits and other comments pushed alongside are still reported, and the
+// refused draft is listed in `failed` (exit 8 from the CLI) and kept.
+both_flavors!(a_refused_draft_is_one_failure_not_the_whole_push, |mut h: Harness| async move {
+    h.mock.seed_page("1001", "Teams", None, "<p>The platform team owns it.</p>");
+    h.mock.seed_page("1002", "Other", None, "<p>Other.</p>");
+    h.pull().await;
+    let file = h.read("Teams.md").replace(
+        "The platform team owns it.",
+        "The <!--c new Still right?-->platform team<!--/c new--> owns it.",
+    );
+    h.write("Teams.md", &file);
+    h.edit_body("Other.md", "\nAn edit.\n");
+    h.mock.refuse_inline_comments(true);
+
+    let outcome = h.push().await;
+    assert_eq!(outcome.pushed.len(), 1, "the edit still went: {outcome:?}");
+    assert_eq!(outcome.failed.len(), 1, "{outcome:?}");
+    assert_eq!(outcome.failed[0].page_id, "1001");
+    assert!(h.read("Teams.md").contains("<!--c new"), "the draft is kept");
+});

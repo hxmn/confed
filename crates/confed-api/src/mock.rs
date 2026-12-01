@@ -90,6 +90,9 @@ struct MockState {
     lose_create_answers: bool,
     /// Whether a new comment is stored but its answer lost.
     lose_comment_answers: bool,
+    /// Whether creating an inline comment is refused with a 400, as Cloud
+    /// refuses a selection it cannot find.
+    refuse_inline_comments: bool,
     /// Whether a create fails with a network error before the page is
     /// stored: a request that never reached the server.
     drop_creates: bool,
@@ -357,6 +360,12 @@ impl MockClient {
         let mut state = self.state.lock().expect("mock poisoned");
         state.refactor_links_on_move = refactor;
         state.refactor_silently = refactor;
+    }
+
+    /// Refuse every inline-comment create with a 400, as Cloud does a
+    /// selection it cannot find ("Can not create inline comment").
+    pub fn refuse_inline_comments(&self, refuse: bool) {
+        self.state.lock().expect("mock poisoned").refuse_inline_comments = refuse;
     }
 
     /// Make the link refactoring of a move between spaces give a moved page's
@@ -1425,6 +1434,12 @@ impl ConfluenceClient for MockClient {
             return Err(ApiError::unsupported(self.capabilities.flavor, "create inline comment"));
         }
         self.record(format!("add_inline_comment:{page}"));
+        if self.state.lock().expect("mock poisoned").refuse_inline_comments {
+            return Err(ApiError::Rejected(format!(
+                "Confluence refused an inline comment on \"{}\" on page {page}",
+                anchor.text
+            )));
+        }
         let id = CommentId::new(self.fresh_id());
         // Like Confluence, wrap the selected occurrence in a marker. Cloud does
         // it in place; Data Center saves a new page version.
