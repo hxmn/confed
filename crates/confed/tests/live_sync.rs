@@ -490,3 +490,192 @@ async fn drafts_trashed_and_archived_pages_are_not_live() {
     clean(&site, &ws);
     report();
 }
+
+/// The scale space: 20 sections of 30 pages, the first 200 pages under the
+/// sections with one attachment each.
+const SECTIONS: usize = 20;
+const PER_SECTION: usize = 29;
+const SCALE_PAGES: usize = SECTIONS * (1 + PER_SECTION);
+const SCALE_FILES: usize = 200;
+
+/// How many pages a space has, through the v2 listing.
+async fn page_count(raw: &Raw, space_id: &str) -> usize {
+    let mut path = format!("api/v2/spaces/{space_id}/pages?limit=250");
+    let mut count = 0;
+    loop {
+        let page = raw.ok(&path).await;
+        count += page["results"].as_array().map_or(0, Vec::len);
+        match page["_links"]["next"].as_str() {
+            Some(next) => path = next.trim_start_matches("/wiki/").to_string(),
+            None => return count,
+        }
+    }
+}
+
+/// Make the scale space, or finish making it, through confed: one push of
+/// every page and attachment.
+async fn ensure_scale_space(site: &Site, raw: &Raw, dir: &Path) {
+    if raw.get(&format!("rest/api/space/{SCALE_KEY}")).await.0 == 404 {
+        ok(
+            site,
+            dir,
+            &[
+                "space",
+                "create",
+                SCALE_KEY,
+                "--name",
+                "confed live test, scale",
+                "--description",
+                "Made by the confed test suite for its scale test, and kept; the sweep leaves it.",
+                "-y",
+            ],
+        );
+    }
+    let space_id = raw.space_id(SCALE_KEY).await;
+    if page_count(raw, &space_id).await > SCALE_PAGES {
+        return;
+    }
+    let ws = dir.join("seed");
+    ok(site, dir, &["clone", SCALE_KEY, "seed", "--credential-store", "sqlite"]);
+    let mut files = 0;
+    for s in 1..=SECTIONS {
+        let section = format!("Section {s:02}");
+        let file = ws.join(format!("{section}.md"));
+        if !file.exists() {
+            std::fs::write(&file, format!("---\ntitle: {section}\n---\n\nPages of {section}.\n"))
+                .unwrap();
+        }
+        std::fs::create_dir_all(ws.join(&section)).unwrap();
+        for p in 1..=PER_SECTION {
+            let title = format!("Page {s:02}-{p:02}");
+            let file = ws.join(&section).join(format!("{title}.md"));
+            if !file.exists() {
+                let body = format!("---\ntitle: {title}\n---\n\nText of {title}.\n");
+                std::fs::write(&file, body).unwrap();
+            }
+            if files < SCALE_FILES {
+                let sidecar = ws.join(&section).join(format!(".{title}"));
+                std::fs::create_dir_all(&sidecar).unwrap();
+                std::fs::write(sidecar.join(format!("note-{s:02}-{p:02}.txt")), title.as_bytes())
+                    .unwrap();
+                files += 1;
+            }
+        }
+    }
+    ok(site, &ws, &["push"]);
+}
+
+/// A large space (#113): a clone of ~600 pages and 200 attachments finishes
+/// with the default pacing, any 429 retried, with each page once, and a fetch
+/// after one edit on the server downloads that page's body only. Prints the clone's wall
+/// time and request count. Slow, so it runs only with
+/// `CONFED_LIVE_CLOUD_SCALE=1`; the space it makes is kept for the next run.
+#[tokio::test]
+#[ignore = "live: needs CONFED_LIVE_CLOUD_* and CONFED_LIVE_CLOUD_SCALE=1"]
+async fn a_large_space_clones_through_the_rate_limit() {
+    let Some(site) = site() else { return };
+    if std::env::var("CONFED_LIVE_CLOUD_SCALE").ok().as_deref() != Some("1") {
+        eprintln!("skipped: set CONFED_LIVE_CLOUD_SCALE=1 to run the scale test");
+        return;
+    }
+    let raw = Raw::new(&site);
+    let dir = tempfile::tempdir().unwrap();
+    ensure_scale_space(&site, &raw, dir.path()).await;
+
+    let started = std::time::Instant::now();
+    let out = confed(
+        &site,
+        dir.path(),
+        &[
+            "clone",
+            SCALE_KEY,
+            "big",
+            "--credential-store",
+            "sqlite",
+            "--json",
+            "--log",
+            "confed::http=debug",
+        ],
+    );
+    let took = started.elapsed();
+    assert_eq!(code(&out), 0, "clone: {}", stdout(&out));
+    let log = stderr(&out);
+    let responses: Vec<&str> = log.lines().filter(|l| l.contains(" response status=")).collect();
+    let requests = responses.len();
+    // Where they went, by route with the ids taken out.
+    let mut routes: std::collections::BTreeMap<String, usize> = Default::default();
+    for line in &responses {
+        let route =
+            line.split("context=\"").nth(1).and_then(|c| c.split('"').next()).unwrap_or("?");
+        let route: String = route
+            .split('?')
+            .next()
+            .unwrap_or(route)
+            .split('/')
+            .map(|seg| if seg.chars().any(|c| c.is_ascii_digit()) { "N" } else { seg })
+            .collect::<Vec<_>>()
+            .join("/");
+        *routes.entry(route).or_default() += 1;
+    }
+    let mut busiest: Vec<_> = routes.into_iter().collect();
+    busiest.sort_by_key(|b| std::cmp::Reverse(b.1));
+    for (route, n) in busiest.iter().take(12) {
+        eprintln!("scale: {n:>5}  {route}");
+    }
+    let limited = log.lines().filter(|l| l.contains("retrying") && l.contains("429")).count();
+    eprintln!(
+        "scale: cloned {SCALE_PAGES} pages and {SCALE_FILES} attachments in {:.1} s with {requests} \
+         requests, {limited} answered 429",
+        took.as_secs_f64()
+    );
+    // Cloud's rate limit is a budget over time, not a rate: a clone like
+    // this one is answered no 429 on a quiet site, and a dozen after two
+    // others in the same hour (seen 2026-12-01). What must hold is that
+    // confed rides them out — the clone above succeeded — and says so.
+    if limited > 0 {
+        eprintln!("scale: {limited} requests were answered 429 and retried");
+    }
+
+    let ws = dir.path().join("big");
+    let mut ids = Vec::new();
+    let mut attachments = 0;
+    let mut dirs = vec![ws.clone()];
+    while let Some(d) = dirs.pop() {
+        for entry in std::fs::read_dir(&d).unwrap().flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if path.is_dir() && name.starts_with('.') {
+                // A sidecar also holds the page's comments and its markup copy.
+                attachments += std::fs::read_dir(&path)
+                    .unwrap()
+                    .flatten()
+                    .filter(|e| {
+                        let name = e.file_name();
+                        e.path().is_file() && name != "comments.md" && name != "storage.xml"
+                    })
+                    .count();
+            } else if path.is_dir() {
+                dirs.push(path);
+            } else if name.ends_with(".md")
+                && !name.ends_with(".comments.md")
+                && !matches!(name.as_str(), "CLAUDE.md" | "AGENTS.md")
+            {
+                ids.push(page_id(&path));
+            }
+        }
+    }
+    let pages = ids.len();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), pages, "each page once");
+    assert_eq!(pages, SCALE_PAGES + 1, "every page and the home page");
+    assert_eq!(attachments, SCALE_FILES, "every attachment");
+
+    let edited = page_id(&ws.join("Section 01/Page 01-01.md"));
+    let stamp =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    raw.update_page(&edited, "Page 01-01", "storage", &format!("<p>Edited at {stamp}.</p>")).await;
+    let fetched = ok(&site, &ws, &["fetch"]);
+    assert_eq!(fetched["fetched"], json!(1), "only the edited page's body: {fetched}");
+    report();
+}

@@ -219,7 +219,8 @@ async fn sweep() {
         for space in page["results"].as_array().cloned().unwrap_or_default() {
             let key = space["key"].as_str().unwrap_or_default();
             let created = space["createdAt"].as_str().and_then(age);
-            if key.starts_with(PREFIX) && created.is_some_and(|age| age > SWEEP_AFTER) {
+            let kept = key == SCALE_KEY;
+            if key.starts_with(PREFIX) && !kept && created.is_some_and(|age| age > SWEEP_AFTER) {
                 let (status, body) = raw.delete(&format!("rest/api/space/{key}")).await;
                 assert!(status < 300 || status == 404, "deleting {key}: {status} {body}");
                 deleted += 1;

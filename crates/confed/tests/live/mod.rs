@@ -14,6 +14,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// The key prefix of every space the live suite makes.
 pub const PREFIX: &str = "CFT";
 
+/// The one test space that is kept between runs: the large space the scale
+/// test clones, made once (`CONFED_LIVE_CLOUD_SCALE=1`). The sweep leaves it.
+pub const SCALE_KEY: &str = "CFTSCALE";
+
 /// A space older than this is a leftover, which the sweep deletes.
 pub const SWEEP_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -343,4 +347,29 @@ impl TestSpace {
         ok(&self.site, dir, &["clone", &self.key, name, "--credential-store", "sqlite", "--json"]);
         dir.join(name)
     }
+}
+
+/// Every file under a directory.
+pub fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(d) = dirs.pop() {
+        for entry in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                out.push(path);
+            }
+        }
+    }
+    out
+}
+
+/// The one file named so in a workspace, wherever the page sits.
+pub fn find_named(ws: &Path, name: &str) -> std::path::PathBuf {
+    let found: Vec<_> =
+        walk(ws).into_iter().filter(|p| p.file_name().is_some_and(|n| n == name)).collect();
+    assert_eq!(found.len(), 1, "one {name} in {}: {found:?}", ws.display());
+    found.into_iter().next().unwrap()
 }

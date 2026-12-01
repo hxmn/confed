@@ -19,7 +19,8 @@ suspected of having changed. Nothing runs it on a schedule.
   it saying so.
 - **Every space a test makes has a key starting with `CFT`** and a description saying the
   test suite made it. Tests delete their spaces when they end; `make live-sweep` deletes
-  any older than a day. Never give a real space a `CFT` key.
+  any older than a day, except `CFTSCALE`, which the scale test keeps. Never give a real
+  space a `CFT` key.
 
 ## The site
 
@@ -54,6 +55,19 @@ make live-sweep        # leftovers of an earlier run first
 make test-live-cloud   # every live test, one at a time
 make live-sweep        # and again
 ```
+
+The scale test is slow, so it runs only when asked:
+
+```bash
+CONFED_LIVE_CLOUD_SCALE=1 make test-live-cloud
+```
+
+It clones `CFTSCALE`, a space of about 600 pages and 200 attachments that the first such run
+makes through confed and later runs reuse; the sweep leaves it. It prints the clone's wall
+time, its requests by route and how many were answered 429 and retried. Cloud's rate limit
+is a budget over time: a quiet site answers no 429, one that has just served two such clones
+a dozen. There is no baseline to compare these against, so compare them with the last
+run's by hand.
 
 Cloud deletes a space in a background task, after the DELETE has answered, and its v2 space
 listing keeps showing a deleted space as `current` for minutes after that; the suite asks
