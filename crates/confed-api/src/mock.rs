@@ -1266,7 +1266,7 @@ impl ConfluenceClient for MockClient {
             id: id.clone(),
             page_id: page.clone(),
             filename: filename.clone(),
-            media_type: Some("application/octet-stream".into()),
+            media_type: Some(crate::http::media_type_for(&filename).into()),
             file_size: Some(bytes.len() as u64),
             version,
             download_url: format!("/download/attachments/{page}/{filename}"),

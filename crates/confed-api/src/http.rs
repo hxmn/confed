@@ -883,8 +883,20 @@ impl Http {
             .send_waiting(&ctx, false, Wait::Upload(progress.clone()), || {
                 progress.restart();
                 let body = file_body(file, progress.clone());
+                // Cloud refuses a new version of an attachment whose part has
+                // no type (415), and stores a first upload without one as
+                // `application/octet-stream`, with no preview.
                 let part = reqwest::multipart::Part::stream_with_length(body, len)
                     .file_name(filename.clone());
+                let part = match part.mime_str(media_type_for(&filename)) {
+                    Ok(typed) => typed,
+                    // Every type in the table parses; this is never taken.
+                    Err(_) => reqwest::multipart::Part::stream_with_length(
+                        file_body(file, progress.clone()),
+                        len,
+                    )
+                    .file_name(filename.clone()),
+                };
                 let mut form = reqwest::multipart::Form::new().part(field.to_string(), part);
                 for (k, v) in extra {
                     form = form.text(k.to_string(), v.clone());
@@ -896,6 +908,51 @@ impl Http {
             })
             .await?;
         decode(resp, &ctx).await
+    }
+}
+
+/// The media type an attachment is uploaded with, from its file name's
+/// extension. Confluence sniffs the content as well; this only has to be a
+/// type, and the right one for what previews care about.
+pub fn media_type_for(filename: &str) -> &'static str {
+    let ext = filename.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "svg" => "image/svg+xml",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "tif" | "tiff" => "image/tiff",
+        "pdf" => "application/pdf",
+        "txt" | "log" => "text/plain",
+        "md" => "text/markdown",
+        "csv" => "text/csv",
+        "html" | "htm" => "text/html",
+        "xml" => "application/xml",
+        "json" => "application/json",
+        "yaml" | "yml" => "application/yaml",
+        "zip" => "application/zip",
+        "gz" => "application/gzip",
+        "tar" => "application/x-tar",
+        "7z" => "application/x-7z-compressed",
+        "doc" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls" => "application/vnd.ms-excel",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ppt" => "application/vnd.ms-powerpoint",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "odt" => "application/vnd.oasis.opendocument.text",
+        "ods" => "application/vnd.oasis.opendocument.spreadsheet",
+        "odp" => "application/vnd.oasis.opendocument.presentation",
+        "mp4" => "video/mp4",
+        "mov" => "video/quicktime",
+        "webm" => "video/webm",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "ogg" => "audio/ogg",
+        _ => "application/octet-stream",
     }
 }
 

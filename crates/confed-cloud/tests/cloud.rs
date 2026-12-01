@@ -639,6 +639,7 @@ async fn attachments_list_upload_and_download() {
             if !content_type.starts_with("multipart/form-data")
                 || !body.contains("name=\"file\"")
                 || !body.contains("minorEdit")
+                || file_part_type(req).as_deref() != Some("image/png")
             {
                 return ResponseTemplate::new(400).set_body_string(format!(
                     "expected multipart with a file part, got {content_type}"
@@ -681,17 +682,35 @@ async fn attachments_list_upload_and_download() {
     assert_eq!(uploaded.page_id, PageId::new("1001"));
 }
 
+/// The Content-Type of a multipart body's `file` part, if it has one.
+fn file_part_type(req: &Request) -> Option<String> {
+    let body = String::from_utf8_lossy(&req.body).to_string();
+    let part = body.split("name=\"file\"").nth(1)?;
+    let headers = part.split("\r\n\r\n").next()?;
+    headers
+        .lines()
+        .find_map(|l| l.strip_prefix("Content-Type: ").or_else(|| l.strip_prefix("content-type: ")))
+        .map(|t| t.trim().to_string())
+}
+
+/// As Cloud does: a new version of an attachment is refused with 415 when
+/// its file part has no Content-Type (the first upload is not, but stores
+/// the file as `application/octet-stream`).
 #[tokio::test]
 async fn replacing_an_attachment_posts_to_the_data_endpoint() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/wiki/rest/api/content/1001/child/attachment/att-1/data"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "id": "att-1", "title": "diagram.png", "type": "attachment",
-            "container": { "id": "1001", "type": "page" },
-            "version": { "number": 4 },
-            "extensions": { "mediaType": "image/png", "fileSize": 3 }
-        })))
+        .respond_with(|req: &Request| match file_part_type(req) {
+            Some(t) if t == "image/png" => ResponseTemplate::new(200).set_body_json(json!({
+                "id": "att-1", "title": "diagram.png", "type": "attachment",
+                "container": { "id": "1001", "type": "page" },
+                "version": { "number": 4 },
+                "extensions": { "mediaType": "image/png", "fileSize": 3 }
+            })),
+            other => ResponseTemplate::new(415)
+                .set_body_string(format!("Unsupported Media Type: file part type {other:?}")),
+        })
         .expect(1)
         .mount(&server)
         .await;
