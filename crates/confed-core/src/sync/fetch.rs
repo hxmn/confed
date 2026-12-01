@@ -356,6 +356,16 @@ impl ExtraCheck {
 
 // ----------------------------------------------------------------- pull ----
 
+/// An author as the workspace shows them: by name where the id is a person
+/// it knows (Cloud's account ids), else as the server gave it.
+pub(super) fn author_name(ws: &Workspace, author: Option<String>) -> Option<String> {
+    let id = author?;
+    match ws.state().get_user(&id) {
+        Ok(Some(user)) if !user.display_name.trim().is_empty() => Some(user.display_name),
+        _ => Some(id),
+    }
+}
+
 /// One API comment as confed stores it.
 pub(super) fn comment_record(page_id: &str, comment: &Comment) -> CommentRecord {
     CommentRecord {
@@ -582,6 +592,13 @@ impl SyncEngine {
 
         self.progress.stage("Listing pages", None);
         let mut summaries = self.client.list_pages(&self.space).await?;
+        // Cloud names a page's author by account id: the page records the
+        // person's name instead, looked up once per person.
+        let authors: Vec<String> = summaries.iter().filter_map(|s| s.author.clone()).collect();
+        self.name_authors(ws, authors).await?;
+        for summary in &mut summaries {
+            summary.author = author_name(ws, summary.author.take());
+        }
         outcome.under_containers = summaries
             .iter()
             .filter_map(|s| Some((s.title.clone(), s.container_parent.clone()?)))
@@ -1066,6 +1083,36 @@ impl SyncEngine {
         Ok(tally)
     }
 
+    /// Look up, once each, the people Cloud names by account id as authors,
+    /// so pages and comments can show them by name. One that cannot be
+    /// looked up keeps its id. Data Center authors are names already.
+    pub(super) async fn name_authors(&self, ws: &Workspace, ids: Vec<String>) -> Result<()> {
+        if self.client.flavor() != confed_api::Flavor::Cloud {
+            return Ok(());
+        }
+        let mut unknown: Vec<String> = Vec::new();
+        for id in ids {
+            if !id.is_empty() && !unknown.contains(&id) && ws.state().get_user(&id)?.is_none() {
+                unknown.push(id);
+            }
+        }
+        for id in unknown {
+            let reference = confed_api::UserReference::AccountId(id.clone());
+            if let Ok(user) = self.client.lookup_user(&reference).await {
+                let profile_url = self.client.user_profile_url(&user);
+                ws.state().upsert_user(&crate::state::UserRecord {
+                    id,
+                    id_attr: "account-id".into(),
+                    username: user.username.clone(),
+                    display_name: user.display_name,
+                    profile_url,
+                    fetched_at: now(),
+                })?;
+            }
+        }
+        Ok(())
+    }
+
     /// Read the labels of `ids` from the server again, and store what
     /// changed. A label is added or removed without a new page version, so
     /// this is the only way a fetch learns of it. What cannot be read is a
@@ -1156,7 +1203,7 @@ impl SyncEngine {
                 Some(labels) => labels.clone(),
                 None => state.get_remote(id)?.map(|r| r.labels).unwrap_or_default(),
             },
-            author: summary.author.clone(),
+            author: author_name(ws, summary.author.clone()),
             created_at: summary.created_at.clone(),
             updated_at: summary.updated_at.clone(),
             storage_body: Some(fetched.page.body_storage.clone()),
@@ -1396,11 +1443,15 @@ impl SyncEngine {
         let remote = ws.state().all_remote()?;
         let ids: Vec<String> = remote.iter().map(|r| r.page_id.clone()).collect();
         let mut bodies: Vec<String> = remote.into_iter().filter_map(|r| r.storage_body).collect();
+        let mut authors: Vec<String> = Vec::new();
         for page_id in &ids {
-            bodies.extend(
-                ws.state().page_comments(page_id)?.into_iter().filter_map(|c| c.body_storage),
-            );
+            for comment in ws.state().page_comments(page_id)? {
+                authors.extend(comment.author);
+                bodies.extend(comment.body_storage);
+            }
         }
+        // Comment authors, by name, as page authors are.
+        self.name_authors(ws, authors).await?;
         for body in &bodies {
             for (attr, id) in confed_converter::user_references(body) {
                 if !wanted.iter().any(|(_, existing)| existing == &id) {

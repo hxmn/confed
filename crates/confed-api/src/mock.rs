@@ -387,6 +387,15 @@ impl MockClient {
         state.refactor_silently = refactor;
     }
 
+    /// Make a page's author, as the listing gives it, `author` — on Cloud an
+    /// account id.
+    pub fn set_page_author(&self, id: &str, author: &str) {
+        let mut state = self.state.lock().expect("mock poisoned");
+        if let Some(page) = state.pages.get_mut(id) {
+            page.summary.author = Some(author.into());
+        }
+    }
+
     /// Archive a page, as from the browser: it drops out of the listing of
     /// current pages, and reading it says `archived`.
     pub fn archive_page(&self, id: &str) {

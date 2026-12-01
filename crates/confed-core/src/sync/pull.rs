@@ -202,6 +202,11 @@ fn render_comment_bodies(
     let mut records = ws.state().page_comments(page_id)?;
     let Ok(opts) = comment_convert_options(ws, page_path) else { return Ok(records) };
     for record in &mut records {
+        let named = super::fetch::author_name(ws, record.author.clone());
+        if named != record.author {
+            record.author = named;
+            ws.state().upsert_comment(record)?;
+        }
         let Some(storage) = record.body_storage.as_deref() else { continue };
         let Ok(converted) = confed_converter::storage_to_markdown(storage, &opts) else {
             continue;

@@ -5605,3 +5605,16 @@ both_flavors!(a_macro_the_server_reorders_is_not_sent_again, |mut h: Harness| as
     let after = h.mock.page_body("1001").unwrap();
     assert_eq!(&after[..macro_end], &before[..macro_end], "the macro is copied, not rewritten");
 });
+
+// Cloud names a page's author by account id; the file says who it is.
+#[tokio::test]
+async fn a_cloud_author_is_named_in_the_file() {
+    let mut h = Harness::new(Flavor::Cloud);
+    h.mock.seed_user("557058:aaaa", "alice", "Alice Ng");
+    h.mock.seed_page("1001", "Doc", None, "<p>Body.</p>");
+    h.mock.set_page_author("1001", "557058:aaaa");
+    h.pull().await;
+    let file = h.read("Doc.md");
+    assert!(file.contains("author: Alice Ng"), "{file}");
+    assert_eq!(h.status("1001"), PageState::Unchanged);
+}
