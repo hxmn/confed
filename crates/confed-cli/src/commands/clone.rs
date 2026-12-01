@@ -93,11 +93,13 @@ fn offer_neighbour(
     Ok(prompt::confirm(&question, true)?.then_some(candidate))
 }
 
-/// Where a single space is cloned: DIRECTORY, or a folder named after the key.
+/// Where a single space is cloned: DIRECTORY, or a folder named after the
+/// key — `@user` for a personal space `~user`, as `confed instance` names it:
+/// a shell reads a leading `~` as a home directory.
 fn single_target(ctx: &Context, args: &CloneArgs, key: &str) -> PathBuf {
     match &args.directory {
         Some(dir) => ctx.cwd.join(dir),
-        None => ctx.cwd.join(key),
+        None => ctx.cwd.join(confed_core::instance::default_dir(key)),
     }
 }
 
@@ -230,7 +232,7 @@ async fn run_all(ctx: &mut Context, args: &CloneArgs, mut input: InitInput) -> R
     let mut warnings: Vec<String> = Vec::new();
     for (index, space) in chosen.iter().enumerate() {
         let key = space.id.key.clone();
-        let dir = root.join(&key);
+        let dir = root.join(confed_core::instance::default_dir(&key));
         if announce {
             eprintln!("[{}/{}] {key}", index + 1, chosen.len());
         }
@@ -239,7 +241,7 @@ async fn run_all(ctx: &mut Context, args: &CloneArgs, mut input: InitInput) -> R
     }
     for key in unknown {
         entries.push(Entry {
-            dir: root.join(&key),
+            dir: root.join(confed_core::instance::default_dir(&key)),
             name: String::new(),
             outcome: Err(ConfedError::NotFound(format!(
                 "space {key} is not visible to this account"

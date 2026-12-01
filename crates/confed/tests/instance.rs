@@ -1441,6 +1441,18 @@ async fn a_dry_run_on_a_server_that_cannot_move_is_exit_9() {
     assert_eq!(env["result"]["capabilities"]["move_between_spaces"], "unavailable");
 }
 
+/// `confed clone ~id` does not make a folder named `~id`, which a shell reads
+/// as a home directory: it is `@id`, as `instance` falls back to.
+#[tokio::test]
+async fn a_personal_space_cloned_alone_is_not_a_tilde_folder() {
+    let (server, _) = server().await;
+    let dir = tempfile::tempdir().unwrap();
+    clone_alone(dir.path(), &server, PERSONAL);
+    let at = format!("@{}", PERSONAL.trim_start_matches('~'));
+    assert!(dir.path().join(&at).join(".state.db").exists(), "{at}");
+    assert!(!dir.path().join(PERSONAL).exists());
+}
+
 #[tokio::test]
 async fn a_personal_space_is_cloned_under_its_owners_name_and_tables_line_up() {
     let (server, _) = server().await;
