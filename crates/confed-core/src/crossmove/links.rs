@@ -78,7 +78,7 @@ pub(super) fn resolve_tag(
 ///
 /// Only `ri:space-key` and `ri:content-title` are ever touched, and only on
 /// links that would otherwise resolve to the wrong page or none. A link by
-/// id (`ri:content-id`, as Cloud writes them) survives a move as it is. The
+/// id (`ri:content-id`, which Cloud does not keep) survives a move as it is. The
 /// rest of the storage — macros, their `ac:macro-id`, and every byte between
 /// the links — comes out exactly as it went in.
 pub fn rewrite_links(storage: &str, ctx: &LinkContext<'_>) -> (String, usize) {

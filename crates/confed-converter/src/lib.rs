@@ -150,11 +150,11 @@ pub struct ConvertOptions {
     /// Relative link → the page it names, for turning Markdown links back
     /// into `ac:link`.
     pub link_targets: HashMap<String, PageTarget>,
-    /// page id → the page's title on the server, for page links written by title.
+    /// page id → the page's title on the server. Page links are written by
+    /// title (`ri:content-title`): it is all Data Center resolves, and Cloud
+    /// drops the id of a link written by id, leaving a link to nothing. Only
+    /// a page whose title is not known here is linked by id.
     pub page_titles: HashMap<String, String>,
-    /// Write page links by title (`ri:content-title`), which is all Data Center
-    /// resolves; Cloud takes `ri:content-id`.
-    pub links_by_title: bool,
     /// Site base URL, for links confed cannot express locally.
     pub base_url: String,
     pub space_key: String,

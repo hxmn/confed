@@ -3292,10 +3292,11 @@ async fn comment_bodies_carry_mentions_and_page_links() {
     );
 }
 
-/// Page links: Data Center resolves them by title only, Cloud by id. A link
-/// read from storage becomes a relative `.md` link; written back — from an
-/// edited paragraph or a comment — it carries the server's title on Data
-/// Center (not the file name, which is sanitized) and the id on Cloud.
+/// Page links: Data Center resolves them by title only, and Cloud drops the
+/// id of a link written by id (it stores the `<ri:page />` that is left, a
+/// link to nothing). A link read from storage becomes a relative `.md` link;
+/// written back — from an edited paragraph or a comment — it carries the
+/// server's title on both (not the file name, which is sanitized).
 #[tokio::test]
 async fn page_links_are_written_the_way_each_server_reads_them() {
     let target_title = "Модель: Разделы (с учетом всех примечаний)";
@@ -3336,21 +3337,12 @@ async fn page_links_are_written_the_way_each_server_reads_them() {
         use confed_api::ConfluenceClient;
         let comment = h.mock.list_comments(&confed_api::PageId::new("1001")).await.unwrap();
         let comment = &comment.last().unwrap().body_storage;
-        match flavor {
-            Flavor::DataCenter => {
-                for stored in [&body, comment] {
-                    assert!(
-                        stored.contains(&format!("ri:content-title=\"{target_title}\"")),
-                        "{stored}"
-                    );
-                    assert!(!stored.contains("content-id"), "{stored}");
-                }
-            }
-            Flavor::Cloud => {
-                for stored in [&body, comment] {
-                    assert!(stored.contains("ri:content-id=\"1002\""), "{stored}");
-                }
-            }
+        for stored in [&body, comment] {
+            assert!(
+                stored.contains(&format!("ri:content-title=\"{target_title}\"")),
+                "{flavor}: {stored}"
+            );
+            assert!(!stored.contains("<ri:page />"), "{flavor}: a link to nothing: {stored}");
         }
     }
 }

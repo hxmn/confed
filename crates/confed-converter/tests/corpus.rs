@@ -62,7 +62,6 @@ pub fn options() -> ConvertOptions {
         users,
         inline_marks: Default::default(),
         page_titles: Default::default(),
-        links_by_title: false,
     }
 }
 

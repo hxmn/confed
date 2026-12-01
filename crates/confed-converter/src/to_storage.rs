@@ -639,17 +639,14 @@ impl<'a> Generator<'a> {
         if let Some(target) = self.opts.link_targets.get(url.as_str()) {
             return match target {
                 crate::PageTarget::Title(title) => page_link_by_title(title, None, label),
-                crate::PageTarget::Id(id) => {
-                    match self.opts.links_by_title.then(|| self.opts.page_titles.get(id)).flatten()
-                    {
-                        Some(title) => page_link_by_title(title, None, label),
-                        None => format!(
-                            r#"<ac:link><ri:page ri:content-id="{}" />{}</ac:link>"#,
-                            dom::escape_attr(id),
-                            link_body(label)
-                        ),
-                    }
-                }
+                crate::PageTarget::Id(id) => match self.opts.page_titles.get(id) {
+                    Some(title) => page_link_by_title(title, None, label),
+                    None => format!(
+                        r#"<ac:link><ri:page ri:content-id="{}" />{}</ac:link>"#,
+                        dom::escape_attr(id),
+                        link_body(label)
+                    ),
+                },
             };
         }
 
@@ -1584,7 +1581,6 @@ mod page_link_tests {
         let mut o = ConvertOptions {
             base_url: "https://wiki.corp".into(),
             space_key: "ENG".into(),
-            links_by_title: true,
             ..Default::default()
         };
         o.link_targets.insert("CH-200.5.md".into(), crate::PageTarget::Id("900000098561".into()));
@@ -1691,7 +1687,7 @@ mod page_link_tests {
     }
 
     #[test]
-    fn data_center_links_by_server_title() {
+    fn page_links_go_by_server_title() {
         let out = crate::markdown_to_storage(
             "[CH-200.5. Подготовить план (v.1.1)](CH-200.5.md)\n",
             &dc(),
@@ -1725,10 +1721,11 @@ mod page_link_tests {
         assert!(out.contains(r#"<ri:page ri:content-title="Not Pulled" />"#), "{out}");
     }
 
+    /// Only a page whose title is not known is linked by id.
     #[test]
-    fn cloud_still_links_by_id() {
+    fn a_page_of_unknown_title_is_linked_by_id() {
         let mut o = dc();
-        o.links_by_title = false;
+        o.page_titles.clear();
         let out = crate::markdown_to_storage("[x](CH-200.5.md)\n", &o).unwrap();
         assert!(out.contains(r#"<ri:page ri:content-id="900000098561" />"#), "{out}");
     }

@@ -57,7 +57,6 @@ pub struct ConvertContext {
     pub users: HashMap<String, confed_converter::UserLink>,
     pub(super) space_key: String,
     pub(super) base_url: String,
-    pub(super) links_by_title: bool,
 }
 
 /// A [`ConvertContext`] with the links it was built beside, as of one
@@ -126,7 +125,6 @@ impl ConvertContext {
             users,
             space_key: ws.space_key().unwrap_or_default(),
             base_url: ws.base_url()?.unwrap_or_default(),
-            links_by_title: ws.flavor()? == Some(confed_api::Flavor::DataCenter),
         })
     }
 
@@ -175,7 +173,6 @@ impl ConvertContext {
             page_links,
             link_targets,
             page_titles: self.titles.clone(),
-            links_by_title: self.links_by_title,
             base_url: self.base_url.clone(),
             space_key: self.space_key.clone(),
             users: self.users.clone(),

@@ -182,7 +182,7 @@ write a link as `<https://…>` or `[label](https://…)`. The full mapping in b
 | `status` | its block kept as a ` ```confluence ` fence (the colour has no Markdown form) |
 | dates (`<time>`) | their block kept as a ` ```confluence ` fence (a plain date would go back as text) |
 | images and links to attachments | `![alt](.Page/file.png)` |
-| links to pages in this workspace | relative `.md` links |
+| links to pages in this workspace | relative `.md` links; written back by the page's title (`ri:content-title`) on both Cloud and Data Center, since Cloud drops a link's page id |
 | links to pages elsewhere, users | absolute URLs built from the base URL |
 | `ac:emoticon` | the Unicode emoji (22 names mapped) |
 | **anything else** | a preserved ` ```confluence ` block |

@@ -154,6 +154,15 @@ impl MockClient {
         self.inline_bumps_version.store(bump, Ordering::SeqCst);
     }
 
+    /// A body as this server stores it: what Cloud keeps of it (see
+    /// [`cloud_stored`]), or the body as it is on Data Center.
+    fn stored(&self, body: &str) -> String {
+        match self.capabilities.flavor {
+            Flavor::Cloud => cloud_stored(body),
+            Flavor::DataCenter => body.to_string(),
+        }
+    }
+
     fn fresh_id(&self) -> String {
         self.next_id.fetch_add(1, Ordering::SeqCst).to_string()
     }
@@ -652,6 +661,32 @@ impl MockClient {
     }
 }
 
+/// What Cloud keeps of a body written to it, as far as confed relies on it.
+/// Cloud stores ADF and renders storage from it: a page link written by id
+/// (`<ri:page ri:content-id="…"/>`) loses the id and resolves to nothing,
+/// while one by title (`ri:content-title`, `ri:space-key`) is kept.
+fn cloud_stored(body: &str) -> String {
+    let mut out = String::with_capacity(body.len());
+    let mut rest = body;
+    while let Some(at) = rest.find("<ri:page") {
+        let end = rest[at..].find('>').map_or(rest.len(), |e| at + e);
+        out.push_str(&rest[..at]);
+        let tag = &rest[at..end];
+        let mut kept = String::with_capacity(tag.len());
+        let mut tail = tag;
+        while let Some(attr) = tail.find(" ri:content-id=\"") {
+            kept.push_str(&tail[..attr]);
+            let value = &tail[attr + " ri:content-id=\"".len()..];
+            tail = value.find('"').map_or("", |q| &value[q + 1..]);
+        }
+        kept.push_str(tail);
+        out.push_str(&kept);
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// What Confluence's link refactoring does to the pages around a move
 /// between spaces, as far as confed relies on it: a link by title that
 /// resolved in the old space keeps resolving. Each page it changes gets a new
@@ -891,11 +926,12 @@ impl ConfluenceClient for MockClient {
             updated_at: Some("2026-08-16T00:00:00Z".into()),
             container_parent: None,
         };
+        let stored = self.stored(&new.body_storage);
         let mut bodies = HashMap::new();
-        bodies.insert(1, new.body_storage.clone());
+        bodies.insert(1, stored.clone());
         let page = MockPage {
             summary: summary.clone(),
-            body: new.body_storage.clone(),
+            body: stored.clone(),
             history: vec![VersionInfo {
                 number: 1,
                 author: Some(self.user.display_name.clone()),
@@ -913,7 +949,7 @@ impl ConfluenceClient for MockClient {
                 new.title
             )));
         }
-        Ok(Page { summary, body_storage: new.body_storage.clone() })
+        Ok(Page { summary, body_storage: stored })
     }
 
     async fn update_page(&self, id: &PageId, update: &PageUpdate) -> ApiResult<Page> {
@@ -926,6 +962,7 @@ impl ConfluenceClient for MockClient {
                 &format!("PUT rest/api/content/{id}"),
             ));
         }
+        let stored_body = update.body_storage.as_deref().map(|b| self.stored(b));
         let mut state = self.state.lock().expect("mock poisoned");
         if state.updates_down.contains(&id.0) {
             return Err(ApiError::Server { status: 500, body: format!("PUT content/{id}") });
@@ -946,7 +983,7 @@ impl ConfluenceClient for MockClient {
         page.summary.version = update.version;
         page.summary.title = update.title.clone();
         if let Some(body) = &update.body_storage {
-            page.body = body.clone();
+            page.body = stored_body.unwrap_or_else(|| body.clone());
         }
         if let Some(parent) = &update.parent_id {
             page.summary.parent_id = Some(parent.clone());
@@ -1266,7 +1303,7 @@ impl ConfluenceClient for MockClient {
             kind: CommentKind::Footer,
             author: Some(self.user.display_name.clone()),
             created_at: Some("2026-08-16T00:00:00Z".into()),
-            body_storage: body_storage.to_string(),
+            body_storage: self.stored(body_storage),
             resolved: false,
             anchor: None,
         };
@@ -1337,7 +1374,7 @@ impl ConfluenceClient for MockClient {
             kind: CommentKind::Inline,
             author: Some(self.user.display_name.clone()),
             created_at: Some("2026-08-16T00:00:00Z".into()),
-            body_storage: body_storage.to_string(),
+            body_storage: self.stored(body_storage),
             resolved: false,
             anchor: Some(anchor),
         };
@@ -1360,7 +1397,7 @@ impl ConfluenceClient for MockClient {
             kind: CommentKind::Inline,
             author: Some(self.user.display_name.clone()),
             created_at: Some("2026-08-16T00:00:00Z".into()),
-            body_storage: body_storage.to_string(),
+            body_storage: self.stored(body_storage),
             resolved: false,
             anchor: None,
         };
@@ -1395,7 +1432,7 @@ impl ConfluenceClient for MockClient {
             .iter_mut()
             .find(|c| c.id == *id)
             .ok_or_else(|| ApiError::NotFound(format!("comment {id}")))?;
-        comment.body_storage = body_storage.to_string();
+        comment.body_storage = self.stored(body_storage);
         state.comment_modified.insert(id.0.clone(), SystemTime::now());
         Ok(())
     }
@@ -1481,6 +1518,34 @@ impl ConfluenceClient for MockClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Cloud keeps a page link by title and loses one by id, on a page body
+    /// and a comment alike; Data Center stores what it is sent.
+    #[tokio::test]
+    async fn cloud_drops_the_id_of_a_page_link() {
+        let by_id = r#"<p><ac:link><ri:page ri:content-id="1002" /></ac:link></p>"#;
+        let by_title =
+            r#"<p><ac:link><ri:page ri:space-key="ENG" ri:content-title="Notes" /></ac:link></p>"#;
+        let cloud = MockClient::new(Flavor::Cloud);
+        let id = cloud.seed_page("1001", "Page", None, "<p>hi</p>");
+        let update = |body: &str| PageUpdate {
+            title: "Page".into(),
+            body_storage: Some(body.into()),
+            version: 2,
+            parent_id: None,
+            status: None,
+            message: None,
+        };
+        cloud.update_page(&id, &update(by_id)).await.unwrap();
+        assert_eq!(cloud.page_body("1001").unwrap(), "<p><ac:link><ri:page /></ac:link></p>");
+        let c = cloud.add_footer_comment(&id, &format!("{by_id}{by_title}"), None).await.unwrap();
+        assert_eq!(c.body_storage, format!("<p><ac:link><ri:page /></ac:link></p>{by_title}"));
+
+        let dc = MockClient::new(Flavor::DataCenter);
+        let id = dc.seed_page("1001", "Page", None, "<p>hi</p>");
+        dc.update_page(&id, &update(by_id)).await.unwrap();
+        assert_eq!(dc.page_body("1001").unwrap(), by_id);
+    }
 
     #[tokio::test]
     async fn stale_updates_are_rejected() {
