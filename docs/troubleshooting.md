@@ -241,6 +241,21 @@ excluded). A 412 means the two disagree — usually because the page changed on 
 **Fix.** `confed pull`, then add the comment again with the text exactly as the page has
 it; `--occurrence N` picks among repeats.
 
+On Cloud the refusal is a 400 `Can not create inline comment`, which confed reports naming
+the page and the text. Cloud matches plain spaces where the page has non-breaking ones, and
+confed sends them so; older versions sent U+00A0 and were refused.
+
+## HTTP 415 updating an attachment (Cloud, before 0.25)
+
+**Symptom.** Every changed attachment fails to push with
+`POST rest/api/content/{page}/child/attachment/{id}/data: HTTP 415`.
+
+**Cause.** Cloud refuses a new version of an attachment whose upload part has no media
+type; confed before 0.25 sent none (first uploads were accepted, stored as
+`application/octet-stream`).
+
+**Fix.** Upgrade: confed now sends the type the file's extension implies.
+
 ## Exit 10 — differences exist
 
 Not an error. It is only ever produced by `--exit-code` on `status` or `diff`, and it sits

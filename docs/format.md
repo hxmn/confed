@@ -400,6 +400,18 @@ checklist<!--/c 77120--> before Friday.
 
 ## Accepted lossiness
 
+*Checked against a live Confluence Cloud site on 2026-12-01.* Content made in the Cloud
+editor carries elements Markdown has no spelling for; how confed treats them:
+
+| Cloud element | What confed does |
+|---|---|
+| emoji (`ac:emoticon ac:name="blue-star"` with `ac:emoji-*`) | shown as the character; an edited paragraph gets the element back |
+| numbered table rows (`<td class="numberingColumn">`) | not a column; an edited row gets its number cell back |
+| inline smart links (`data-card-appearance`) | plain links; an edited paragraph keeps a card whose address is unchanged |
+| task ids (`ac:task-id`, `ac:task-uuid`) | kept when a task is ticked or edited |
+| editor panels (`containerLevel`) | alerts; the parameter is kept |
+| a page with any layout section (whole body in `ac:layout`) | one preserved block |
+
 Two guarantees bound all of this, and both are enforced by tests rather than by
 convention:
 

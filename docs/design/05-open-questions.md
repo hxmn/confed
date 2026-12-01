@@ -21,6 +21,14 @@ Recommended: **storage everywhere** — one converter, one merge-base format, DC
 Risk: Atlassian is ADF-first on Cloud; some new elements may round-trip poorly through
 their storage representation. Mitigation: `confed-converter` is format-agnostic at the
 block-map layer, so an ADF backend can be added in a later major phase.
+*Checked on a live Cloud site, 2026-12-01:* storage works for content confed writes — the
+fixture corpus round-trips under Cloud's normalisation (it adds `ac:macro-id`,
+`ac:local-id`, `data-layout`, re-serializes `<br/>` as `<br />`), and a push with no change
+saves no version. It drops the id of a page link written by id (`ri:content-id`), so
+links go by title. Editor-authored content needed work: emoji (`ac:name="blue-star"` with
+`ac:emoji-fallback`), numbered table rows, inline smart links, task ids, editor panels
+(`containerLevel`), and invisible characters as named entities; a page with any layout
+section, whose whole body Cloud wraps in `ac:layout`, is still one preserved block.
 
 **Q4 — Admonition mapping: GitHub alerts (`> [!NOTE]`) — recommended — vs preserved
 `confluence` fences.** Alerts are readable/editable everywhere but GitHub-specific;
