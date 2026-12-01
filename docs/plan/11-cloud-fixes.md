@@ -25,11 +25,11 @@ Fixed, each with an offline test (one commit per finding, on `phase-11-cloud-fix
   together; no `status` lint yet), CM-10 (pinned by a test; the cause was CM-4), TREE-6,
   TREE-13, CONV-7, CONV-6 (b only: editor panels), CM-16, CM-17, INST-6, CM-12, CM-2, CM-6,
   SYNC-2, SYNC-3, TREE-7, TREE-10, L8, INST-7, INST-1, INST-2, INST-3.
-- **P3:** TREE-12, SYNC-6, SYNC-8, SYNC-11, L3 (Cloud only), L5 (no test: a log line),
+- **P3:** TREE-12, SYNC-6, SYNC-8, SYNC-9, SYNC-11, CM-21, L3 (Cloud only), L5 (no test: a log line),
   L6, L9, L10; WP13 docs items except the `MockClient` checklist.
 
 Still open: INST-4, CONV-6 (a: single-column layouts), CM-18, TREE-8, TREE-11; CONV-8,
-CONV-9, CONV-10, CONV-11, CM-19, CM-21, CM-22, SYNC-7, SYNC-9, SYNC-10, L4, INST-5; the
+CONV-9, CONV-10, CONV-11, CM-19, CM-22, SYNC-7, SYNC-10, L4, INST-5; the
 release.
 
 ## How to work this plan
