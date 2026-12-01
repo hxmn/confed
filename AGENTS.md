@@ -59,6 +59,14 @@ Fixing it in a new commit is not enough: the old commit still carries it. Stop, 
 the maintainer, and rewrite history (`git filter-repo --replace-text`) before anything
 else is pushed.
 
+## Live Cloud tests
+
+`make test-live-cloud` runs confed against a throwaway Confluence Cloud site named in
+`CONFED_LIVE_CLOUD_*` (`docs/testing-live.md`); without the variables every live test
+skips. Run it by hand before a release that changes `confed-cloud`, `confed-api` or the
+converter. The rules above hold twice over there: the site's hostname, ids and tokens,
+and any `--log` trace from it, stay off the repository and the issues.
+
 ## Security fixes
 
 A vulnerability is reported privately (see `SECURITY.md`), never in a public issue. Its
