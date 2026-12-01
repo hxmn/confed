@@ -20,6 +20,23 @@ notes are compiled into it, so no network access or checkout is needed.
 
 ## [Unreleased]
 
+## [0.24.5] - 2026-12-01
+
+Dependency updates; nothing confed does changes.
+
+### Changed
+
+- **Dependencies updated:** `similar` 3, `quick-xml` 0.42, `rusqlite` 0.43, `zstd` 0.14,
+  and the patch releases of `clap`, `clap_complete`, `globset`, `unicode-width`, `uuid`,
+  `zeroize` and `walkdir`. The bundled SQLite is unchanged (3.54.1).
+
+### Internal
+
+- `similar` 3 takes Git-style shortcuts in its Myers diff, which can align text
+  differently. The converter, which uses it to keep unchanged storage blocks on a push
+  and to carry inline marks across a re-render, asks for the exact Myers it had before
+  (`Algorithm::RawMyers`), so a push writes the same storage as 0.24.4.
+
 ## [0.24.4] - 2026-11-28
 
 The last of the review's triage list (#85), apart from a check that needs a live Cloud
@@ -1784,7 +1801,8 @@ Confluence flavors.
   SQLite file, with secrets that cannot be printed. `confed config
   --no-keychain` / `--force-keychain` moves the credential between the two.
 
-[Unreleased]: https://github.com/hxmn/confed/compare/v0.24.4...HEAD
+[Unreleased]: https://github.com/hxmn/confed/compare/v0.24.5...HEAD
+[0.24.5]: https://github.com/hxmn/confed/compare/v0.24.4...v0.24.5
 [0.24.4]: https://github.com/hxmn/confed/compare/v0.24.3...v0.24.4
 [0.24.3]: https://github.com/hxmn/confed/compare/v0.24.2...v0.24.3
 [0.24.2]: https://github.com/hxmn/confed/compare/v0.24.1...v0.24.2
