@@ -29,7 +29,7 @@ suspected of having changed. Nothing runs it on a schedule.
    same account acting through the raw-HTTP checker, not through confed.
 2. Create a **classic** API token for it at
    id.atlassian.com → Security → API tokens, with an expiry. (Scoped tokens only work through
-   `api.atlassian.com` and are a separate question, #112.) Write the expiry date down — see
+   `api.atlassian.com`, which confed does not support: `docs/auth.md`.) Write the expiry date down — see
    [Rotating the tokens](#rotating-the-tokens).
 3. Note which features the site has on; several tests branch on them:
    - space roles or space permissions: `GET /wiki/api/v2/space-role-mode`

@@ -59,6 +59,9 @@ resolved and from where.
 
 `push --interactive` also exits 2 without a terminal — use `--dry-run` to preview instead.
 
+A Cloud site's address without `/wiki`, or with `http://`, is exit 2 too; the message gives
+the address to use.
+
 ## Exit 3 — authentication failed
 
 **Symptom.** `error: authentication failed: …` or
@@ -67,7 +70,9 @@ resolved and from where.
 
 **Cause.** The server answered 401 or 403. The token is wrong, expired, revoked, or
 belongs to an account without access to the space. On Cloud it is also what you get if the
-e-mail address does not match the token.
+e-mail address does not match the token, or if the token is a *scoped* one (made with
+**Create API token with scopes**): confed needs a classic token — see
+[auth.md](auth.md#confluence-cloud-an-api-token).
 
 Cloud does not answer a bad token with 401: the v1 routes say 403 `Request rejected because
 caller cannot access Confluence` (or `Current user not permitted to use Confluence`), and
@@ -79,7 +84,7 @@ as before saying "not found" — so a bad token is exit 3 there too.
 
 1. `confed whoami` — the cheapest possible check.
 2. On Cloud, confirm `--user` is the e-mail of the account that created the token, and
-   that the base URL includes `/wiki`.
+   that the token is a classic one, not one with scopes.
 3. On Data Center, confirm the PAT has not expired and that the base URL is the Confluence
    *context root* (often `https://host/confluence`, not `https://host`).
 4. Re-run `confed init` to store a fresh credential, or export `CONFED_TOKEN`, which wins

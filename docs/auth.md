@@ -15,6 +15,11 @@ and does not protect you from.
 3. The token is used as an HTTP Basic *password*; the *username* is the e-mail address of
    your Atlassian account. Both are required.
 
+Create the token with **Create API token**, not **Create API token with scopes**. A scoped
+token works only through Atlassian's gateway (`https://api.atlassian.com/ex/confluence/<cloud
+id>/wiki`), which confed does not support; at your site's own address it is refused, and
+confed exits 3 as for any token that does not work. OAuth 2.0 is not supported either.
+
 ```bash
 confed init --base-url https://acme.atlassian.net/wiki \
             --user you@example.com \
@@ -243,6 +248,11 @@ can read `.session.db` if the keyring fallback was used.
 Re-running `confed init` in the same directory with the same space refreshes the stored
 credential in place. Pointing an initialized directory at a *different* space is refused
 with exit 7 unless you pass `--force`, so a typo cannot silently re-bind a workspace.
+
+To remove a credential, delete `.session.db`. If the secret is in the OS keyring, run
+`confed config --no-keychain` first: it moves the secret into `.session.db` and deletes the
+keyring entry, so deleting the file then leaves it nowhere. Revoke the token itself where
+you created it.
 
 To verify a credential without changing anything, `confed whoami` (exit 3 if it is
 rejected). To see everything at once — permissions, keyring availability, `.gitignore`
