@@ -24,15 +24,14 @@ suspected of having changed. Nothing runs it on a schedule.
 ## The site
 
 1. Create a Confluence Cloud site on the free plan at atlassian.com, with an account that
-   is used for nothing else. This is account **A**, the site admin; most tests run as A.
-2. Invite a second account, **B**, as a plain user (product access to Confluence, no admin
-   rights). B is the "someone else": edits a page between confed's fetch and push, comments,
-   lacks a permission. B needs an e-mail address of its own.
-3. For each account, create a **classic** API token at
+   is used for nothing else: the site admin, which every test runs as. There is no second
+   account. "Someone else" — an edit between confed's fetch and push, a comment — is the
+   same account acting through the raw-HTTP checker, not through confed.
+2. Create a **classic** API token for it at
    id.atlassian.com → Security → API tokens, with an expiry. (Scoped tokens only work through
    `api.atlassian.com` and are a separate question, #112.) Write the expiry date down — see
    [Rotating the tokens](#rotating-the-tokens).
-4. Note which features the site has on; several tests branch on them:
+3. Note which features the site has on; several tests branch on them:
    - space roles or space permissions: `GET /wiki/api/v2/space-role-mode`
    - folders, whiteboards, databases, live docs (create one of each in a test space to see).
 
@@ -44,11 +43,8 @@ of your shell history and of anything you paste:
 
 ```bash
 export CONFED_LIVE_CLOUD_URL=https://<site>.atlassian.net/wiki
-export CONFED_LIVE_CLOUD_USER=<account A's e-mail>
-export CONFED_LIVE_CLOUD_TOKEN=<account A's token>
-# for the tests that need someone else:
-export CONFED_LIVE_CLOUD_USER_B=<account B's e-mail>
-export CONFED_LIVE_CLOUD_TOKEN_B=<account B's token>
+export CONFED_LIVE_CLOUD_USER=<the account's e-mail>
+export CONFED_LIVE_CLOUD_TOKEN=<its token>
 ```
 
 Then:

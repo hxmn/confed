@@ -5,8 +5,8 @@
 //! with a printed reason unless the site is named in the environment:
 //!
 //! - `CONFED_LIVE_CLOUD_URL` — the site's base URL, ending in `/wiki`
-//! - `CONFED_LIVE_CLOUD_USER` — account A's e-mail
-//! - `CONFED_LIVE_CLOUD_TOKEN` — account A's classic API token
+//! - `CONFED_LIVE_CLOUD_USER` — the test account's e-mail
+//! - `CONFED_LIVE_CLOUD_TOKEN` — its classic API token
 //!
 //! See `docs/testing-live.md`. The site is a throwaway one: nothing about it —
 //! hostname, account ids, page ids — goes into the repository, an issue or a
@@ -67,7 +67,7 @@ static NOTICES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// Requests the checker made, for the run's request count.
 static REQUESTS: Mutex<usize> = Mutex::new(0);
 
-/// Plain HTTP against the site, with account A's credentials: the
+/// Plain HTTP against the site, with the test account's credentials: the
 /// independent checker.
 struct Raw {
     site: Site,
@@ -181,7 +181,7 @@ impl Drop for TestSpace {
     }
 }
 
-/// confed, with account A's credentials in its environment and nothing else.
+/// confed, with the test account's credentials in its environment and nothing else.
 fn confed(site: &Site, dir: &Path, args: &[&str]) -> Output {
     let mut cmd: Command = env::confed_command();
     cmd.env("CONFED_BASE_URL", &site.base_url)
