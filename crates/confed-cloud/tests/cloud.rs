@@ -325,6 +325,7 @@ async fn create_page_posts_the_v2_shape_and_applies_labels_through_v1() {
         parent_id: Some(PageId::new("900")),
         body_storage: "<p>Body</p>".into(),
         labels: vec!["draft".into()],
+        message: None,
     };
     let page = client(&server).create_page(&new).await.unwrap();
     assert_eq!(page.summary.id, PageId::new("2002"));
@@ -359,9 +360,13 @@ async fn a_page_without_a_parent_is_created_at_the_root_level() {
         parent_id: None,
         body_storage: "<p>Body</p>".into(),
         labels: vec![],
+        message: Some("first draft".into()),
     };
     let page = client(&server).create_page(&new).await.unwrap();
     assert_eq!(page.summary.parent_id, None, "a top-level page");
+    let sent: serde_json::Value =
+        serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
+    assert_eq!(sent["version"]["message"], json!("first draft"), "push -m names version 1");
 }
 
 #[tokio::test]

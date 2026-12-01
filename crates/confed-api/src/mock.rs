@@ -1052,7 +1052,7 @@ impl ConfluenceClient for MockClient {
                 number: 1,
                 author: Some(self.user.display_name.clone()),
                 when: Some("2026-08-16T00:00:00Z".into()),
-                message: None,
+                message: new.message.clone(),
             }],
             bodies,
             deleted: false,

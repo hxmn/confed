@@ -255,6 +255,9 @@ pub struct NewPage {
     pub parent_id: Option<PageId>,
     pub body_storage: String,
     pub labels: Vec<String>,
+    /// The version comment of the page's first version (`push -m`). Sent on
+    /// Cloud; Data Center's create takes none.
+    pub message: Option<String>,
 }
 
 /// An optimistic-concurrency update: `version` is the *new* version number,

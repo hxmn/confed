@@ -5473,3 +5473,17 @@ both_flavors!(
         assert!(file.contains(&format!("<!--c {id}")), "placed again: {file}");
     }
 );
+
+// `push -m` names the first version of a page it creates, as it does the
+// versions it saves.
+both_flavors!(a_created_page_carries_the_push_message, |mut h: Harness| async move {
+    h.mock.seed_page("1001", "Home", None, "<p>Home.</p>");
+    h.pull().await;
+    h.write("Fresh.md", "---\ntitle: Fresh\nlabels: []\n---\n\nNew page.\n");
+    let opts = PushOptions { message: Some("first draft".into()), ..Default::default() };
+    let outcome = h.engine.push(&mut h.ws, &opts).await.expect("push");
+    let id = confed_api::PageId::new(&outcome.created[0].page_id);
+    use confed_api::ConfluenceClient;
+    let versions = h.mock.get_page_versions(&id, 5).await.unwrap();
+    assert_eq!(versions[0].message.as_deref(), Some("first draft"), "{versions:?}");
+});

@@ -395,6 +395,9 @@ impl ConfluenceClient for CloudClient {
             "title": new.title,
             "body": storage_body(&new.body_storage),
         });
+        if let Some(message) = new.message.as_deref().filter(|m| !m.is_empty()) {
+            payload["version"] = json!({ "message": message });
+        }
         // A page with no parent goes at the top of the space, where its file
         // is: without `root-level`, Cloud puts it under the space's home page.
         let route = match &new.parent_id {
