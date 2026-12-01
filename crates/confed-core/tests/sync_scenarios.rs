@@ -4609,7 +4609,9 @@ async fn a_comment_referring_to_a_missing_attachment_is_pointed_out() {
 
     let outcome = h.pull().await;
     let expected = format!(
-        "Discussed.md: comment {id} references lost.pdf, which is not among the page's attachments"
+        "Discussed.md: comment {id} references lost.pdf, which is not among the page's \
+         attachments (deleted from the page since, or — on Cloud — a file dropped into the \
+         comment, which belongs to the comment and is not downloaded)"
     );
     assert_eq!(outcome.warnings, std::slice::from_ref(&expected), "{outcome:?}");
 

@@ -906,7 +906,8 @@ confed pull <page> --json                     # the same, with the page
 A pull that warns it `could not ask the server which comments changed` did not look.
 One that warns a `comment … references <file>, which is not among the page's
 attachments` is telling you the comment shows or links a file this workspace does not
-have — deleted from the page since, usually.
+have — deleted from the page since, or on Cloud a file dropped into the comment itself,
+which belongs to the comment and is not downloaded.
 
 ### Writing: commands
 

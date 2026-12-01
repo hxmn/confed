@@ -296,8 +296,10 @@ server is never removed by a push.
 
 An attachment has a version of its own as well. Attaching a file to a page, uploading a
 new version of one, or deleting one does not change the page's version — and neither does
-dropping a file into a comment, which Confluence stores as an attachment of the page the
-comment is on. So attachments are looked for the way comments are:
+dropping a file into a comment, which Data Center stores as an attachment of the page the
+comment is on. (Cloud stores it on the comment itself; confed does not download such a
+file, and a comment that shows one gets a warning saying so.) So attachments are looked
+for the way comments are:
 
 - **Every fetch asks the server which pages had a file attached or replaced since the
   last check** — a second CQL search (`space = … and type = attachment and lastmodified

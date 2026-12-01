@@ -106,9 +106,13 @@ pub(super) fn missing_comment_attachments(
         let Some(storage) = comment.body_storage.as_deref() else { continue };
         for file in confed_converter::attachment_references(storage) {
             if !attached.iter().any(|a| a.filename == file) {
+                // On Cloud a file dropped into a comment is the comment's, not
+                // the page's: confed does not download it, but it is there.
                 out.push(format!(
                     "{}: comment {} references {file}, which is not among the page's \
-                     attachments",
+                     attachments (deleted from the page since, or — on Cloud — a file \
+                     dropped into the comment, which belongs to the comment and is not \
+                     downloaded)",
                     page.local_path, comment.comment_id
                 ));
             }
