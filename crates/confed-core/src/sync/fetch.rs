@@ -565,8 +565,18 @@ impl SyncEngine {
         // A workspace bound to part of the space records only that part:
         // the rest of the listing is neither stored nor taken for deleted.
         let scope = ws.scope()?;
+        // A tracked page that has left the part — moved out of the root's
+        // subtree, its label taken off — is gone from this workspace, as if
+        // removed: a frozen copy nothing updates would be worse.
+        let mut left_scope: Vec<String> = Vec::new();
         if !scope.is_whole_space() {
             let keep = self.scoped_ids(&scope, &summaries).await?;
+            left_scope = state
+                .remote_index()?
+                .into_iter()
+                .filter(|r| !r.deleted && live.contains(&r.page_id) && !keep.contains(&r.page_id))
+                .map(|r| r.page_id)
+                .collect();
             summaries.retain(|s| keep.contains(&s.id.0));
         }
 
@@ -613,6 +623,9 @@ impl SyncEngine {
             } else {
                 live.insert(page_id);
             }
+        }
+        for id in &left_scope {
+            live.remove(id);
         }
         // …and more than half of what it tracks is far more likely another
         // site behind the same URL, or an outage that answers 200, than a

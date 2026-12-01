@@ -5389,3 +5389,28 @@ both_flavors!(an_archived_page_leaves_the_workspace, |mut h: Harness| async move
     assert_eq!(blocked, ["Edited.md"]);
     assert!(h.read("Edited.md").contains("Local work."));
 });
+
+// A workspace bound to part of a space (`--root`) lets go of a page that
+// leaves that part, as if it were removed — not a frozen copy.
+both_flavors!(a_page_that_leaves_the_scope_leaves_the_workspace, |mut h: Harness| async move {
+    h.mock.seed_page("1001", "Root", None, "<p>Root.</p>");
+    h.mock.seed_page("1002", "Inside", Some("1001"), "<p>Inside.</p>");
+    h.mock.seed_page("1003", "Elsewhere", None, "<p>Elsewhere.</p>");
+    h.ws.state().set_meta("scope_root", "1001").unwrap();
+    h.pull().await;
+    assert!(h.path("Root/Inside.md").exists());
+    assert!(!h.path("Elsewhere.md").exists());
+
+    use confed_api::ConfluenceClient;
+    h.mock
+        .move_page_to(
+            &confed_api::PageId::new("1002"),
+            confed_api::MovePosition::Append,
+            &confed_api::PageId::new("1003"),
+        )
+        .await
+        .unwrap();
+    let outcome = h.pull().await;
+    assert!(!h.path("Root/Inside.md").exists(), "{outcome:?}");
+    assert!(h.ws.state().get_page("1002").unwrap().is_none());
+});

@@ -280,8 +280,8 @@ pub(super) fn decide_pull(
         }
         return match status.map(|s| s.local_dirty) {
             Some(true) if !opts.force => PullAction::Blocked(
-                "removed on the server (deleted, trashed, archived or moved to another space) \
-                 but modified locally"
+                "removed on the server (deleted, trashed, archived or moved to another space), \
+                 or out of this workspace's --root/--label scope now, but modified locally"
                     .to_string(),
             ),
             _ => PullAction::Delete,
