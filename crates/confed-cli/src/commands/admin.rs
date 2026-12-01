@@ -452,9 +452,26 @@ async fn change_members(
             Err(e) => done.failed.push((user.clone(), e.into())),
         }
     }
-    done.members = api.group_members(group, None).await?;
+    // Cloud's membership listing trails a change by a second or few: read
+    // it back until it shows the change, for a few seconds at most.
+    let shows = |members: &[User]| {
+        done.changed.iter().all(|user| members.iter().any(|m| is_user(m, user)) == add)
+    };
+    let mut members = api.group_members(group, None).await?;
+    for _ in 0..MEMBERSHIP_READ_BACKS {
+        if shows(&members) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        members = api.group_members(group, None).await?;
+    }
+    done.members = members;
     Ok(done)
 }
+
+/// How many more times a membership change is read back before the listing
+/// is reported as it is.
+const MEMBERSHIP_READ_BACKS: usize = 5;
 
 impl Membership {
     /// The users that failed because the server knows nobody by that name.

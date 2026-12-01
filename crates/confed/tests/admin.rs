@@ -205,15 +205,73 @@ async fn without_a_terminal_a_delete_goes_ahead() {
     assert_eq!(envelope(&out)["result"]["username"], json!("bob.lee"));
 }
 
+/// A group's members as the server lists them.
+fn members(names: &[(&str, &str, &str)]) -> ResponseTemplate {
+    let results: Vec<Value> = names
+        .iter()
+        .map(|(username, key, name)| {
+            json!({ "username": username, "userKey": key, "displayName": name })
+        })
+        .collect();
+    ResponseTemplate::new(200).set_body_json(json!({
+        "results": results, "start": 0, "limit": 100, "size": names.len(), "_links": {}
+    }))
+}
+
+/// The members read back after a change are the group as it is after it —
+/// Cloud's listing trails a change by a second or few, so it is read again
+/// until it shows the change.
+#[tokio::test]
+async fn the_members_read_back_show_the_change() {
+    let server = MockServer::start().await;
+    let bob = ("bob.lee", "ff80b2", "Bob Lee");
+    let alice = ("alice.ng", "ff80a1", "Alice Ng");
+    // Before the change, and the first read after it: the listing lags.
+    Mock::given(method("GET"))
+        .and(path("/rest/api/group/writers/member"))
+        .respond_with(members(&[bob]))
+        .up_to_n_times(2)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/rest/api/group/writers/member"))
+        .respond_with(members(&[bob, alice]))
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/rest/api/user/alice.ng/group/writers"))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(admin(dir.path(), &server, &["group", "add", "writers", "alice.ng", "--json"]));
+    assert_eq!(exit_code(&out), 0, "{}", String::from_utf8_lossy(&out.stderr));
+    let value = envelope(&out);
+    let listed: Vec<&str> = value["result"]["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["username"].as_str())
+        .collect();
+    assert!(listed.contains(&"alice.ng"), "{value}");
+}
+
 #[tokio::test]
 async fn adding_several_users_reports_the_ones_that_failed() {
     let server = MockServer::start().await;
+    let bob = ("bob.lee", "ff80b2", "Bob Lee");
     Mock::given(method("GET"))
         .and(path("/rest/api/group/writers/member"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "results": [{ "username": "bob.lee", "userKey": "ff80b2", "displayName": "Bob Lee" }],
-            "start": 0, "limit": 100, "size": 1, "_links": {}
-        })))
+        .respond_with(members(&[bob]))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/rest/api/group/writers/member"))
+        .respond_with(members(&[bob, ("alice.ng", "ff80a1", "Alice Ng")]))
         .mount(&server)
         .await;
     Mock::given(method("PUT"))
