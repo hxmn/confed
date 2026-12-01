@@ -5298,3 +5298,24 @@ both_flavors!(a_pull_lists_a_page_still_conflicted, |mut h: Harness| async move 
     let scoped = h.engine.pull(&mut h.ws, &other).await.expect("pull");
     assert!(scoped.conflicted.is_empty(), "out of scope: {scoped:?}");
 });
+
+// Confluence cannot store a label with a space (Cloud splits it in two):
+// push refuses it before sending anything, naming the label and the file.
+both_flavors!(
+    a_label_with_a_space_is_refused_before_anything_is_sent,
+    |mut h: Harness| async move {
+        h.mock.seed_page("1001", "Doc", None, "<p>Body.</p>");
+        h.pull().await;
+        let file = h.read("Doc.md").replace("labels: []", "labels:\n- team handbook");
+        h.write("Doc.md", &file);
+        h.edit_body("Doc.md", "\nAn edit.\n");
+        let before = h.mock.mutating_calls().len();
+        let opts = PushOptions { with_comments: true, ..Default::default() };
+        let err = h.engine.push(&mut h.ws, &opts).await.expect_err("refused");
+        assert_eq!(err.exit_code(), confed_core::ExitCode::Usage);
+        assert!(
+            err.to_string().contains("\"team handbook\"") && err.to_string().contains("Doc.md")
+        );
+        assert_eq!(h.mock.mutating_calls().len(), before, "nothing sent");
+    }
+);

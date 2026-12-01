@@ -380,6 +380,35 @@ pub(super) fn refuse_unpushed_block(
     ))
 }
 
+/// Confluence cannot store a label with whitespace in it: Cloud splits it in
+/// two, and the file would keep a label the page does not have. Refused
+/// before anything is sent (exit 2), naming the label and the file.
+fn refuse_labels_with_spaces(ws: &Workspace, plan: &PushPlan) -> Result<()> {
+    for op in &plan.ops {
+        let sends_labels = op.kind == PushKind::Create || op.ops.iter().any(|o| o == "labels");
+        if !sends_labels {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(ws.absolute(&op.path)) else { continue };
+        let Ok(file) = crate::frontmatter::parse(&text, &op.path) else { continue };
+        if let Some(label) =
+            file.frontmatter.labels.iter().find(|l| l.trim().contains(char::is_whitespace))
+        {
+            return Err(ConfedError::usage_with_hint(
+                format!(
+                    "{}: the label \"{label}\" has a space in it, which Confluence cannot store",
+                    op.path
+                ),
+                format!(
+                    "use one word, e.g. \"{}\"",
+                    label.split_whitespace().collect::<Vec<_>>().join("-")
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 impl SyncEngine {
     /// Work out what `push` would do, without touching the server.
     pub fn plan_push(&self, ws: &Workspace, opts: &PushOptions) -> Result<PushPlan> {
@@ -714,6 +743,7 @@ impl SyncEngine {
     /// Upload local changes.
     pub async fn push(&self, ws: &mut Workspace, opts: &PushOptions) -> Result<PushOutcome> {
         let mut plan = self.plan_push(ws, opts)?;
+        refuse_labels_with_spaces(ws, &plan)?;
         let cross_space = self.refuse_other_space_parents(ws, &mut plan).await?;
         let mut outcome = PushOutcome {
             dry_run: opts.dry_run,

@@ -52,7 +52,7 @@ First week checklist.
 | Key | Type | Effect on `push` |
 |---|---|---|
 | `title` | string, **required** | Renames the page on the server. |
-| `labels` | list of strings | Labels are added and removed to match. Order and duplicates are ignored. |
+| `labels` | list of strings | Labels are added and removed to match. Order and duplicates are ignored. Confluence stores labels lowercase and cannot store one with a space: push refuses it (exit 2) before sending anything. |
 | `parent_id` | string (a page id) | Moves the page under that parent. |
 | *anything else* | any YAML | Preserved verbatim, in its original order. confed never sends it anywhere. |
 
