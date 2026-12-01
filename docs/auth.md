@@ -23,7 +23,8 @@ confed init --base-url https://acme.atlassian.net/wiki \
 ```
 
 The base URL must include the `/wiki` context path. `https://acme.atlassian.net` without
-it will fail on the first API call.
+it is refused (exit 2) with the address to use, as is an `http://` address: Cloud's
+redirect to https would drop the credential.
 
 ### Confluence Data Center or Server: a Personal Access Token
 

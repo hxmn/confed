@@ -303,18 +303,32 @@ impl Http {
         let base = Url::parse(&normalized)?;
         // Cloud redirects http to https, and the redirect drops the
         // credential: every request would then fail as if it had no
-        // permission. Said here instead, with the address to use.
+        // permission. And Confluence on a Cloud site is always at /wiki: the
+        // site's root answers every API call with a 404 that names no cause.
+        // Both are said here instead, with the address to use.
         let cloud = base.host_str().is_some_and(|h| {
             let h = h.to_ascii_lowercase();
             h.ends_with(".atlassian.net") || h.ends_with(".jira.com")
         });
-        if cloud && base.scheme() == "http" {
-            let mut https = base;
-            let _ = https.set_scheme("https");
+        let http = base.scheme() == "http";
+        let no_wiki = base.path() == "/";
+        if cloud && (http || no_wiki) {
+            let mut fixed = base;
+            let _ = fixed.set_scheme("https");
+            if no_wiki {
+                fixed.set_path("/wiki");
+            }
+            let why = match (http, no_wiki) {
+                (true, false) => {
+                    "Confluence Cloud answers only over https, and an http address loses the \
+                     credential on the redirect"
+                }
+                (false, _) => "Confluence on a Cloud site is at /wiki",
+                (true, true) => "Confluence on a Cloud site is at /wiki, over https",
+            };
             return Err(ApiError::Url(format!(
-                "{base_url}: Confluence Cloud answers only over https, and an http address \
-                 loses the credential on the redirect; use {}",
-                https.as_str().trim_end_matches('/')
+                "{base_url}: {why}; use {}",
+                fixed.as_str().trim_end_matches('/')
             )));
         }
         // No client-wide deadline: it would cover a whole attachment transfer,
@@ -1147,6 +1161,21 @@ mod tests {
         assert!(said.contains("https://example.atlassian.net/wiki"), "{said}");
         assert!(Http::new("https://example.atlassian.net/wiki", auth(), 1).is_ok());
         assert!(Http::new("http://wiki.corp", auth(), 1).is_ok(), "Data Center may use http");
+    }
+
+    /// A Cloud site's address without `/wiki` is refused with the one to use:
+    /// Cloud answers it with a 404 that names no cause.
+    #[test]
+    fn a_cloud_address_without_wiki_is_refused_with_the_right_one() {
+        let auth = || Auth::Basic { user: "a@b.c".into(), secret: Secret::new("tok") };
+        for given in ["https://example.atlassian.net", "https://example.atlassian.net/"] {
+            let said = Http::new(given, auth(), 1).err().unwrap().to_string();
+            assert!(said.contains("use https://example.atlassian.net/wiki"), "{said}");
+        }
+        let said = Http::new("http://example.atlassian.net", auth(), 1).err().unwrap().to_string();
+        assert!(said.contains("use https://example.atlassian.net/wiki"), "both at once: {said}");
+        assert!(Http::new("https://example.atlassian.net/wiki/", auth(), 1).is_ok());
+        assert!(Http::new("https://wiki.corp", auth(), 1).is_ok(), "Data Center may be at /");
     }
 
     #[test]
