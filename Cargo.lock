@@ -658,8 +658,10 @@ dependencies = [
 name = "confed"
 version = "0.24.5"
 dependencies = [
+ "chrono",
  "confed-cli",
  "confed-tui",
+ "reqwest",
  "serde_json",
  "tempfile",
  "tokio",

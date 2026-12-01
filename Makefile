@@ -50,6 +50,14 @@ test-sync:
 test-cli:
 	$(CARGO) test -p confed --test cli
 
+## test-live-cloud: the live Cloud tests, one at a time (needs CONFED_LIVE_CLOUD_*; docs/testing-live.md)
+test-live-cloud:
+	$(CARGO) test -p confed --test live_cloud -- --ignored --test-threads=1 --nocapture
+
+## live-sweep: delete the live tests' CFT* spaces older than a day
+live-sweep:
+	$(CARGO) test -p confed --test live_cloud -- --ignored --exact sweep --nocapture
+
 # ------------------------------------------------------------- correctness --
 
 ## fmt: format the workspace
@@ -138,6 +146,6 @@ help:
 	@echo
 	@echo "Variables: CARGO=$(CARGO)  MSRV=$(MSRV)  ARGS (for make run)  NAME (for make test-one)"
 
-.PHONY: build release install run test test-one test-sync test-cli \
+.PHONY: build release install run test test-one test-sync test-cli test-live-cloud live-sweep \
         fmt fmt-check lint lint-fix doc doc-open changelog msrv audit deny fuzz ci \
         clean clean-cache update help
