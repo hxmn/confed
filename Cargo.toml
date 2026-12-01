@@ -64,7 +64,7 @@ clap_complete = "4"
 # unmaintained and vulnerable dependencies) and comrak's own CLI, neither used.
 comrak = { version = "0.39", default-features = false }
 crossterm = "0.29"
-diffy = "0.4"
+diffy = "0.5"
 futures = "0.3"
 globset = "0.4"
 # Pure-Rust Secret Service (zbus) so confed builds with no system dbus headers.
