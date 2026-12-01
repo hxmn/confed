@@ -190,6 +190,7 @@ write a link as `<https://…>` or `[label](https://…)`. The full mapping in b
 | images and links to attachments | `![alt](.Page/file.png)`; a `%` or `#` in the file name is written `%25` / `%23`, and any path into the sidecar is read back as a file name |
 | links to pages in this workspace | relative `.md` links — `Team%20Handbook/Onboarding.md` and `<Team Handbook/Onboarding.md>` are the same link; written back by the page's title (`ri:content-title`) on both Cloud and Data Center, since Cloud drops a link's page id |
 | links to pages elsewhere, users | absolute URLs built from the base URL |
+| Cloud smart links (`data-card-appearance`: inline card, block card, embed) | plain links; an edited paragraph gives a link whose address is unchanged its card back |
 | `ac:emoticon` | the Unicode emoji: Cloud's `ac:emoji-fallback` or `ac:emoji-id`, else one of 22 legacy names; an edited paragraph gets its emoticon elements back as they were. A custom emoji (no character) keeps its block as a ` ```confluence ` fence |
 | **anything else** | a preserved ` ```confluence ` block |
 

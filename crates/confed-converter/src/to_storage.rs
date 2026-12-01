@@ -909,7 +909,8 @@ pub fn patch(
         }
         if let Some((old_index, old_len)) = replaced {
             let generated = out.split_off(start);
-            out.push_str(&restore_emoticons(base_of(old_index, old_len), &generated));
+            let base = base_of(old_index, old_len);
+            out.push_str(&restore_cards(base, &restore_emoticons(base, &generated)));
         }
     }
 
@@ -1256,6 +1257,54 @@ fn self_generate(
         out.push('\n');
     }
     Ok(())
+}
+
+/// Put back into a regenerated block the smart-link look its base's links
+/// had: Markdown has no spelling for `data-card-appearance` (an inline card,
+/// a block card, an embed), so a regenerated `<a href="X">` takes the
+/// appearance the base gave a link to X — in order, once each. A link whose
+/// address changed is a new, plain link.
+fn restore_cards(base: &str, generated: &str) -> String {
+    if !base.contains("data-card-appearance") {
+        return generated.to_string();
+    }
+    let Ok(nodes) = dom::parse_fragment(base) else { return generated.to_string() };
+    fn collect(nodes: &[dom::Node], found: &mut Vec<(String, String)>) {
+        for node in nodes {
+            let dom::Node::Element(el) = node else { continue };
+            if el.name == "a" {
+                if let (Some(href), Some(card)) = (el.attr("href"), el.attr("data-card-appearance"))
+                {
+                    found.push((dom::unescape(href), card.to_string()));
+                }
+            }
+            collect(&el.children, found);
+        }
+    }
+    let mut found = Vec::new();
+    collect(&nodes, &mut found);
+    let mut used = vec![false; found.len()];
+    let mut out = String::with_capacity(generated.len() + found.len() * 32);
+    let mut rest = generated;
+    while let Some(at) = rest.find("<a href=\"") {
+        out.push_str(&rest[..at]);
+        let tag_end = rest[at..].find('>').map_or(rest.len(), |e| at + e);
+        let tag = &rest[at..tag_end];
+        let href =
+            tag.strip_prefix("<a href=\"").and_then(|t| t.strip_suffix('"')).map(dom::unescape);
+        let card = href.and_then(|href| {
+            let i = (0..found.len()).find(|&i| !used[i] && found[i].0 == href)?;
+            used[i] = true;
+            Some(found[i].1.clone())
+        });
+        out.push_str(tag);
+        if let Some(card) = card {
+            out.push_str(&format!(r#" data-card-appearance="{}""#, dom::escape_attr(&card)));
+        }
+        rest = &rest[tag_end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Put back into a regenerated block the `ac:emoticon` elements its base had.
@@ -1919,6 +1968,36 @@ mod numbered_rows_tests {
         assert!(out.contains("Dana</p></td></tr>") || out.contains("Dana</td></tr>"), "{out}");
         let (_, out) = edit(row_headers, "Docs", "Eng");
         assert!(out.contains(r#"<tr><td class="numberingColumn">2</td><th"#), "{out}");
+    }
+}
+
+#[cfg(test)]
+mod smart_link_tests {
+    use crate::ConvertOptions;
+
+    /// A smart link (`data-card-appearance`: an inline card, a block card, an
+    /// embed) reads as a link, and an edit of its paragraph keeps it a card.
+    #[test]
+    fn smart_links_stay_cards_through_an_edit() {
+        let storage = r#"<p>See <a href="https://example.com/a" data-card-appearance="inline">https://example.com/a</a> and <a href="https://example.com/b">plain</a> now.</p><p><a href="https://example.com/c" data-card-appearance="block">https://example.com/c</a></p><p>Other.</p>"#;
+        let opts = ConvertOptions::default();
+        let base = crate::storage_to_markdown(storage, &opts).unwrap();
+        let edited = base.markdown.replace(" now.", " today.").replace("Other.", "Changed.");
+        let edited = edited.replace("(https://example.com/c)", "(https://example.com/c) ");
+        let out = crate::markdown_to_storage_patched(
+            storage,
+            &base.block_map,
+            &base.markdown,
+            &edited,
+            &opts,
+        )
+        .unwrap();
+        assert!(
+            out.contains(r#"<a href="https://example.com/a" data-card-appearance="inline">"#),
+            "{out}"
+        );
+        assert!(out.contains(r#"<a href="https://example.com/b">plain</a>"#), "{out}");
+        assert!(out.contains("today."), "{out}");
     }
 }
 

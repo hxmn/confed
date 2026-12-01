@@ -1,0 +1,10 @@
+---
+source: crates/confed-converter/tests/golden.rs
+---
+An inline card: [https://example.com/inline](https://example.com/inline) in a sentence.
+
+[https://example.com/block](https://example.com/block)
+
+[https://example.com/embed](https://example.com/embed)
+
+A plain [link](https://example.com/plain) beside them.

@@ -1,0 +1,4 @@
+<p>An inline card: <a href="https://example.com/inline" data-card-appearance="inline">https://example.com/inline</a> in a sentence.</p>
+<p><a href="https://example.com/block" data-card-appearance="block">https://example.com/block</a></p>
+<p><a href="https://example.com/embed" data-card-appearance="embed">https://example.com/embed</a></p>
+<p>A plain <a href="https://example.com/plain">link</a> beside them.</p>
