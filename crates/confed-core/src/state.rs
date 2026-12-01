@@ -323,6 +323,9 @@ impl StateDb {
     pub fn create(dir: &Path) -> Result<Self> {
         let path = dir.join(STATE_DB_FILENAME);
         let conn = Connection::open(&path)?;
+        // It holds page bodies and comments: the user's alone, as the
+        // credential file is.
+        crate::session::restrict_permissions(&path)?;
         let db = Self::configure(conn, path)?;
         db.migrate()?;
         Ok(db)
@@ -1202,6 +1205,26 @@ mod tests {
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
         assert_eq!(hex(&[0x00, 0x0f, 0xa0, 0xff]), "000fa0ff");
+    }
+
+    /// The state database holds page bodies: only its owner may read it.
+    #[cfg(unix)]
+    #[test]
+    fn the_state_database_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        StateDb::create(dir.path()).unwrap();
+        let mode =
+            std::fs::metadata(dir.path().join(STATE_DB_FILENAME)).unwrap().permissions().mode()
+                & 0o777;
+        assert_eq!(mode, 0o600, "{mode:o}");
+        crate::pagestore::PageStore::open(dir.path()).unwrap();
+        let mode = std::fs::metadata(dir.path().join(crate::pagestore::PAGES_DB_FILENAME))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "{mode:o}");
     }
 
     fn sample_page(id: &str) -> PageRecord {

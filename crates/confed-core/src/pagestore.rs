@@ -72,7 +72,12 @@ pub struct PageStore {
 impl PageStore {
     pub fn open(dir: &Path) -> Result<Self> {
         let path = dir.join(PAGES_DB_FILENAME);
+        let new = !path.exists();
         let conn = Connection::open(&path)?;
+        // Page bodies: the user's alone.
+        if new {
+            crate::session::restrict_permissions(&path)?;
+        }
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "busy_timeout", 5_000)?;
         conn.execute_batch(SCHEMA)?;
