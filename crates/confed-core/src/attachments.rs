@@ -85,7 +85,7 @@ pub fn file_sha256(path: &Path) -> Result<String> {
         }
         hasher.update(&buffer[..read]);
     }
-    Ok(format!("{:x}", hasher.finalize()))
+    Ok(crate::state::hex(&hasher.finalize()))
 }
 
 pub fn file_size(path: &Path) -> Option<u64> {
@@ -229,7 +229,7 @@ mod tests {
         std::fs::write(&path, &bytes).unwrap();
         let mut hasher = Sha256::new();
         hasher.update(&bytes);
-        assert_eq!(file_sha256(&path).unwrap(), format!("{:x}", hasher.finalize()));
+        assert_eq!(file_sha256(&path).unwrap(), crate::state::hex(&hasher.finalize()));
     }
 
     fn record(id: &str, filename: &str, sha: &str) -> AttachmentRecord {

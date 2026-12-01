@@ -188,7 +188,16 @@ fn hash_raw(text: &str) -> String {
     // Normalize trailing whitespace so cosmetic edits do not look like content
     // changes and force a needless block regeneration.
     hasher.update(text.trim_end().as_bytes());
-    format!("{:x}", hasher.finalize())
+    hex(&hasher.finalize())
+}
+
+/// Lowercase hex, the form the hashes have always been stored in.
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut out, b| {
+        let _ = write!(out, "{b:02x}");
+        out
+    })
 }
 
 /// `text` with the padding of its table rows taken out (see

@@ -86,7 +86,7 @@ serde_json = "1"
 # serde_yaml was deprecated; this maintained fork keeps its API and its output
 # byte for byte, so no page file is rewritten by the switch.
 serde_norway = "0.9"
-sha2 = "0.10"
+sha2 = "0.11"
 similar = { version = "3", features = ["text", "inline"] }
 tempfile = "3"
 thiserror = "2"

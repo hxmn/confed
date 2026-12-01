@@ -1178,12 +1178,31 @@ pub fn hash_str(text: &str) -> String {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
     h.update(text.as_bytes());
-    format!("{:x}", h.finalize())
+    hex(&h.finalize())
+}
+
+/// Lowercase hex, the form every stored hash has always been written in.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut out, b| {
+        let _ = write!(out, "{b:02x}");
+        out
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hashes_are_stored_as_lowercase_hex() {
+        // Stored hashes are compared with fresh ones, so their form must never change.
+        assert_eq!(
+            hash_str("abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(hex(&[0x00, 0x0f, 0xa0, 0xff]), "000fa0ff");
+    }
 
     fn sample_page(id: &str) -> PageRecord {
         PageRecord {

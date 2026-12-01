@@ -219,7 +219,7 @@ impl MarkdownFile {
         hasher.update(b"\0body\0");
         // Normalize line endings and the trailing newline: neither is content.
         hasher.update(body.replace("\r\n", "\n").trim_end().as_bytes());
-        format!("{:x}", hasher.finalize())
+        crate::state::hex(&hasher.finalize())
     }
 
     /// Serialize to the on-disk form, with a stable key order.
