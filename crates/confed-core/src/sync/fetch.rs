@@ -1083,6 +1083,32 @@ impl SyncEngine {
         Ok(tally)
     }
 
+    /// The author of a page or comment a push just wrote, by name: Cloud's
+    /// answer names them by account id, as its listings do.
+    pub(super) async fn author_named(
+        &self,
+        ws: &Workspace,
+        author: Option<String>,
+    ) -> Result<Option<String>> {
+        if let Some(id) = &author {
+            self.name_authors(ws, vec![id.clone()]).await?;
+        }
+        Ok(author_name(ws, author))
+    }
+
+    /// A comment the server just answered with, as confed stores it, its
+    /// author by name.
+    pub(super) async fn named_record(
+        &self,
+        ws: &Workspace,
+        page_id: &str,
+        comment: &confed_api::Comment,
+    ) -> Result<CommentRecord> {
+        let mut record = comment_record(page_id, comment);
+        record.author = self.author_named(ws, record.author.take()).await?;
+        Ok(record)
+    }
+
     /// Look up, once each, the people Cloud names by account id as authors,
     /// so pages and comments can show them by name. One that cannot be
     /// looked up keeps its id. Data Center authors are names already.

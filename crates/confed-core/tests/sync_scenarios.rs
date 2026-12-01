@@ -5647,3 +5647,26 @@ both_flavors!(an_edit_after_a_blank_line_leaves_the_page_clean, |mut h: Harness|
     assert_eq!(pushed.pushed.len(), 1, "{pushed:?}");
     assert_eq!(h.status("1001"), PageState::Unchanged, "{}", h.read("Empty.md"));
 });
+
+// Cloud names the author of what a push creates by account id. The page's
+// frontmatter and the posted comment's mark show the name, as they do for
+// what a pull brings in.
+#[tokio::test]
+async fn what_a_push_creates_on_cloud_names_its_author() {
+    let mut h = Harness::new(Flavor::Cloud);
+    h.mock.seed_page("1001", "Notes", None, "<p>Some text here.</p>");
+    h.pull().await;
+    h.write("Fresh.md", "---\ntitle: Fresh\nlabels: []\n---\n\nNew page.\n");
+    let body =
+        h.read("Notes.md").replace("text here", "<!--c new A remark.-->text<!--/c new--> here");
+    h.write("Notes.md", &body);
+
+    let pushed = h.push().await;
+    assert_eq!(pushed.created.len(), 1, "{pushed:?}");
+    assert_eq!(pushed.comments_added.len(), 1, "{pushed:?}");
+    let fresh = h.read("Fresh.md");
+    assert!(fresh.contains("author: Test User"), "{fresh}");
+    let notes = h.read("Notes.md");
+    assert!(notes.contains("Test User: A remark."), "{notes}");
+    assert!(!fresh.contains("acc-1") && !notes.contains("acc-1"), "no account id shown");
+}

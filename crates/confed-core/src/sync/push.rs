@@ -1049,7 +1049,9 @@ impl SyncEngine {
                 )
                 .await;
             match updated {
-                Ok(updated) => {
+                Ok(mut updated) => {
+                    updated.summary.author =
+                        self.author_named(ws, updated.summary.author.take()).await?;
                     self.commit_page(ws, &updated, path, &file, None)?;
                     if let Some(change) = outcome.created.iter_mut().find(|c| &c.page_id == page_id)
                     {
@@ -1316,8 +1318,9 @@ impl SyncEngine {
                 if let Some(found) =
                     self.find_lost_create(ws, &journal, parent_id.as_deref()).await?
                 {
-                    let (page, sent) = found;
+                    let (mut page, sent) = found;
                     created_ids.insert(path.clone(), page.summary.id.0.clone());
+                    page.summary.author = self.author_named(ws, page.summary.author.take()).await?;
                     self.commit_page(ws, &page, &path, &file, None)?;
                     // The base is what was sent. Should the file have changed
                     // since, that change is still owed, and shows as one.
@@ -1387,6 +1390,9 @@ impl SyncEngine {
                 };
 
                 created_ids.insert(path.clone(), created.summary.id.0.clone());
+                let mut created = created;
+                created.summary.author =
+                    self.author_named(ws, created.summary.author.take()).await?;
                 self.commit_page(ws, &created, &path, &file, None)?;
                 ws.state().delete_meta(&journal)?;
                 ws.state().log(
@@ -1495,6 +1501,8 @@ impl SyncEngine {
                     self.move_to_top(ws, &page_id).await?;
                     updated.summary.parent_id = None;
                 }
+                updated.summary.author =
+                    self.author_named(ws, updated.summary.author.take()).await?;
 
                 self.commit_page(
                     ws,

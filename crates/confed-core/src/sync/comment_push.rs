@@ -296,7 +296,8 @@ impl SyncEngine {
             );
             if ws.state().get_meta(&journal)?.is_some() {
                 if let Some(found) = self.find_lost_comment(ws, page_id, &draft, &storage).await? {
-                    ws.state().upsert_comment(&comment_record(&record.page_id, &found))?;
+                    ws.state()
+                        .upsert_comment(&self.named_record(ws, &record.page_id, &found).await?)?;
                     if found.parent_comment_id.is_some() {
                         work.replies.push(found.id.0);
                     } else {
@@ -325,7 +326,8 @@ impl SyncEngine {
                     )?;
                     let posted =
                         self.client.add_inline_comment(page_id, &selection, &storage).await?;
-                    ws.state().upsert_comment(&comment_record(&record.page_id, &posted))?;
+                    ws.state()
+                        .upsert_comment(&self.named_record(ws, &record.page_id, &posted).await?)?;
                     self.adopt_comment_version(ws, &record.page_id, &posted).await?;
                     posted
                 }
@@ -349,7 +351,8 @@ impl SyncEngine {
                                 .await?
                         }
                     };
-                    ws.state().upsert_comment(&comment_record(&record.page_id, &posted))?;
+                    ws.state()
+                        .upsert_comment(&self.named_record(ws, &record.page_id, &posted).await?)?;
                     posted
                 }
             };
@@ -751,7 +754,7 @@ impl SyncEngine {
                 None => None,
             };
             if let Some(found) = lost {
-                let new_record = comment_record(&record.page_id, &found);
+                let new_record = self.named_record(ws, &record.page_id, &found).await?;
                 ws.state().upsert_comment(&new_record)?;
                 self.name_draft(ws, &abs, &content, &mut file, &draft, &new_record)?;
                 ws.state().delete_meta(&journal)?;
@@ -813,7 +816,7 @@ impl SyncEngine {
                 }
                 Err(e) => return Err(e.into()),
             };
-            let new_record = comment_record(&record.page_id, &posted);
+            let new_record = self.named_record(ws, &record.page_id, &posted).await?;
             ws.state().upsert_comment(&new_record)?;
             self.name_draft(ws, &abs, &content, &mut file, &draft, &new_record)?;
             ws.state().delete_meta(&journal)?;

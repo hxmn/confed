@@ -144,6 +144,15 @@ impl MockClient {
                 status: Some("current".into()),
             },
         );
+        // The test account can be looked up by the id Cloud names it by.
+        let user = User {
+            user_key: Some("ff8081".into()),
+            account_id: Some("acc-1".into()),
+            username: Some("tester".into()),
+            display_name: "Test User".into(),
+            email: Some("tester@example.com".into()),
+        };
+        state.users.insert("acc-1".into(), user.clone());
         Self {
             state: Arc::new(Mutex::new(state)),
             capabilities,
@@ -155,13 +164,17 @@ impl MockClient {
             inline_bumps_version: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             reorder_parameters: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             hooks: Arc::default(),
-            user: User {
-                user_key: Some("ff8081".into()),
-                account_id: Some("acc-1".into()),
-                username: Some("tester".into()),
-                display_name: "Test User".into(),
-                email: Some("tester@example.com".into()),
-            },
+            user,
+        }
+    }
+
+    /// The author of what the test account writes, as the server's answer
+    /// names it: Cloud gives the account id (v2's `authorId`), Data Center
+    /// the name.
+    fn writer(&self) -> String {
+        match self.capabilities.flavor {
+            Flavor::Cloud => self.user.account_id.clone().unwrap_or_default(),
+            Flavor::DataCenter => self.user.display_name.clone(),
         }
     }
 
@@ -1105,7 +1118,7 @@ impl ConfluenceClient for MockClient {
             version: 1,
             status: PageStatus::Current,
             labels: Some(new.labels.clone()),
-            author: Some(self.user.display_name.clone()),
+            author: Some(self.writer()),
             created_at: Some("2026-08-16T00:00:00Z".into()),
             updated_at: Some("2026-08-16T00:00:00Z".into()),
             container_parent: None,
@@ -1119,7 +1132,7 @@ impl ConfluenceClient for MockClient {
             body: stored.clone(),
             history: vec![VersionInfo {
                 number: 1,
-                author: Some(self.user.display_name.clone()),
+                author: Some(self.writer()),
                 when: Some("2026-08-16T00:00:00Z".into()),
                 message: None,
             }],
@@ -1180,7 +1193,7 @@ impl ConfluenceClient for MockClient {
         page.summary.updated_at = Some("2026-08-16T00:00:00Z".into());
         page.history.push(VersionInfo {
             number: page.summary.version,
-            author: Some(self.user.display_name.clone()),
+            author: Some(self.writer()),
             when: Some("2026-08-16T00:00:00Z".into()),
             message: update.message.clone(),
         });
@@ -1501,7 +1514,7 @@ impl ConfluenceClient for MockClient {
             page_id: page.clone(),
             parent_comment_id: reply_to.cloned(),
             kind: CommentKind::Footer,
-            author: Some(self.user.display_name.clone()),
+            author: Some(self.writer()),
             created_at: Some("2026-08-16T00:00:00Z".into()),
             body_storage: self.stored(body_storage),
             resolved: false,
@@ -1564,7 +1577,7 @@ impl ConfluenceClient for MockClient {
                     p.summary.version += 1;
                     p.history.push(VersionInfo {
                         number: p.summary.version,
-                        author: Some(self.user.display_name.clone()),
+                        author: Some(self.writer()),
                         when: Some("2026-08-16T00:00:00Z".into()),
                         message: None,
                     });
@@ -1578,7 +1591,7 @@ impl ConfluenceClient for MockClient {
             page_id: page.clone(),
             parent_comment_id: None,
             kind: CommentKind::Inline,
-            author: Some(self.user.display_name.clone()),
+            author: Some(self.writer()),
             created_at: Some("2026-08-16T00:00:00Z".into()),
             body_storage: self.stored(body_storage),
             resolved: false,
@@ -1606,7 +1619,7 @@ impl ConfluenceClient for MockClient {
             page_id: page.clone(),
             parent_comment_id: Some(parent.clone()),
             kind: CommentKind::Inline,
-            author: Some(self.user.display_name.clone()),
+            author: Some(self.writer()),
             created_at: Some("2026-08-16T00:00:00Z".into()),
             body_storage: self.stored(body_storage),
             resolved: false,
