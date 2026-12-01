@@ -311,13 +311,26 @@ pub(super) fn decide_pull(
     // all the same. A clean page follows it: the file moves and `parent_id`
     // with it. Left alone, the file would keep the old parent, and the next
     // push of the page would move it back.
-    if status.state == PageState::Unchanged {
+    //
+    // A page with local edits follows it too, through a merge: the body is
+    // the base's on the server's side, so the edit is kept whole, and the
+    // place is the server's. Left `modified`, the push that sends the edit
+    // would move the page back.
+    if matches!(status.state, PageState::Unchanged | PageState::Modified) {
         if let Some(base) = base {
             let placed_elsewhere = remote.parent_id != base.parent_id
                 || remote.title != base.title
                 || remote.position != base.position;
             if placed_elsewhere && remote.storage_body.is_some() {
-                return PullAction::Overwrite;
+                return match status.state {
+                    PageState::Unchanged => PullAction::Overwrite,
+                    _ if opts.reset => PullAction::Overwrite,
+                    _ if opts.no_merge => PullAction::Blocked(
+                        "moved or renamed on the server, and modified locally (merging disabled)"
+                            .into(),
+                    ),
+                    _ => PullAction::Merge,
+                };
             }
         }
     }

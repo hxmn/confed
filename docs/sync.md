@@ -90,7 +90,7 @@ written at all and the command exits 7. Per page:
 | `untracked` | take it back on the version its frontmatter names (see below); block only when that version cannot be read; `--force` overwrites |
 | `behind` | overwrite from the server |
 | `diverged` or `conflicted` | three-way merge (or, with `--no-merge`, block; with `--force`, overwrite) |
-| `modified` | leave it alone — pull has nothing to add |
+| `modified` | leave it alone — pull has nothing to add; but if the server moved or renamed it (Cloud does that without a new version), merge: the file follows the page with your edit in it |
 | `unchanged`, but rendered from different inputs | re-render from the same server content |
 | `remote_deleted` | delete the file, unless it is locally dirty, in which case block |
 | `local_deleted` | leave it deleted, unless `--force` recreates it |

@@ -302,6 +302,37 @@ both_flavors!(a_page_moved_on_the_server_moves_locally, |mut h: Harness| async m
     assert_eq!(h.mock.page_parent("1003").as_deref(), Some("1002"));
 });
 
+// The same move, of a page with local edits: Cloud moves a page without a
+// new version, so the page is only `modified` — but where it sits is remote
+// work. The file follows it with the edit kept, and the push that sends the
+// edit leaves the page where the server put it, rather than moving it back.
+both_flavors!(
+    a_page_moved_on_the_server_with_local_edits_follows_it,
+    |mut h: Harness| async move {
+        use confed_api::{ConfluenceClient, PageId, Position};
+        h.mock.seed_page("1001", "A", None, "<p>A.</p>");
+        h.mock.seed_page("1002", "B", None, "<p>B.</p>");
+        h.mock.seed_page("1003", "Child", Some("1001"), "<p>Child.</p>");
+        h.pull().await;
+        h.edit_body("A/Child.md", "\nA local line.\n");
+        h.mock
+            .move_page(&PageId::new("1003"), &PageId::new("1002"), Position::Append)
+            .await
+            .unwrap();
+
+        let pull = h.pull().await;
+        assert!(!h.path("A/Child.md").exists(), "the file follows the page: {pull:?}");
+        let file = h.read("B/Child.md");
+        assert!(file.contains("parent_id: '1002'") && file.contains("A local line."), "{file}");
+        assert_eq!(h.status("1003"), PageState::Modified, "the edit is still to push");
+
+        let push = h.push().await;
+        assert_eq!(push.pushed.len(), 1, "{push:?}");
+        assert_eq!(h.mock.page_parent("1003").as_deref(), Some("1002"), "not moved back");
+        assert_eq!(h.status("1003"), PageState::Unchanged);
+    }
+);
+
 both_flavors!(removing_parent_id_makes_the_page_top_level, |mut h: Harness| async move {
     h.mock.seed_page("1001", "Home", None, "<p>Home.</p>");
     h.mock.seed_page("1002", "Child", Some("1001"), "<p>Child.</p>");
