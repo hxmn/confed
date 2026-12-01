@@ -1131,6 +1131,15 @@ fn patch_inside(
                     new_spans[new_index..new_index + new_len].iter().enumerate()
                 {
                     let unit = &generated[*start..*end];
+                    if kind == BlockKind::TaskList {
+                        // A ticked or edited task keeps its id (and uuid):
+                        // Cloud does not give a task without one a new id.
+                        match base_rows.get(old_index + j).filter(|_| j < old_len) {
+                            Some(base_task) => out.push_str(&task_like(unit, base_task)),
+                            None => out.push_str(unit),
+                        }
+                        continue;
+                    }
                     if kind != BlockKind::Table {
                         out.push_str(unit);
                         continue;
@@ -1151,6 +1160,30 @@ fn patch_inside(
     out.push_str(&base_raw[base_spans[base_spans.len() - 1].1..]);
     dom::check_well_formed(&out).ok()?;
     Some(out)
+}
+
+/// A regenerated `<ac:task>` with its base task's `ac:task-id` and
+/// `ac:task-uuid`, which the generator does not write.
+fn task_like(generated: &str, base_task: &str) -> String {
+    let element = |raw: &str, name: &str| -> Option<String> {
+        let open = format!("<ac:{name}>");
+        let close = format!("</ac:{name}>");
+        let start = raw.find(&open)?;
+        let end = raw[start..].find(&close)? + start + close.len();
+        Some(raw[start..end].to_string())
+    };
+    let Some(after_open) = generated.strip_prefix("<ac:task>") else {
+        return generated.to_string();
+    };
+    let mut ids = String::new();
+    for name in ["task-id", "task-uuid"] {
+        if element(generated, name).is_none() {
+            if let Some(kept) = element(base_task, name) {
+                ids.push_str(&kept);
+            }
+        }
+    }
+    format!("<ac:task>{ids}{after_open}")
 }
 
 /// For a table with numbered rows, what to add to a row's index to get its
@@ -1968,6 +2001,38 @@ mod numbered_rows_tests {
         assert!(out.contains("Dana</p></td></tr>") || out.contains("Dana</td></tr>"), "{out}");
         let (_, out) = edit(row_headers, "Docs", "Eng");
         assert!(out.contains(r#"<tr><td class="numberingColumn">2</td><th"#), "{out}");
+    }
+}
+
+#[cfg(test)]
+mod task_id_tests {
+    use crate::ConvertOptions;
+
+    /// A task ticked or edited keeps its id: Cloud does not give a task
+    /// without one a new id, and its task reports lose track of it.
+    #[test]
+    fn a_toggled_task_keeps_its_id() {
+        let storage = "<ac:task-list>\
+            <ac:task><ac:task-id>7</ac:task-id><ac:task-uuid>4b2e-uuid</ac:task-uuid><ac:task-status>incomplete</ac:task-status><ac:task-body>Task one</ac:task-body></ac:task>\
+            <ac:task><ac:task-id>8</ac:task-id><ac:task-uuid>9c1f-uuid</ac:task-uuid><ac:task-status>incomplete</ac:task-status><ac:task-body>Task three</ac:task-body></ac:task>\
+            </ac:task-list>";
+        let opts = ConvertOptions::default();
+        let base = crate::storage_to_markdown(storage, &opts).unwrap();
+        let edited = base.markdown.replace("- [ ] Task three", "- [x] Task three, done");
+        assert_ne!(edited, base.markdown);
+        let out = crate::markdown_to_storage_patched(
+            storage,
+            &base.block_map,
+            &base.markdown,
+            &edited,
+            &opts,
+        )
+        .unwrap();
+        assert!(
+            out.contains("<ac:task><ac:task-id>8</ac:task-id><ac:task-uuid>9c1f-uuid</ac:task-uuid><ac:task-status>complete</ac:task-status>"),
+            "{out}"
+        );
+        assert!(out.contains("<ac:task-id>7</ac:task-id>"), "{out}");
     }
 }
 

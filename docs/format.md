@@ -425,7 +425,7 @@ paragraph keeps its original bytes, styling and all.
 | a header column (`<th>` in rows after the first) | an edited row comes back with `<td>` | GFM has header cells in the first row only |
 | `noformat` | an edited one comes back as a `code` macro with no language | Markdown has one kind of code fence |
 | `<p>` wrappers in table cells | normalized to one `<p>` per cell | |
-| `ac:task-id` | dropped; the server reassigns it | |
+| `ac:task-id`, `ac:task-uuid` | kept: a ticked or edited task keeps its base task's; a new task has none | Cloud does not assign one to a task written without it, and its task reports lose track of such a task |
 | `toc` parameters | dropped | the marker comment only records that a TOC was there |
 | source pretty-printing and whitespace | not reproduced for regenerated blocks | untouched blocks keep theirs exactly |
 
