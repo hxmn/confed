@@ -332,6 +332,38 @@ async fn create_page_posts_the_v2_shape_and_applies_labels_through_v1() {
     assert_eq!(page.summary.labels.unwrap_or_default(), vec!["draft"]);
 }
 
+/// A page with no parent is created at the top of the space, as its file at
+/// the top of the workspace says: Cloud puts one created without a parent
+/// under the space's home page unless asked for the root level.
+#[tokio::test]
+async fn a_page_without_a_parent_is_created_at_the_root_level() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/wiki/api/v2/pages"))
+        .respond_with(|req: &Request| {
+            let root = req.url.query_pairs().any(|(k, v)| k == "root-level" && v == "true");
+            // Without it, the home page (100) becomes the parent.
+            let parent = if root { serde_json::Value::Null } else { json!("100") };
+            ResponseTemplate::new(200).set_body_json(json!({
+                "id": "2003", "title": "Top", "status": "current", "spaceId": "500",
+                "parentId": parent, "version": { "number": 1 }
+            }))
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+    mount_space_lookup(&server).await;
+    let new = NewPage {
+        space: SpaceId { key: "DOCS".into(), numeric: Some("500".into()) },
+        title: "Top".into(),
+        parent_id: None,
+        body_storage: "<p>Body</p>".into(),
+        labels: vec![],
+    };
+    let page = client(&server).create_page(&new).await.unwrap();
+    assert_eq!(page.summary.parent_id, None, "a top-level page");
+}
+
 #[tokio::test]
 async fn delete_and_move_hit_the_expected_endpoints() {
     let server = MockServer::start().await;

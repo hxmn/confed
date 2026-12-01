@@ -361,10 +361,16 @@ impl ConfluenceClient for CloudClient {
             "title": new.title,
             "body": storage_body(&new.body_storage),
         });
-        if let Some(parent) = &new.parent_id {
-            payload["parentId"] = json!(parent.as_str());
-        }
-        let created: v2::Page = self.http.post_json("api/v2/pages", &payload).await?;
+        // A page with no parent goes at the top of the space, where its file
+        // is: without `root-level`, Cloud puts it under the space's home page.
+        let route = match &new.parent_id {
+            Some(parent) => {
+                payload["parentId"] = json!(parent.as_str());
+                "api/v2/pages"
+            }
+            None => "api/v2/pages?root-level=true",
+        };
+        let created: v2::Page = self.http.post_json(route, &payload).await?;
 
         let key = if new.space.key.is_empty() {
             self.space_key_for(created.space_numeric()).await

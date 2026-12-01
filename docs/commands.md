@@ -483,7 +483,9 @@ confed resolve --theirs "Drafts/Scratch.md" --json | jq '.result.resolved'
 ## confed new
 
 Scaffold a page file with writable frontmatter and no `confed:` block, so the next `push`
-creates it on the server. The parent is inferred from the directory.
+creates it on the server. The parent is inferred from the directory. A file at the top of
+the workspace becomes a page at the top of the space, beside the home page — on Cloud too,
+which would otherwise put a page created without a parent under the home page.
 
 | Flag | Meaning |
 |---|---|
