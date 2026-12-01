@@ -16,7 +16,7 @@ mod schema;
 use serde_json::{json, Value};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
-use wiremock::matchers::{method, path, query_param};
+use wiremock::matchers::{method, path, path_regex, query_param};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 const SPACE: &str = "DOCS";
@@ -54,6 +54,16 @@ async fn dc_server() -> MockServer {
             }],
             "size": 1, "start": 0, "limit": 1, "_links": {}
         })))
+        .mount(&server)
+        .await;
+
+    // A page's labels, read on their own when a pull or fetch names it: none.
+    Mock::given(method("GET"))
+        .and(path_regex(r"^/rest/api/content/[0-9]+/label$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "results": [], "start": 0, "limit": 200, "size": 0, "_links": {}
+        })))
+        .with_priority(10)
         .mount(&server)
         .await;
 

@@ -5151,3 +5151,33 @@ both_flavors!(deleting_the_commented_occurrence_orphans_the_comment, |mut h: Har
     let body = h.mock.page_body("1001").unwrap();
     assert!(!body.contains("inline-comment-marker"), "{body}");
 });
+
+// A label added or removed in Confluence leaves the page's version alone.
+// A pull that names the page (and `--force`, `--reset`) reads its labels
+// again and writes them into the file; status shows the page as changed on
+// the server meanwhile.
+both_flavors!(a_label_changed_on_the_server_reaches_the_file, |mut h: Harness| async move {
+    use confed_api::ConfluenceClient;
+    h.mock.seed_page("1001", "Doc", None, "<p>Body.</p>");
+    h.mock.add_label(&confed_api::PageId::new("1001"), "draft").await.unwrap();
+    h.pull().await;
+    assert!(h.read("Doc.md").contains("- draft"), "{}", h.read("Doc.md"));
+
+    let id = confed_api::PageId::new("1001");
+    h.mock.add_label(&id, "urgent").await.unwrap();
+    h.mock.remove_label(&id, "draft").await.unwrap();
+    assert_eq!(h.mock.page_version("1001"), Some(1), "labels leave the version alone");
+
+    let named = PullOptions { scope: vec!["Doc.md".into()], ..PullOptions::everything() };
+    let outcome = h.engine.pull(&mut h.ws, &named).await.expect("pull");
+    let file = h.read("Doc.md");
+    assert!(file.contains("- urgent") && !file.contains("- draft"), "{outcome:?}\n{file}");
+    assert_eq!(h.status("1001"), PageState::Unchanged);
+
+    // Status sees a label change the fetch brought in, and --force takes it.
+    h.mock.add_label(&id, "later").await.unwrap();
+    let force = PullOptions { force: true, ..PullOptions::everything() };
+    h.engine.pull(&mut h.ws, &force).await.expect("pull");
+    assert!(h.read("Doc.md").contains("- later"));
+    assert_eq!(h.status("1001"), PageState::Unchanged);
+});

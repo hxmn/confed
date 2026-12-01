@@ -797,12 +797,24 @@ impl SyncEngine {
             summaries.iter().map(|s| (s.id.0.clone(), s.title.clone())).collect();
         self.progress.stage("Fetching", Some(work.len()));
         let tally = self.run_fetches(ws, work, &titles).await?;
+        // Pages asked for by name have their labels read too: a label changes
+        // without a new version, so the listing cannot show it.
+        if !opts.pages.is_empty() && !tally.interrupted {
+            for error in self.refresh_labels(ws, &opts.pages).await? {
+                outcome.failed.push(FailedPage {
+                    page_id: String::new(),
+                    title: String::new(),
+                    error,
+                    path: String::new(),
+                });
+            }
+        }
         outcome.fetched = tally.fetched;
         outcome.attachments_refreshed = tally.attachments_refreshed;
         outcome.attachments_changed = tally.attachments_changed;
         outcome.comments_refreshed = tally.comments_refreshed;
         outcome.comments_changed = tally.comments_changed;
-        outcome.failed = tally.failed;
+        outcome.failed.extend(tally.failed);
 
         // The cache's copies are as current as the state's once nothing is
         // left in the queue.
@@ -970,6 +982,40 @@ impl SyncEngine {
             }
         }
         Ok(tally)
+    }
+
+    /// Read the labels of `ids` from the server again, and store what
+    /// changed. A label is added or removed without a new page version, so
+    /// this is the only way a fetch learns of it. What cannot be read is a
+    /// warning, and keeps the labels stored.
+    pub(super) async fn refresh_labels(
+        &self,
+        ws: &mut Workspace,
+        ids: &[String],
+    ) -> Result<Vec<String>> {
+        let mut warnings = Vec::new();
+        let mut reads =
+            futures::stream::iter(ids.iter().map(|id| async move {
+                (id.clone(), self.client.get_labels(&PageId::new(id)).await)
+            }))
+            .buffer_unordered(self.concurrency.max(1));
+        while let Some((id, read)) = reads.next().await {
+            match read {
+                Ok(labels) => {
+                    let Some(mut remote) = ws.state().get_remote(&id)? else { continue };
+                    if !worktree::same_labels(&remote.labels, &labels) {
+                        remote.labels = labels;
+                        ws.state().upsert_remote(&remote)?;
+                    }
+                }
+                Err(e) => warnings.push(format!(
+                    "page {id}: its labels could not be read again (the ones known are kept): \
+                     {}",
+                    ConfedError::from(e)
+                )),
+            }
+        }
+        Ok(warnings)
     }
 
     pub(super) async fn fetch_one(

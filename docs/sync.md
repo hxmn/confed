@@ -275,6 +275,23 @@ covers the gap, since the mark it searches from only moves when a check succeeds
 A workspace that has never checked — one last synced by confed 0.8.1 or older — reads
 every page's comments once on its next fetch, since nothing says how old they are.
 
+## Labels change without their page
+
+Adding or removing a label in Confluence does not change the page's version either, and
+no search finds it. So:
+
+- **A pull that names a page** — `confed pull <page>`, `pull --page <id>` — and every page
+  under `pull --force` and `pull --reset`, reads the page's labels again, and writes what
+  changed into the file's `labels`. `fetch --page <id>` reads them too.
+- **`status` compares the labels it knows of** with the base: a page whose server labels
+  differ at the same version is `B` (behind), and the next pull brings them in (merged as
+  a set with yours, as on any pull).
+- Data Center's page listing carries labels, so on Data Center every fetch sees a label
+  change; Cloud's does not, so there it takes a pull that names the page (or `--force`).
+
+Your own label edits are pushed as a difference from the base, so a label added on the
+server is never removed by a push.
+
 ## Attachments change without their page
 
 An attachment has a version of its own as well. Attaching a file to a page, uploading a

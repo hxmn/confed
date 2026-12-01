@@ -228,6 +228,15 @@ pub fn read_working_files(ws: &Workspace) -> Result<(Vec<LocalFile>, Scan)> {
     Ok((files, scan))
 }
 
+/// Two label sets are the same whatever their order and case: Confluence
+/// stores a label lowercase.
+pub fn same_labels(a: &[String], b: &[String]) -> bool {
+    let norm = |labels: &[String]| -> std::collections::BTreeSet<String> {
+        labels.iter().map(|l| l.trim().to_lowercase()).collect()
+    };
+    norm(a) == norm(b)
+}
+
 /// Derive the status of every page from working files, base records, and the
 /// last fetched remote state.
 pub fn compute_status(
@@ -293,8 +302,14 @@ pub fn compute_status(
 
         let local_dirty = local.content_hash != base_record.markdown_hash
             && !local.file.matches_hash(&base_record.markdown_hash);
-        let remote_ahead =
-            remote_record.is_some_and(|r| r.version > base_record.version && !r.deleted);
+        // Labels change on the server without a new version: the page is
+        // behind when the server's labels are not the base's, at its version.
+        let remote_ahead = remote_record.is_some_and(|r| {
+            !r.deleted
+                && (r.version > base_record.version
+                    || (r.version == base_record.version
+                        && !same_labels(&r.labels, &base_record.labels)))
+        });
         let remote_deleted = remote_record.is_some_and(|r| r.deleted);
 
         let state = if base_record.sync_state == SyncState::Conflicted {

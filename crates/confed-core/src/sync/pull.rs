@@ -337,9 +337,22 @@ impl SyncEngine {
             outcome.adopted = self.adopt_untracked(ws, &files).await?;
         }
         let base = ws.state().all_pages()?;
-        let remote = ws.state().all_remote()?;
-        let statuses = worktree::compute_status(&files, &base, &remote);
+        let mut remote = ws.state().all_remote()?;
         let placements = self.plan_placements(&remote, &base);
+        // Labels change on the server without a new version, so no listing
+        // shows it: a page named in the scope, and every page under `--force`
+        // or `--reset`, has its labels read again.
+        if (!opts.scope.is_empty() || opts.force || opts.reset) && !opts.no_fetch {
+            let ids: Vec<String> = remote
+                .iter()
+                .filter(|r| !r.deleted && r.storage_body.is_some())
+                .filter(|r| self.in_scope(&opts.scope, &placements, &r.page_id))
+                .map(|r| r.page_id.clone())
+                .collect();
+            outcome.warnings.extend(self.refresh_labels(ws, &ids).await?);
+            remote = ws.state().all_remote()?;
+        }
+        let statuses = worktree::compute_status(&files, &base, &remote);
         // Page ids are left out of the check: `--label` and `--cql` add the
         // ids of their hits, and a CQL hit in another space is not this
         // space's to pull.
