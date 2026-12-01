@@ -860,6 +860,9 @@ confed admin user create carol --full-name "Carol Diaz" --email carol@example.co
   mode (`perms list` shows it as `mode`): `permissions` takes `--op`, `roles` takes
   `--role`, and `transition` takes both. The other one exits 9 and names the right flag.
   On Cloud a revoke deletes nothing unless the subject holds every operation named.
+  The live Cloud tests run on a site with roles (groups, roles, and the user commands'
+  exit 9, verified 2026-12-01); the `permissions` mode is checked against recorded
+  answers only.
 - **`--dry-run`** on every write reads what it needs to check the request (the role
   mode, the role named) and reports `planned` — what it would do — without sending
   anything that changes the server.
