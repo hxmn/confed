@@ -1597,13 +1597,28 @@ pub struct InstanceMvArgs {
 }
 
 impl InstanceMvArgs {
+    /// With `--before`/`--after` and no destination, the sibling says where
+    /// to, as for `confed mv`: every argument is a page to move.
+    fn sibling_is_destination(&self) -> bool {
+        self.pages.len() == 1
+            && self.children_of.is_none()
+            && (self.before.is_some() || self.after.is_some())
+    }
+
     /// Every argument but the last: the pages to move.
     pub fn sources(&self) -> &[String] {
+        if self.sibling_is_destination() {
+            return &self.pages;
+        }
         &self.pages[..self.pages.len().saturating_sub(1)]
     }
 
-    /// The last argument: where to.
+    /// The last argument: where to — or, with only `--before`/`--after`, the
+    /// sibling, whose place the page takes.
     pub fn destination(&self) -> &str {
+        if self.sibling_is_destination() {
+            return self.before.as_deref().or(self.after.as_deref()).unwrap_or_default();
+        }
         self.pages.last().map(String::as_str).unwrap_or_default()
     }
 }

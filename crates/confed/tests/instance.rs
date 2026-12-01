@@ -1571,6 +1571,31 @@ async fn nothing_probes_a_page_unless_asked_and_offline_asks_the_server_nothing(
     assert_eq!(confluence.world().requests, before, "--offline sends nothing, in any space");
 }
 
+/// As for `confed mv`, `--before`/`--after` alone say where to: the page
+/// takes its place beside that sibling, in the sibling's space.
+#[tokio::test]
+async fn a_move_beside_a_sibling_needs_no_destination() {
+    let (server, confluence) = server().await;
+    let root = instance_root(&server);
+    let out = run(
+        root.path(),
+        &[
+            "instance",
+            "mv",
+            "DOCS:Team Handbook/Policies.md",
+            "--before",
+            "ENG:Engineering Home/Runbooks.md",
+            "--dry-run",
+            "--json",
+        ],
+    );
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let env = envelope(&out, "instance");
+    assert_eq!(env["result"]["dest"], "ENG", "{env}");
+    assert_eq!(env["result"]["position"], "before", "{env}");
+    assert!(confluence.world().writes.is_empty());
+}
+
 #[tokio::test]
 async fn reordering_happens_on_the_server_or_not_at_all() {
     let (server, confluence) = server().await;
