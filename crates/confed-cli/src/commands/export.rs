@@ -43,6 +43,11 @@ pub async fn run(ctx: &mut Context, args: &ExportArgs) -> Result<Output> {
         }
         std::fs::write(&dest, &content)
             .map_err(|e| ConfedError::io(format!("writing {}", dest.display()), e))?;
+        // The page's images and files, beside it as its Markdown has them, so
+        // the HTML's relative links reach them.
+        if extension == "html" {
+            copy_sidecar_files(ws, &page.local_path, &out_dir)?;
+        }
 
         let _ = writeln!(human, "  {}", dest.display());
         exported.push(json!({ "path": page.local_path, "out": dest.to_string_lossy() }));
@@ -60,6 +65,30 @@ pub async fn run(ctx: &mut Context, args: &ExportArgs) -> Result<Output> {
     }
 
     Ok(Output::new(json!({ "format": args.format, "exported": exported }), human))
+}
+
+/// Copy the attachments in a page's sidecar to the same place under `out`.
+fn copy_sidecar_files(
+    ws: &confed_core::workspace::Workspace,
+    page_path: &str,
+    out: &std::path::Path,
+) -> Result<()> {
+    let sidecar = confed_core::paths::sidecar_for(page_path);
+    let Ok(entries) = std::fs::read_dir(ws.absolute(&sidecar)) else { return Ok(()) };
+    for entry in entries.filter_map(std::result::Result::ok) {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !entry.path().is_file() || !confed_core::attachments::is_storable(&name) {
+            continue;
+        }
+        let dest = out.join(&sidecar).join(&name);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| ConfedError::io(format!("creating {}", parent.display()), e))?;
+        }
+        std::fs::copy(entry.path(), &dest)
+            .map_err(|e| ConfedError::io(format!("copying {name}"), e))?;
+    }
+    Ok(())
 }
 
 /// A readable page, rendered from the page's Markdown. Storage is not HTML —

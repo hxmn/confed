@@ -3144,6 +3144,27 @@ async fn status_counts_attachments_waiting_to_be_pushed() {
     assert!(stdout(&short).contains("+1 attachment"), "{}", stdout(&short));
 }
 
+/// An HTML export carries the page's files beside it, where its relative
+/// links look for them; not confed's own sidecar files.
+#[tokio::test]
+async fn an_html_export_takes_the_pages_files_along() {
+    let server = dc_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(exit_code(&init(dir.path(), &server)), 0);
+    assert_eq!(exit_code(&run(confed_authed(dir.path(), &["pull"]))), 0);
+    let sidecar = dir.path().join(".Team Handbook");
+    std::fs::create_dir_all(&sidecar).unwrap();
+    std::fs::write(sidecar.join("report #1.png"), b"png").unwrap();
+
+    let output =
+        run(confed(dir.path(), &["export", "--format", "html", "--out", "site", "--json"]));
+    assert_eq!(exit_code(&output), 0, "{}", stderr(&output));
+    let site = dir.path().join("site");
+    assert!(site.join("Team Handbook.html").exists());
+    assert!(site.join(".Team Handbook/report #1.png").exists());
+    assert!(!site.join(".Team Handbook/comments.md").exists());
+}
+
 /// `diff --conf-format` diffs the storage laid out one block per line, so a
 /// new paragraph is one added line, not the whole body replaced.
 #[tokio::test]
