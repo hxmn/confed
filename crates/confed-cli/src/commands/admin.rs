@@ -151,7 +151,12 @@ async fn user(ctx: &mut Context, action: &str, command: &AdminUserCommand) -> Re
         }
         AdminUserCommand::Groups { user } => {
             let client = ctx.build_client()?;
-            let groups = admin(&client)?.user_groups(user).await?;
+            // Somebody the server does not know is named as such (exit 6,
+            // `kind` unknown_user), not a raw answer. Cloud says so with a 400.
+            let groups = admin(&client)?.user_groups(user).await.map_err(|e| match e {
+                confed_api::ApiError::NotFound(_) => unknown_user(user),
+                e => e.into(),
+            })?;
             let mut human = String::new();
             for g in &groups {
                 let _ = writeln!(human, "{}", g.name);

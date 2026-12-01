@@ -142,6 +142,24 @@ async fn members_of_a_group_that_does_not_exist_exit_6() {
     assert_eq!(exit_code(&out), 6, "{}", String::from_utf8_lossy(&out.stderr));
 }
 
+/// Somebody the server does not know is exit 6 with kind unknown_user.
+#[tokio::test]
+async fn the_groups_of_an_unknown_user_are_not_found() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/rest/api/user/memberof"))
+        .respond_with(
+            ResponseTemplate::new(404).set_body_string("No user found with username nobody"),
+        )
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(admin(dir.path(), &server, &["user", "groups", "nobody", "--json"]));
+    assert_eq!(exit_code(&out), 6, "{}", String::from_utf8_lossy(&out.stderr));
+    let value = envelope(&out);
+    assert_eq!(value["errors"][0]["kind"], json!("unknown_user"), "{value}");
+}
+
 #[tokio::test]
 async fn a_role_on_data_center_exits_9() {
     let server = MockServer::start().await;
