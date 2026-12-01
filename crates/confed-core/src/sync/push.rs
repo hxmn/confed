@@ -77,6 +77,10 @@ pub struct PushOptions {
     /// Upload an empty file over an attachment that has content. Without it
     /// such an upload is held back: it is almost never meant.
     pub allow_empty: bool,
+    /// Push this one attachment change — the sidecar path of the file — and
+    /// nothing else: no page edits, no other attachment, no comment work.
+    /// What `confed attach --rm --push` uses.
+    pub only_attachment: Option<String>,
 }
 
 impl PushOptions {
@@ -668,6 +672,11 @@ impl SyncEngine {
             plan.ops.clear();
             plan.attachment_ops.clear();
             plan.skipped.clear();
+        }
+        if let Some(file) = &opts.only_attachment {
+            plan.ops.clear();
+            plan.attachment_ops.retain(|a| &a.file == file);
+            plan.skipped.retain(|s| &s.path == file);
         }
         if opts.with_comments {
             let gone: Vec<&str> =

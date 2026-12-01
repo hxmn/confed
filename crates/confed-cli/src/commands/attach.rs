@@ -257,6 +257,9 @@ async fn remove(
     let _lock = ws.lock()?;
     // `allow_attachment_delete`, not `allow_delete`: removing an attachment must
     // not become a way to delete the page it hangs off.
+    // This file, and nothing else: not the page's other staged deletions,
+    // nor its unpushed edits.
+    let expected = format!("{}/{filename}", paths::sidecar_for(local_path));
     let outcome = engine
         .push(
             ws,
@@ -264,12 +267,12 @@ async fn remove(
                 scope,
                 with_attachments: true,
                 allow_attachment_delete: true,
+                only_attachment: Some(expected.clone()),
                 ..Default::default()
             },
         )
         .await?;
 
-    let expected = format!("{}/{filename}", paths::sidecar_for(local_path));
     let deleted = outcome.attachments_deleted.contains(&expected);
     let human = if deleted {
         format!("Removed {filename} locally and on the server.\n")

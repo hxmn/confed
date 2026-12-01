@@ -5319,3 +5319,31 @@ both_flavors!(
         assert_eq!(h.mock.mutating_calls().len(), before, "nothing sent");
     }
 );
+
+// `only_attachment` (what `attach --rm --push` uses) pushes that file's
+// change and nothing else: not another staged deletion on the page, not the
+// page's own unpushed edit.
+both_flavors!(one_attachment_is_pushed_alone, |mut h: Harness| async move {
+    h.mock.seed_page("1001", "Doc", None, "<p>Body.</p>");
+    h.mock.attach_directly("1001", "a.txt", b"a");
+    h.mock.attach_directly("1001", "b.txt", b"b");
+    h.pull().await;
+    std::fs::remove_file(h.path(".Doc/a.txt")).unwrap();
+    std::fs::remove_file(h.path(".Doc/b.txt")).unwrap();
+    h.edit_body("Doc.md", "\nNot for now.\n");
+
+    let opts = PushOptions {
+        scope: vec!["Doc.md".into()],
+        with_attachments: true,
+        allow_attachment_delete: true,
+        only_attachment: Some(".Doc/a.txt".into()),
+        ..Default::default()
+    };
+    let outcome = h.engine.push(&mut h.ws, &opts).await.expect("push");
+    assert_eq!(outcome.attachments_deleted, [".Doc/a.txt"], "{outcome:?}");
+    assert!(outcome.pushed.is_empty(), "{outcome:?}");
+    use confed_api::ConfluenceClient;
+    let left = h.mock.list_attachments(&confed_api::PageId::new("1001")).await.unwrap();
+    assert_eq!(left.iter().map(|a| a.filename.as_str()).collect::<Vec<_>>(), ["b.txt"]);
+    assert_eq!(h.status("1001"), PageState::Modified, "the edit waits");
+});

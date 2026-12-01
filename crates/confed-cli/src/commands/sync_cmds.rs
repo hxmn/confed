@@ -287,6 +287,7 @@ pub mod push {
             comments_only: false,
             show_storage: args.show_storage,
             with_comments: !args.no_comments,
+            only_attachment: None,
         };
 
         // Show the plan before doing anything irreversible.
