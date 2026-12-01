@@ -1334,8 +1334,17 @@ impl SyncEngine {
     /// those blocks stay as Confluence markup, which is honest and lossless.
     pub(super) async fn resolve_mentioned_users(&self, ws: &mut Workspace) -> Result<()> {
         let mut wanted: Vec<(String, String)> = Vec::new();
-        for remote in ws.state().all_remote()? {
-            let Some(body) = &remote.storage_body else { continue };
+        // People mentioned in page bodies, and in comments: a comment renders
+        // a mention the way the page does.
+        let remote = ws.state().all_remote()?;
+        let ids: Vec<String> = remote.iter().map(|r| r.page_id.clone()).collect();
+        let mut bodies: Vec<String> = remote.into_iter().filter_map(|r| r.storage_body).collect();
+        for page_id in &ids {
+            bodies.extend(
+                ws.state().page_comments(page_id)?.into_iter().filter_map(|c| c.body_storage),
+            );
+        }
+        for body in &bodies {
             for (attr, id) in confed_converter::user_references(body) {
                 if !wanted.iter().any(|(_, existing)| existing == &id) {
                     wanted.push((attr, id));

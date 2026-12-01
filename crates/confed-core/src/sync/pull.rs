@@ -190,6 +190,30 @@ pub(super) enum PullAction {
     Blocked(String),
 }
 
+/// A page's comments, their bodies rendered with the page's own context —
+/// the people this workspace knows, the pages it can link to — as the body
+/// is, and stored so. A fetch stores a body rendered with none, which shows a
+/// mention or a page link as a raw `confluence` block.
+fn render_comment_bodies(
+    ws: &Workspace,
+    page_id: &str,
+    page_path: &str,
+) -> Result<Vec<CommentRecord>> {
+    let mut records = ws.state().page_comments(page_id)?;
+    let Ok(opts) = comment_convert_options(ws, page_path) else { return Ok(records) };
+    for record in &mut records {
+        let Some(storage) = record.body_storage.as_deref() else { continue };
+        let Ok(converted) = confed_converter::storage_to_markdown(storage, &opts) else {
+            continue;
+        };
+        if converted.markdown != record.body_markdown {
+            record.body_markdown = converted.markdown;
+            ws.state().upsert_comment(record)?;
+        }
+    }
+    Ok(records)
+}
+
 /// A pull that left pages alone to keep their local work: each named, with
 /// why, and the ways out.
 pub fn blocked_error(blocked: &[BlockedPage]) -> ConfedError {
@@ -1695,7 +1719,7 @@ impl SyncEngine {
     ) -> Result<bool> {
         sync_marks(ws, page_id, page_path)?;
         self.reanchor_inline_comments(ws, page_id, page_path)?;
-        let records = ws.state().page_comments(page_id)?;
+        let records = render_comment_bodies(ws, page_id, page_path)?;
         let path = ws.absolute(&paths::sidecar_for(page_path)).join(comments::COMMENTS_FILENAME);
         let on_disk = std::fs::read_to_string(&path).ok();
         let existing =

@@ -5260,3 +5260,23 @@ both_flavors!(moving_to_the_top_never_lands_in_a_folder, |mut h: Harness| async 
     assert_eq!(h.mock.page_parent("1002"), None, "at the top");
     assert_eq!(h.mock.page_folder("1002"), None, "and not in the folder");
 });
+
+// A comment with a mention or a link to a page in the workspace reads as
+// Markdown in comments.md, the way the page body does — not as a raw
+// `confluence` block.
+both_flavors!(comment_bodies_are_converted_with_the_pages_context, |mut h: Harness| async move {
+    h.mock.seed_user("8a8b81", "dana", "Dana");
+    h.mock.seed_page("1001", "Notes", None, "<p>Body.</p>");
+    h.mock.seed_page("1002", "Glossary", None, "<p>Terms.</p>");
+    h.mock.seed_comment(
+        "1001",
+        "<p>Ask <ac:link><ri:user ri:userkey=\"8a8b81\" /></ac:link>, see \
+         <ac:link><ri:page ri:content-title=\"Glossary\" /></ac:link>.</p>",
+        confed_api::CommentKind::Footer,
+    );
+    h.pull().await;
+    let sidecar = h.read(".Notes/comments.md");
+    assert!(!sidecar.contains("```confluence"), "{sidecar}");
+    assert!(sidecar.contains("Glossary.md"), "{sidecar}");
+    assert!(sidecar.contains("Dana"), "{sidecar}");
+});
