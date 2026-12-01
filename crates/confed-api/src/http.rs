@@ -301,6 +301,22 @@ impl Http {
         let normalized =
             if base_url.ends_with('/') { base_url.to_string() } else { format!("{base_url}/") };
         let base = Url::parse(&normalized)?;
+        // Cloud redirects http to https, and the redirect drops the
+        // credential: every request would then fail as if it had no
+        // permission. Said here instead, with the address to use.
+        let cloud = base.host_str().is_some_and(|h| {
+            let h = h.to_ascii_lowercase();
+            h.ends_with(".atlassian.net") || h.ends_with(".jira.com")
+        });
+        if cloud && base.scheme() == "http" {
+            let mut https = base;
+            let _ = https.set_scheme("https");
+            return Err(ApiError::Url(format!(
+                "{base_url}: Confluence Cloud answers only over https, and an http address \
+                 loses the credential on the redirect; use {}",
+                https.as_str().trim_end_matches('/')
+            )));
+        }
         // No client-wide deadline: it would cover a whole attachment transfer,
         // and a large file on a slow line would always run out of it. Each
         // request is bounded by what it waits for instead — see [`Wait`].
@@ -1114,6 +1130,18 @@ fn parse_retry_after(resp: &reqwest::Response) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An http address for a Cloud site is refused with the https one: the
+    /// redirect would drop the credential.
+    #[test]
+    fn an_http_cloud_address_is_refused_with_the_https_one() {
+        let auth = || Auth::Basic { user: "a@b.c".into(), secret: Secret::new("tok") };
+        let err = Http::new("http://example.atlassian.net/wiki", auth(), 1).err().unwrap();
+        let said = err.to_string();
+        assert!(said.contains("https://example.atlassian.net/wiki"), "{said}");
+        assert!(Http::new("https://example.atlassian.net/wiki", auth(), 1).is_ok());
+        assert!(Http::new("http://wiki.corp", auth(), 1).is_ok(), "Data Center may use http");
+    }
 
     #[test]
     fn basic_auth_header_is_encoded_and_secret_stays_hidden() {
