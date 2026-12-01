@@ -656,6 +656,31 @@ async fn inline_comment_creation_sends_the_anchor_selection() {
     assert!(!comment.resolved);
 }
 
+/// Cloud resolves footer comments too, through their own route: a comment
+/// the inline route does not know is resolved there.
+#[tokio::test]
+async fn resolving_a_footer_comment_uses_the_footer_route() {
+    let server = MockServer::start().await;
+    Mock::given(method("PUT"))
+        .and(path("/wiki/api/v2/inline-comments/30"))
+        .respond_with(ResponseTemplate::new(404).set_body_string("not an inline comment"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/wiki/api/v2/inline-comments/30"))
+        .respond_with(ResponseTemplate::new(404).set_body_string("not an inline comment"))
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/wiki/api/v2/footer-comments/30"))
+        .and(body_json(json!({ "resolved": true })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "30" })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    client(&server).resolve_comment(&confed_api::CommentId::new("30")).await.unwrap();
+}
+
 #[tokio::test]
 async fn resolving_an_inline_comment_puts_resolved_true() {
     let server = MockServer::start().await;

@@ -343,8 +343,8 @@ Agreed, I will add it.
   `occurrence=N` (1-based) picks one when the text appears more than once. A posted
   draft, and a handled `confed:resolve`, leave the sidecar, so a retried push never
   posts twice.
-- `confed:resolve id=…` asks the server to resolve a thread. On Data Center only inline
-  threads can be resolved; a footer comment exits 9.
+- `confed:resolve id=…` asks the server to resolve a thread, inline or footer on Cloud. On
+  Data Center only inline threads can be resolved; a footer comment exits 9.
 - Editing the body of an existing `confed:comment` does nothing — confed does not update
   comments in place. Reply instead.
 - Unpushed drafts survive a `confed pull`: the sidecar is rewritten from the server, and

@@ -177,6 +177,39 @@ impl CloudClient {
 }
 
 impl CloudClient {
+    /// Resolve a comment through the route of its kind.
+    async fn resolve_in(&self, kind: CommentKind, id: &CommentId) -> ApiResult<()> {
+        let path = format!("api/v2/{}/{id}", comment_collection(kind));
+        match self.http.put_json::<_, serde_json::Value>(&path, &json!({ "resolved": true })).await
+        {
+            Ok(_) => Ok(()),
+            Err(e)
+                if matches!(
+                    e,
+                    ApiError::Auth(_) | ApiError::Forbidden(_) | ApiError::NotFound(_)
+                ) =>
+            {
+                Err(e)
+            }
+            Err(_) => {
+                // Some tenants insist on the full update payload (version + body).
+                let current: v2::Comment =
+                    self.http.get_json(&path, &[("body-format", "storage".to_string())]).await?;
+                let version = current.version.as_ref().and_then(|v| v.number).unwrap_or(1);
+                let body = current.body.as_ref().map(|b| b.storage_value()).unwrap_or_default();
+                let payload = json!({
+                    "version": { "number": version + 1, "message": "resolved by confed" },
+                    "body": storage_body(&body),
+                    "resolved": true,
+                });
+                let _: serde_json::Value = self.http.put_json(&path, &payload).await?;
+                Ok(())
+            }
+        }
+    }
+}
+
+impl CloudClient {
     /// The direct replies to one comment, each naming it as its parent.
     async fn comment_children(
         &self,
@@ -696,32 +729,13 @@ impl ConfluenceClient for CloudClient {
     }
 
     async fn resolve_comment(&self, id: &CommentId) -> ApiResult<()> {
-        let path = format!("api/v2/inline-comments/{id}");
-        match self.http.put_json::<_, serde_json::Value>(&path, &json!({ "resolved": true })).await
-        {
-            Ok(_) => Ok(()),
-            Err(e)
-                if matches!(
-                    e,
-                    ApiError::Auth(_) | ApiError::Forbidden(_) | ApiError::NotFound(_)
-                ) =>
-            {
-                Err(e)
+        // The id does not say which kind the comment is: an inline thread, or
+        // a footer comment, which Cloud resolves too, through its own route.
+        match self.resolve_in(CommentKind::Inline, id).await {
+            Err(ApiError::NotFound(_)) | Err(ApiError::Server { status: 400, .. }) => {
+                self.resolve_in(CommentKind::Footer, id).await
             }
-            Err(_) => {
-                // Some tenants insist on the full update payload (version + body).
-                let current: v2::Comment =
-                    self.http.get_json(&path, &[("body-format", "storage".to_string())]).await?;
-                let version = current.version.as_ref().and_then(|v| v.number).unwrap_or(1);
-                let body = current.body.as_ref().map(|b| b.storage_value()).unwrap_or_default();
-                let payload = json!({
-                    "version": { "number": version + 1, "message": "resolved by confed" },
-                    "body": storage_body(&body),
-                    "resolved": true,
-                });
-                let _: serde_json::Value = self.http.put_json(&path, &payload).await?;
-                Ok(())
-            }
+            done => done,
         }
     }
 
