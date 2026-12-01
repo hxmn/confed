@@ -184,6 +184,50 @@ pub fn selection_error(
 }
 
 impl SyncEngine {
+    /// The inline comment a lost post of a body draft left on the page: a
+    /// thread root on the same text with the same body, not one this workspace
+    /// already knows.
+    async fn find_lost_inline(
+        &self,
+        ws: &Workspace,
+        page_id: &str,
+        text: &str,
+        storage: &str,
+    ) -> Result<Option<Comment>> {
+        let known: Vec<String> =
+            ws.state().page_comments(page_id)?.into_iter().map(|c| c.comment_id).collect();
+        let fold = |t: &str| t.trim().replace('\u{a0}', " ");
+        let listed = self.client.list_comments(&PageId::new(page_id)).await?;
+        Ok(listed.into_iter().find(|c| {
+            !known.contains(&c.id.0)
+                && c.kind == CommentKind::Inline
+                && c.parent_comment_id.is_none()
+                && c.body_storage.trim() == storage.trim()
+                && c.anchor.as_ref().is_some_and(|a| fold(&a.text) == fold(text))
+        }))
+    }
+
+    /// Give a posted body draft its comment's id in the file.
+    fn name_draft(
+        &self,
+        ws: &Workspace,
+        abs: &Path,
+        content: &str,
+        file: &mut MarkdownFile,
+        draft: &Mark,
+        posted: &CommentRecord,
+    ) -> Result<()> {
+        if let Some(m) = file
+            .marks
+            .iter_mut()
+            .find(|m| m.id.is_new() && m.start == draft.start && m.end == draft.end)
+        {
+            m.id = MarkId::Comment(posted.comment_id.clone());
+            m.note = mark_preview(posted, &[], marks_mode(ws));
+        }
+        rewrite_body(abs, content, &file.marked_body())
+    }
+
     /// The comment a lost post left on the page: same parent, same body, and
     /// not one this workspace already knows.
     async fn find_lost_comment(
@@ -657,6 +701,36 @@ impl SyncEngine {
             refuse_unpushed_block(ws, &base, &file.body, start, end, &path)?;
 
             let local = draft_anchor(&file.body, start, end);
+            let body = draft.draft_body().unwrap_or_default();
+            let storage =
+                confed_converter::markdown_to_storage(body, &comment_convert_options(ws, &path)?)?;
+            // As for sidecar drafts: the attempt is journaled before the post,
+            // and a draft whose attempt is on record is looked for on the page
+            // first — its answer may have been lost after the server took it.
+            let journal = format!(
+                "pending_comment:{}:{}",
+                record.page_id,
+                hash_str(&format!(
+                    "inline\u{0}{}\u{0}{}\u{0}{storage}",
+                    local.text,
+                    local.match_index.unwrap_or(0)
+                ))
+            );
+            let lost = match ws.state().get_meta(&journal)? {
+                Some(_) => {
+                    self.find_lost_inline(ws, &record.page_id, &local.text, &storage).await?
+                }
+                None => None,
+            };
+            if let Some(found) = lost {
+                let new_record = comment_record(&record.page_id, &found);
+                ws.state().upsert_comment(&new_record)?;
+                self.name_draft(ws, &abs, &content, &mut file, &draft, &new_record)?;
+                ws.state().delete_meta(&journal)?;
+                added.push(found.id.0.clone());
+                self.adopt_comment_version(ws, &record.page_id, &found).await?;
+                continue;
+            }
             let page =
                 self.client.get_page(&PageId::new(&record.page_id), BodyFormat::Storage).await?;
             let anchor = server_selection(
@@ -687,25 +761,15 @@ impl SyncEngine {
                 })
             })?;
 
-            let body = draft.draft_body().unwrap_or_default();
-            let storage =
-                confed_converter::markdown_to_storage(body, &comment_convert_options(ws, &path)?)?;
+            ws.state().set_meta(&journal, &crate::state::now())?;
             let posted = self
                 .client
                 .add_inline_comment(&PageId::new(&record.page_id), &anchor, &storage)
                 .await?;
             let new_record = comment_record(&record.page_id, &posted);
             ws.state().upsert_comment(&new_record)?;
-
-            if let Some(m) = file
-                .marks
-                .iter_mut()
-                .find(|m| m.id.is_new() && m.start == draft.start && m.end == draft.end)
-            {
-                m.id = MarkId::Comment(posted.id.0.clone());
-                m.note = mark_preview(&new_record, &[], marks_mode(ws));
-            }
-            rewrite_body(&abs, &content, &file.marked_body())?;
+            self.name_draft(ws, &abs, &content, &mut file, &draft, &new_record)?;
+            ws.state().delete_meta(&journal)?;
             added.push(posted.id.0.clone());
             self.adopt_comment_version(ws, &record.page_id, &posted).await?;
         }

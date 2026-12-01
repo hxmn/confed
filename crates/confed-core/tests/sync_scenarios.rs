@@ -5027,7 +5027,9 @@ both_flavors!(an_edit_keeps_a_marker_the_file_does_not_show, |h: Harness| async 
         let file: Vec<String> = h
             .read("Notes.md")
             .lines()
-            .map(|l| if l.starts_with("Opening") { "Opening has nothing.".into() } else { l.into() })
+            .map(
+                |l| if l.starts_with("Opening") { "Opening has nothing.".into() } else { l.into() },
+            )
             .collect();
         h.write("Notes.md", &(file.join("\n") + "\n"));
         let outcome = h.push().await;
@@ -5038,4 +5040,34 @@ both_flavors!(an_edit_keeps_a_marker_the_file_does_not_show, |h: Harness| async 
             "{outcome:?}"
         );
     }
+});
+
+// A `new` mark whose post reached the server but whose answer was lost is
+// found on the page by the next push, not posted again; the mark takes the
+// comment's id.
+both_flavors!(a_lost_body_draft_post_is_not_posted_twice, |mut h: Harness| async move {
+    h.mock.seed_page("1001", "Teams", None, "<p>The platform team owns it.</p>");
+    h.pull().await;
+    let file = h.read("Teams.md").replace(
+        "The platform team owns it.",
+        "The <!--c new Still the right team?-->platform team<!--/c new--> owns it.",
+    );
+    h.write("Teams.md", &file);
+
+    h.mock.lose_comment_answers(true);
+    let opts = PushOptions { with_comments: true, ..Default::default() };
+    let first = h.engine.push(&mut h.ws, &opts).await;
+    assert!(first.is_err() || !first.as_ref().unwrap().failed.is_empty(), "{first:?}");
+    h.mock.lose_comment_answers(false);
+
+    let outcome = h.push().await;
+    assert!(h.push().await.comments_added.is_empty());
+    use confed_api::ConfluenceClient;
+    let posted = h.mock.list_comments(&confed_api::PageId::new("1001")).await.unwrap();
+    assert_eq!(posted.len(), 1, "posted once, not twice: {posted:?}");
+    let id = posted[0].id.as_str();
+    assert_eq!(outcome.comments_added, vec![id.to_string()], "{outcome:?}");
+    let file = h.read("Teams.md");
+    assert!(!file.contains("<!--c new"), "{file}");
+    assert!(file.contains(&format!("platform team<!--/c {id}-->")), "{file}");
 });

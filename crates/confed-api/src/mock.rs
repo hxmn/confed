@@ -1432,6 +1432,11 @@ impl ConfluenceClient for MockClient {
         };
         state.comment_modified.insert(comment.id.0.clone(), SystemTime::now());
         state.comments.push(comment.clone());
+        if state.lose_comment_answers {
+            return Err(ApiError::network(
+                "POST inline comment: HTTP 504 from a gateway in front of Confluence",
+            ));
+        }
         Ok(comment)
     }
 
