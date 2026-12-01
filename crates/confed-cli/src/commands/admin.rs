@@ -738,6 +738,20 @@ async fn perms(ctx: &mut Context, action: &str, command: &AdminPermsCommand) -> 
             let who = parse_subject(subject)?;
             if *role {
                 require_roles(mode, "take a space role away")?;
+                // A subject with no role has none to take away: said, and
+                // nothing is sent.
+                let holds = admin(&client)?
+                    .space_role_assignments(&space)
+                    .await?
+                    .iter()
+                    .any(|a| is_subject(&a.principal, &who) && !a.role_id.is_empty());
+                if !holds {
+                    return Ok(done(
+                        action,
+                        json!({ "space": space, "subject": subject, "role": Value::Null, "revoked": false }),
+                        format!("{who} has no role in {space}; nothing to take away.\n"),
+                    ));
+                }
                 if *dry_run {
                     return Ok(planned(action, vec![format!("take {who}'s role in {space} away")]));
                 }
