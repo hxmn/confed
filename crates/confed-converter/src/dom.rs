@@ -171,16 +171,13 @@ pub fn parse_fragment(src: &str) -> ConvertResult<Vec<Node>> {
 
         match event {
             Event::Eof => break,
-            Event::Start(e)
-                if stack.len() >= MAX_DEPTH
-                    && !is_void(&String::from_utf8_lossy(e.name().as_ref())) =>
-            {
+            Event::Start(e) if stack.len() >= MAX_DEPTH && !is_void(e.name().as_ref()) => {
                 let end = skip_subtree(&mut reader, src.len());
                 let chars = Chars { span: (start, end), raw: src[start..end].to_string() };
                 push(&mut stack, &mut roots, Node::Deep(chars));
             }
             Event::Start(e) => {
-                let name = String::from_utf8_lossy(e.name().as_ref()).into_owned();
+                let name = e.name().as_ref().to_owned();
                 let attrs = decode_attrs(&e);
                 let el = Element { name, attrs, children: Vec::new(), span: (start, end) };
                 if is_void(&el.name) {
@@ -190,13 +187,13 @@ pub fn parse_fragment(src: &str) -> ConvertResult<Vec<Node>> {
                 }
             }
             Event::Empty(e) => {
-                let name = String::from_utf8_lossy(e.name().as_ref()).into_owned();
+                let name = e.name().as_ref().to_owned();
                 let attrs = decode_attrs(&e);
                 let el = Element { name, attrs, children: Vec::new(), span: (start, end) };
                 push(&mut stack, &mut roots, Node::Element(el));
             }
             Event::End(e) => {
-                let name = String::from_utf8_lossy(e.name().as_ref()).into_owned();
+                let name = e.name().as_ref().to_owned();
                 match stack.iter().rposition(|el| el.name == name) {
                     Some(idx) => {
                         // Auto-close anything left open inside it.
@@ -257,10 +254,10 @@ fn skip_subtree(reader: &mut Reader<&[u8]>, len: usize) -> usize {
     let mut depth = 1usize;
     loop {
         match reader.read_event() {
-            Ok(Event::Start(e)) if !is_void(&String::from_utf8_lossy(e.name().as_ref())) => {
+            Ok(Event::Start(e)) if !is_void(e.name().as_ref()) => {
                 depth += 1;
             }
-            Ok(Event::End(e)) if !is_void(&String::from_utf8_lossy(e.name().as_ref())) => {
+            Ok(Event::End(e)) if !is_void(e.name().as_ref()) => {
                 depth -= 1;
                 if depth == 0 {
                     return reader.buffer_position() as usize;
@@ -317,8 +314,8 @@ fn decode_attrs(e: &quick_xml::events::BytesStart<'_>) -> Vec<(String, String)> 
     let mut attrs = e.attributes();
     attrs.with_checks(false);
     for a in attrs.flatten() {
-        let key = String::from_utf8_lossy(a.key.as_ref()).into_owned();
-        let value = unescape(&String::from_utf8_lossy(a.value.as_ref()));
+        let key = a.key.as_ref().to_owned();
+        let value = unescape(&a.value);
         out.push((key, value));
     }
     out
@@ -526,13 +523,13 @@ pub fn check_well_formed(fragment: &str) -> Result<(), String> {
         match reader.read_event() {
             Ok(Event::Eof) => break,
             Ok(Event::Start(e)) => {
-                let name = String::from_utf8_lossy(e.name().as_ref()).into_owned();
+                let name = e.name().as_ref().to_owned();
                 if !is_void(&name) {
                     open.push((name, pos));
                 }
             }
             Ok(Event::End(e)) => {
-                let name = String::from_utf8_lossy(e.name().as_ref()).into_owned();
+                let name = e.name().as_ref().to_owned();
                 // `</br>` closes nothing: browsers read it as another break.
                 if is_void(&name) {
                     continue;
