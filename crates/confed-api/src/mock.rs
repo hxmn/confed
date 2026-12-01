@@ -149,6 +149,53 @@ impl MockClient {
         }
     }
 
+    /// Somebody else adds an inline comment on the `occurrence`-th (0-based)
+    /// `text` of a page, as from the browser: the server wraps it in a marker
+    /// — on Cloud without a new page version — and no call is recorded.
+    pub fn remote_inline_comment(&self, page: &str, text: &str, occurrence: usize) -> CommentId {
+        let id = CommentId::new(self.fresh_id());
+        let marker = format!("marker-{}", id.0);
+        let mut state = self.state.lock().expect("mock poisoned");
+        let p = state.pages.get_mut(page).expect("no such page");
+        let (pos, _) = p.body.match_indices(text).nth(occurrence).expect("no such text");
+        let wrapped = format!(
+            r#"<ac:inline-comment-marker ac:ref="{marker}">{text}</ac:inline-comment-marker>"#
+        );
+        p.body.replace_range(pos..pos + text.len(), &wrapped);
+        if self.capabilities.flavor == Flavor::DataCenter
+            && self.inline_bumps_version.load(Ordering::SeqCst)
+        {
+            p.summary.version += 1;
+            p.history.push(VersionInfo {
+                number: p.summary.version,
+                author: Some("Alice Ng".into()),
+                when: Some("2026-08-16T00:00:00Z".into()),
+                message: None,
+            });
+        }
+        let version = p.summary.version;
+        let body = p.body.clone();
+        p.bodies.insert(version, body);
+        let comment = Comment {
+            id: id.clone(),
+            page_id: PageId::new(page),
+            parent_comment_id: None,
+            kind: CommentKind::Inline,
+            author: Some("Alice Ng".into()),
+            created_at: Some("2026-08-16T00:00:00Z".into()),
+            body_storage: "<p>Is this right?</p>".into(),
+            resolved: false,
+            anchor: Some(InlineAnchor {
+                text: text.to_string(),
+                marker_ref: Some(marker),
+                ..Default::default()
+            }),
+        };
+        state.comment_modified.insert(id.0.clone(), SystemTime::now());
+        state.comments.push(comment);
+        id
+    }
+
     /// Make a Data Center inline comment save a new page version.
     pub fn inline_comments_bump_version(&self, bump: bool) {
         self.inline_bumps_version.store(bump, Ordering::SeqCst);

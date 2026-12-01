@@ -957,6 +957,18 @@ impl SyncEngine {
         tally.interrupted = crate::interrupt::requested();
         tally.attachments_changed.sort();
         tally.comments_changed.sort();
+        // A new inline comment puts its marker into the body, on Cloud without
+        // a new version: the base takes it in, or the next push of an edit
+        // anywhere on the page would drop it.
+        for id in &tally.comments_changed {
+            if let Err(e) = self.adopt_server_markers(ws, id).await {
+                tracing::warn!(
+                    target: "confed::sync",
+                    page = %id, error = %e,
+                    "could not check the page body for new comment markers"
+                );
+            }
+        }
         Ok(tally)
     }
 

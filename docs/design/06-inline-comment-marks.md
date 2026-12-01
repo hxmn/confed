@@ -220,10 +220,12 @@ once the hunks are gone.
    by version, so the base would keep a body without that marker, and a later push of an
    unrelated edit would copy the stale bytes and orphan the comment. After posting,
    confed re-downloads the body for that version and refreshes base storage and
-   `storage.xml`. This is a latent defect today, independent of marks. Markers added
-   by *other* people on a page whose version did not change are not detected: comments
-   on unchanged pages come from the cache, so there is nothing to compare against
-   without one extra request per page (the same limitation the sidecar has today).
+   `storage.xml`. Markers added by *other* people (in the browser, at the same version)
+   are taken in twice over: a fetch that finds a page's comments changed re-downloads
+   its body, and push re-downloads every page whose body it is about to upload. When
+   the server's body is the base plus new markers and nothing else, it becomes the
+   base (storage, block map, `storage.xml`; the file's Markdown does not change), so
+   the blocks push copies carry the markers. Anything more is left for `pull`.
 
 Validation, before anything is uploaded (exit 7, pointing at the line):
 
@@ -342,14 +344,16 @@ when raw, nestable inside any inline construct, and cheap to recognize with cert
 
 ## 11. Open questions
 
-1. **Does Cloud honor `ac:inline-comment-marker` in a storage-format PUT?** The legacy
-   editor relied on it; the new editor stores ADF and converts. If the server drops
-   re-inserted markers on regenerated blocks, the comment is orphaned — exactly today's
-   behavior, so the design degrades to the status quo rather than below it. Verify on a
-   real tenant before claiming §6 step 1 in the docs.
-2. **Does creating an inline comment bump the page version on either flavor?** The
-   freshness rule in §6 step 4 does not depend on the answer, but the cost of the extra
-   download does.
+1. ~~**Does Cloud honor `ac:inline-comment-marker` in a storage-format PUT?**~~ **Yes**
+   (live Cloud run, 2026-12-01): a marker confed re-inserts into a regenerated block is
+   kept and the thread stays open, on a confed-created page and on one authored in the
+   editor. confed can only re-insert markers it knows of, though: see §6 step 4 for
+   markers added since the pull, and the comment records (not the file's marks) for
+   where a marker goes.
+2. ~~**Does creating an inline comment bump the page version on either flavor?**~~
+   **Not on Cloud** (2026-12-01): the storage gains the marker at the same version,
+   whether the comment comes from confed, the REST API or the browser. Data Center
+   9.5.4 wraps it in place too.
 3. **Default `full` vs `ids`.** `full` is proposed because the preview is what makes an
    agent able to act without opening the sidecar; the objection is prose noise.
 4. **Should removing a mark mean anything?** Proposed: no, ever. An editor that strips

@@ -822,6 +822,78 @@ impl SyncEngine {
         self.adopt_body(ws, &base, &page).await
     }
 
+    /// Take into the base the inline-comment markers somebody else added on
+    /// the server since it was recorded, when they are all that changed.
+    ///
+    /// Cloud adds a marker without a new page version, so a base recorded
+    /// "per version" never gains it: a push of any edit on the page would copy
+    /// the stale, unmarked bytes of the commented block over the server's and
+    /// orphan the thread. Only the base moves — storage, block map, the
+    /// `storage.xml` copy — not the file, whose Markdown the marker does not
+    /// change. Returns whether the base changed.
+    pub(super) async fn adopt_server_markers(
+        &self,
+        ws: &mut Workspace,
+        page_id: &str,
+    ) -> Result<bool> {
+        let Some(base) = ws.state().get_page(page_id)? else { return Ok(false) };
+        let page = self.client.get_page(&PageId::new(page_id), BodyFormat::Storage).await?;
+        if page.summary.version != base.version || page.body_storage == base.storage_body {
+            return Ok(false);
+        }
+        let known: Vec<String> = confed_converter::selection::marker_refs(&base.storage_body)?
+            .into_iter()
+            .map(|(r, _)| r)
+            .collect();
+        let added: Vec<String> = confed_converter::selection::marker_refs(&page.body_storage)?
+            .into_iter()
+            .map(|(r, _)| r)
+            .filter(|r| !known.contains(r))
+            .collect();
+        if added.is_empty() {
+            return Ok(false);
+        }
+        let mut unmarked = page.body_storage.clone();
+        for marker in &added {
+            unmarked = confed_converter::selection::strip_marker(&unmarked, marker)?;
+        }
+        if unmarked != base.storage_body {
+            // Something besides the markers differs: not a change this can
+            // take in quietly.
+            tracing::debug!(
+                target: "confed::sync",
+                page = %page_id, version = base.version,
+                "the server's body differs from the base by more than new markers"
+            );
+            return Ok(false);
+        }
+        let path = base.local_path.clone();
+        let opts = page_convert_options(ws, &path)?;
+        let converted = confed_converter::storage_to_markdown(&page.body_storage, &opts)?;
+        let mut updated = base.clone();
+        updated.storage_body = page.body_storage.clone();
+        updated.storage_hash = hash_str(&page.body_storage);
+        updated.block_map = serde_json::to_string(&converted.block_map).ok();
+        ws.state().upsert_page(&updated)?;
+        if let Some(mut remote) = ws.state().get_remote(page_id)? {
+            if remote.version == page.summary.version {
+                remote.storage_body = Some(page.body_storage.clone());
+                remote.storage_hash = Some(hash_str(&page.body_storage));
+                ws.state().upsert_remote(&remote)?;
+            }
+        }
+        if let Ok(cache) = ws.page_store() {
+            cache.put_body(page_id, page.summary.version, &page.body_storage)?;
+        }
+        tracing::debug!(
+            target: "confed::sync",
+            page = %page_id, markers = added.len(),
+            "took in inline-comment markers added on the server without a new version"
+        );
+        self.write_storage_copy(ws, &path, &page.body_storage)?;
+        Ok(true)
+    }
+
     /// Make `page`, as the server now has it, the base of `base`'s page —
     /// re-rendering the file when it carries no local edits.
     async fn adopt_body(&self, ws: &mut Workspace, base: &PageRecord, page: &Page) -> Result<()> {

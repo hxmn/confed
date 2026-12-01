@@ -1219,6 +1219,12 @@ impl SyncEngine {
             PushKind::Update => {
                 let Some(page_id) = op.page_id.clone() else { return Ok(None) };
                 let path = op.path.clone();
+                // Markers somebody added since the base was recorded — on
+                // Cloud with no new version to say so — are taken in first,
+                // so the blocks this push copies carry them.
+                if op.ops.iter().any(|o| o == "body") {
+                    self.adopt_server_markers(ws, &page_id).await?;
+                }
                 let content = std::fs::read_to_string(ws.absolute(&path))
                     .map_err(|e| ConfedError::io(format!("reading {path}"), e))?;
                 let file = crate::frontmatter::parse(&content, &path)?;

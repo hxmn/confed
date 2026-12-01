@@ -4948,3 +4948,45 @@ async fn a_dot_named_attachment_is_pulled_and_not_taken_for_removed() {
     assert!(h.path(".Diagrams/.editorconfig").exists());
     assert!(h.engine.plan_push(&h.ws, &push_attachments()).unwrap().is_empty());
 }
+
+// Somebody adds an inline comment in the browser. On Cloud the page version
+// does not move, so a base kept "per version" never gains the marker; a push
+// of an edit elsewhere on the page must not copy the stale, unmarked bytes
+// of the commented block over the server's.
+both_flavors!(
+    a_push_keeps_a_marker_added_on_the_server_since_the_pull,
+    |mut h: Harness| async move {
+        let storage = "<h5>Heading five</h5><p>Other paragraph.</p>";
+        h.mock.seed_page("1001", "Notes", None, storage);
+        h.pull().await;
+        let comment = h.mock.remote_inline_comment("1001", "Heading five", 0);
+        let marker = format!("ac:ref=\"marker-{comment}\"");
+
+        h.write("Notes.md", &h.read("Notes.md").replace("Other paragraph.", "Edited paragraph."));
+        let outcome = h.push().await;
+        assert_eq!(outcome.pushed.len(), 1, "{outcome:?}");
+        let body = h.mock.page_body("1001").unwrap();
+        assert!(body.contains("Edited paragraph."), "{body}");
+        assert!(body.contains(&marker), "the other person's marker is kept: {body}");
+    }
+);
+
+// The same, with a pull in between: the pull that reads the new comment
+// also brings the base up to date with its marker.
+both_flavors!(a_pull_takes_in_a_marker_added_without_a_new_version, |mut h: Harness| async move {
+    let storage = "<h5>Heading five</h5><p>Other paragraph.</p>";
+    h.mock.seed_page("1001", "Notes", None, storage);
+    h.pull().await;
+    let comment = h.mock.remote_inline_comment("1001", "Heading five", 0);
+    let marker = format!("ac:ref=\"marker-{comment}\"");
+    h.pull().await;
+    let base = h.ws.state().get_page("1001").unwrap().unwrap();
+    assert!(base.storage_body.contains(&marker), "the base has the marker: {}", base.storage_body);
+    assert!(h.read(".Notes/storage.xml").contains(&marker));
+    assert_eq!(h.status("1001"), PageState::Unchanged);
+
+    h.write("Notes.md", &h.read("Notes.md").replace("Other paragraph.", "Edited paragraph."));
+    h.push().await;
+    let body = h.mock.page_body("1001").unwrap();
+    assert!(body.contains(&marker), "the other person's marker is kept: {body}");
+});

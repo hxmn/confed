@@ -255,6 +255,14 @@ Center may not count **resolving** a thread as a modification. Those reach the w
 when the page is named, or when the page itself changes. If a pull must not miss them,
 name the page.
 
+A new **inline** comment also changes the page body — the server wraps the selected
+text in a marker — and on Cloud it does so without a new page version. So when a fetch
+finds a page's comments changed, it reads the body again at the same version and, if the
+only difference is new markers, makes that the base (the file does not change: a marker
+is not Markdown). `push` does the same check for every page whose body it uploads, just
+before building it, so a push never copies a commented block without the marker
+somebody added since the pull.
+
 `confed comment list` reads the local copy and says how old it may be: `checked_at` is
 when confed last asked the server about comment changes.
 
