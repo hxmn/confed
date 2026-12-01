@@ -846,6 +846,7 @@ impl SyncEngine {
                         &base_md.block_map,
                         &base_md.markdown,
                         &file.marked_body(),
+                        &convert_opts,
                     )
                     .unwrap_or_default();
                     // Lines of the file before its body: the frontmatter.

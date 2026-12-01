@@ -830,6 +830,26 @@ pub fn patch(
     new_markdown: &str,
     opts: &ConvertOptions,
 ) -> ConvertResult<String> {
+    Ok(patch_recording(base_storage, base_map, base_markdown, new_markdown, opts)?.0)
+}
+
+/// A stretch of a patched body that was regenerated: from which base blocks,
+/// at which line of the new Markdown, and where in the body.
+struct Regenerated {
+    old_index: usize,
+    old_len: usize,
+    line: usize,
+    span: (usize, usize),
+}
+
+/// [`patch`], also saying which stretches of the body it regenerated.
+fn patch_recording(
+    base_storage: &str,
+    base_map: &BlockMap,
+    base_markdown: &str,
+    new_markdown: &str,
+    opts: &ConvertOptions,
+) -> ConvertResult<(String, Vec<Regenerated>)> {
     check_map_matches(base_storage, base_map, base_markdown)?;
 
     // Marks keep every line count, so the repair cannot move a block.
@@ -869,8 +889,15 @@ pub fn patch(
         }
     };
     let mut deleted: Option<(usize, usize)> = None;
+    let mut regenerated: Vec<Regenerated> = Vec::new();
     for op in ops {
         let start = out.len();
+        let new_line = match op {
+            DiffOp::Replace { new_index, .. } | DiffOp::Insert { new_index, .. } => {
+                new_ranges.get(new_index).map_or(1, |r| r.0 + 1)
+            }
+            _ => 1,
+        };
         let replaced = match op {
             DiffOp::Replace { old_index, old_len, .. } => Some((old_index, old_len)),
             DiffOp::Insert { .. } => deleted.take(),
@@ -930,6 +957,12 @@ pub fn patch(
             let base = base_of(old_index, old_len);
             let restored = restore_cards(base, &restore_emoticons(base, &generated));
             out.push_str(&restore_container_level(base, &restored));
+            regenerated.push(Regenerated {
+                old_index,
+                old_len,
+                line: new_line,
+                span: (start, out.len()),
+            });
         }
     }
 
@@ -938,7 +971,7 @@ pub fn patch(
     let body = out;
     dom::check_well_formed(&body)
         .map_err(|e| ConvertError::Generate(format!("patched body is not well-formed: {e}")))?;
-    Ok(body)
+    Ok((body, regenerated))
 }
 
 /// What regenerating a block will drop, for one block an edit regenerates.
@@ -960,32 +993,23 @@ pub fn patch_losses(
     base_map: &BlockMap,
     base_markdown: &str,
     new_markdown: &str,
+    opts: &ConvertOptions,
 ) -> ConvertResult<Vec<Loss>> {
-    check_map_matches(base_storage, base_map, base_markdown)?;
-    let new_markdown = &marks::normalize_line_starts(new_markdown);
-    let new_ranges = mdblock::split_blocks(new_markdown);
-    let base_hashes: Vec<String> = base_map
-        .blocks
-        .iter()
-        .map(|b| hash_text(&slice_lines(base_markdown, b.md_span.0, b.md_span.1)))
-        .collect();
-    let new_hashes: Vec<String> =
-        new_ranges.iter().map(|(s, e)| hash_text(&slice_lines(new_markdown, *s, *e))).collect();
+    // From the patch itself: what a regenerated stretch's base had that the
+    // stretch, as it will be sent, has not.
+    let (body, regenerated) =
+        patch_recording(base_storage, base_map, base_markdown, new_markdown, opts)?;
     let mut out = Vec::new();
-    for op in capture_diff_slices(Algorithm::RawMyers, &base_hashes, &new_hashes) {
-        let DiffOp::Replace { old_index, old_len, new_index, .. } = op else { continue };
-        let mut what: Vec<String> = Vec::new();
-        for block in &base_map.blocks[old_index..old_index + old_len] {
-            let raw = &base_storage[block.storage_span.0..block.storage_span.1];
-            for loss in lossy_in(raw) {
-                if !what.contains(&loss) {
-                    what.push(loss);
-                }
-            }
-        }
+    for stretch in regenerated {
+        let Some(first) = base_map.blocks.get(stretch.old_index) else { continue };
+        let last = &base_map.blocks[stretch.old_index + stretch.old_len - 1];
+        let base =
+            &base_storage[first.storage_span.0..last.storage_span.1.max(first.storage_span.0)];
+        let kept = lossy_in(&body[stretch.span.0..stretch.span.1]);
+        let what: Vec<String> =
+            lossy_in(base).into_iter().filter(|loss| !kept.contains(loss)).collect();
         if !what.is_empty() {
-            let line = new_ranges.get(new_index).map_or(1, |r| r.0 + 1);
-            out.push(Loss { line, what });
+            out.push(Loss { line: stretch.line, what });
         }
     }
     Ok(out)
@@ -1004,6 +1028,16 @@ fn lossy_in(raw: &str) -> Vec<String> {
                     Some("text colour or font".to_string())
                 }
                 "colgroup" | "col" => Some("column widths".to_string()),
+                "td" | "th" if el.attr("data-highlight-colour").is_some() => {
+                    Some("cell colour".to_string())
+                }
+                "td" | "th" if crate::to_markdown::is_numbering_cell(el) => {
+                    Some("row numbers".to_string())
+                }
+                "a" if el.attr("data-card-appearance").is_some() => Some("smart link".to_string()),
+                "a" if el.attr("title").is_some() => Some("link title".to_string()),
+                "emoticon" if el.attr_local("emoji-id").is_some() => Some("emoji".to_string()),
+                "task-id" => Some("task id".to_string()),
                 "table" if !el.attrs.is_empty() => Some("table layout or width".to_string()),
                 "p" | "td" | "th" | "tr" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "li"
                 | "ul" | "ol"
@@ -2044,6 +2078,33 @@ mod numbered_rows_tests {
         assert!(out.contains("Dana</p></td></tr>") || out.contains("Dana</td></tr>"), "{out}");
         let (_, out) = edit(row_headers, "Docs", "Eng");
         assert!(out.contains(r#"<tr><td class="numberingColumn">2</td><th"#), "{out}");
+    }
+}
+
+#[cfg(test)]
+mod loss_tests {
+    use crate::ConvertOptions;
+
+    fn losses(storage: &str, from: &str, to: &str) -> Vec<String> {
+        let opts = ConvertOptions::default();
+        let base = crate::storage_to_markdown(storage, &opts).unwrap();
+        assert!(base.markdown.contains(from), "{}", base.markdown);
+        let edited = base.markdown.replace(from, to);
+        crate::patch_losses(storage, &base.block_map, &base.markdown, &edited, &opts)
+            .unwrap()
+            .into_iter()
+            .flat_map(|l| l.what)
+            .collect()
+    }
+
+    /// What an edit loses is what the patched block no longer has: a row
+    /// edited in a table keeps its column widths, and a cell's colour in an
+    /// edited row is lost.
+    #[test]
+    fn losses_are_what_the_patch_drops() {
+        let table = r##"<table><colgroup><col style="width: 40px;" /><col /></colgroup><tbody><tr><th><p>A</p></th><th><p>B</p></th></tr><tr><td data-highlight-colour="#ffe7e7"><p>one</p></td><td><p>two</p></td></tr><tr><td><p>three</p></td><td><p>four</p></td></tr></tbody></table>"##;
+        assert!(losses(table, "| three", "| THREE").is_empty(), "the widths are kept");
+        assert_eq!(losses(table, "| one", "| ONE"), ["cell colour"]);
     }
 }
 
