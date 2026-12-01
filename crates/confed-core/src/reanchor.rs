@@ -122,6 +122,48 @@ pub fn reanchor(anchor: &InlineAnchor, body: &str) -> Reanchored {
     orphan(anchor)
 }
 
+/// [`reanchor`] for an anchor taken from `base`, the body it was on. When
+/// fewer occurrences of its text are left in `body` than `base` had, the one
+/// found is the anchor's only if the line the anchor was on is still there,
+/// as the line it is on: a diff of the two bodies says where each line went.
+/// Two alike paragraphs share most of their context, so looking like the
+/// anchor's surroundings is not enough — the one left may be the other.
+pub fn reanchor_from(anchor: &InlineAnchor, base: &str, body: &str) -> Reanchored {
+    let found = reanchor(anchor, body);
+    let (Some(offset), Some(mine)) = (found.offset, anchor.match_index) else { return found };
+    let was: Vec<usize> = base.match_indices(&anchor.text).map(|(i, _)| i).collect();
+    if was.len() < 2 || body.matches(&anchor.text).count() >= was.len() {
+        return found;
+    }
+    let Some(&at) = was.get(mine) else { return orphan(anchor) };
+    let line_of = |text: &str, offset: usize| text[..offset].matches('\n').count();
+    let (base_line, body_line) = (line_of(base, at), line_of(body, offset));
+    let diff = similar::TextDiff::from_lines(base, body);
+    for op in diff.ops() {
+        match *op {
+            similar::DiffOp::Equal { old_index, new_index, len }
+                if (old_index..old_index + len).contains(&base_line) =>
+            {
+                let kept = new_index + (base_line - old_index) == body_line;
+                return if kept { found } else { orphan(anchor) };
+            }
+            similar::DiffOp::Replace { old_index, old_len, new_index, new_len }
+                if (old_index..old_index + old_len).contains(&base_line) =>
+            {
+                let kept = (new_index..new_index + new_len).contains(&body_line);
+                return if kept { found } else { orphan(anchor) };
+            }
+            similar::DiffOp::Delete { old_index, old_len, .. }
+                if (old_index..old_index + old_len).contains(&base_line) =>
+            {
+                return orphan(anchor);
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
 /// The anchor for the span `body[start..end]`, with fresh context — what a
 /// mark found in the file says about where its comment sits.
 pub fn anchor_at(body: &str, start: usize, end: usize, marker_ref: Option<String>) -> InlineAnchor {
@@ -586,5 +628,32 @@ mod tests {
 
         assert_eq!(once.anchor, twice.anchor, "a settled anchor must not drift");
         assert_eq!(twice.kind, MatchKind::Exact);
+    }
+
+    /// Of two alike paragraphs, the second is deleted: the one left is the
+    /// first, though its surroundings are much like the second's. A comment
+    /// on the second is orphaned, one on the first stays. Next to each
+    /// other, deleting either leaves the same text; the diff, as git's
+    /// would, calls the later one gone.
+    #[test]
+    fn the_occurrence_left_of_two_alike_is_the_one_the_diff_keeps() {
+        for (base, body) in [
+            (
+                "One sentence opens.\n\nRepeated words.\n\nA middle paragraph.\n\nRepeated words.\n",
+                "One sentence opens.\n\nRepeated words.\n\nA middle paragraph.\n",
+            ),
+            (
+                "One sentence opens.\n\nRepeated words.\n\nRepeated words.\n",
+                "One sentence opens.\n\nRepeated words.\n",
+            ),
+        ] {
+            let second = base.rfind("Repeated words.").unwrap();
+            let first = base.find("Repeated words.").unwrap();
+            let on_second = anchor_at(base, second, second + 15, None);
+            assert!(reanchor_from(&on_second, base, body).is_orphaned(), "{base:?}");
+            let on_first = anchor_at(base, first, first + 15, None);
+            let kept = reanchor_from(&on_first, base, body);
+            assert_eq!(kept.offset, body.find("Repeated words."), "{base:?}: {kept:?}");
+        }
     }
 }

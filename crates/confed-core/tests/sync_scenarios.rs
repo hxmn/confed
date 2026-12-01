@@ -2471,8 +2471,8 @@ async fn a_new_mark_pushes_as_an_inline_comment() {
     let comments = h.engine.client().list_comments(&confed_api::PageId::new("1001")).await.unwrap();
     let anchor = comments[0].anchor.as_ref().expect("inline anchor");
     assert_eq!(anchor.text, "platform team");
-    assert_eq!(anchor.match_index, Some(1), "the second occurrence was meant");
-    assert_eq!(anchor.match_count, Some(2));
+    // Cloud's answer does not say which occurrence was asked for; the
+    // marker below, on the second, does.
 
     // The server put a marker into the body without bumping the version, and
     // the base followed, so a later unrelated push does not wipe it out.
@@ -5184,6 +5184,76 @@ both_flavors!(deleting_the_commented_occurrence_orphans_the_comment, |mut h: Har
     let body = h.mock.page_body("1001").unwrap();
     assert!(!body.contains("inline-comment-marker"), "{body}");
 });
+
+// The same, read back by `comment list --refresh` right after the push,
+// with the two paragraphs alike: the server has no marker for the comment
+// (Cloud may still call it open), so its text found elsewhere is not where
+// it is, and the remaining occurrence gets no mark.
+both_flavors!(
+    a_refresh_does_not_place_a_comment_whose_marker_is_gone,
+    |mut h: Harness| async move {
+        h.mock.seed_page("1001", "Notes", None, "<p>Repeated words.</p><p>Repeated words.</p>");
+        let comment = h.mock.remote_inline_comment("1001", "Repeated words.", 1);
+        h.pull().await;
+        let file = h.read("Notes.md");
+        assert!(file.contains(&format!("<!--c {comment}")), "{file}");
+        let kept: String = file.split_inclusive('\n').filter(|l| !l.contains("<!--c")).collect();
+        h.write("Notes.md", &kept);
+        h.push().await;
+        assert!(!h.mock.page_body("1001").unwrap().contains("inline-comment-marker"));
+
+        h.engine.refresh_comments(&mut h.ws, "1001").await.unwrap();
+        let file = h.read("Notes.md");
+        assert!(!file.contains("<!--c"), "not placed on the other occurrence:\n{file}");
+        h.write("Notes.md", &file.replace("Repeated words.", "Repeated words, edited."));
+        h.push().await;
+        let body = h.mock.page_body("1001").unwrap();
+        assert!(!body.contains("inline-comment-marker"), "{body}");
+    }
+);
+
+// The same for a comment confed posted itself, on the second of two alike
+// paragraphs after another one: the text left looks enough like the
+// comment's surroundings to pass for it, but it is the other occurrence —
+// the push orphans the comment with a warning, and neither the push nor a
+// refresh puts it on the occurrence left.
+both_flavors!(
+    a_posted_comment_whose_text_is_deleted_stays_off_the_page,
+    |mut h: Harness| async move {
+        h.mock.seed_page(
+        "1001",
+        "Notes",
+        None,
+        "<p>One sentence opens.</p><p>Another sentence ends.</p><p>Repeated words.</p><p>Repeated words.</p>",
+    );
+        h.pull().await;
+        let file = h.read("Notes.md");
+        let at = file.rfind("Repeated words.").unwrap();
+        let mut drafted = file.clone();
+        drafted.replace_range(
+            at..at + "Repeated words.".len(),
+            "R<!--c new On the last words.-->epeated words.<!--/c new-->",
+        );
+        h.write("Notes.md", &drafted);
+        let pushed = h.push().await;
+        assert_eq!(pushed.comments_added.len(), 1, "{pushed:?}");
+        h.pull().await;
+
+        let file = h.read("Notes.md");
+        let kept: String = file.split_inclusive('\n').filter(|l| !l.contains("<!--c")).collect();
+        assert_ne!(kept, file, "the mark was there:\n{file}");
+        h.write("Notes.md", &kept);
+        let pushed = h.push().await;
+        assert!(pushed.warnings.iter().any(|w| w.contains("orphaned")), "{pushed:?}");
+        h.engine.refresh_comments(&mut h.ws, "1001").await.unwrap();
+        let file = h.read("Notes.md");
+        assert!(!file.contains("<!--c"), "not placed by a refresh:\n{file}");
+        h.write("Notes.md", &file.replace("Repeated words.", "Repeated words, edited."));
+        h.push().await;
+        let body = h.mock.page_body("1001").unwrap();
+        assert!(!body.contains("inline-comment-marker"), "never on the other occurrence: {body}");
+    }
+);
 
 // A label added or removed in Confluence leaves the page's version alone.
 // A pull that names the page (and `--force`, `--reset`) reads its labels

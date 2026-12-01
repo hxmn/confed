@@ -1586,6 +1586,15 @@ impl ConfluenceClient for MockClient {
                 anchor.marker_ref = Some(marker);
             }
         }
+        // Cloud's answer carries the selected text and the marker ref, not
+        // which occurrence was asked for or any surrounding text.
+        if !data_center {
+            anchor = InlineAnchor {
+                text: anchor.text.clone(),
+                marker_ref: anchor.marker_ref.clone(),
+                ..Default::default()
+            };
+        }
         let comment = Comment {
             id,
             page_id: page.clone(),

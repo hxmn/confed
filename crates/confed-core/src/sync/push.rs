@@ -1673,7 +1673,7 @@ impl SyncEngine {
                 continue;
             }
             let anchor = crate::reanchor::anchor_at(&base_marks.body, mark.start, end, None);
-            let found = crate::reanchor::reanchor(&anchor, &file.body);
+            let found = crate::reanchor::reanchor_from(&anchor, &base_marks.body, &file.body);
             let placeable = matches!(
                 found.kind,
                 crate::reanchor::MatchKind::Exact

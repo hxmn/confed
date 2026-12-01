@@ -188,7 +188,9 @@ pub fn validate_drafts(file: &MarkdownFile, path: &str) -> Result<()> {
 ///
 /// A mark already in the file says where its comment sits now, and that
 /// refreshes the stored anchor. A live comment with no mark is placed by text
-/// search; a mark whose comment is resolved or gone is removed; drafts stay.
+/// search — unless the page as last synced has no marker for it: then it is
+/// orphaned, and its text found elsewhere is another occurrence. A mark
+/// whose comment is resolved or gone is removed; drafts stay.
 /// Only the body is rewritten, and only when the layer changed. A conflicted
 /// file is left alone.
 pub fn sync_marks(ws: &mut Workspace, page_id: &str, page_path: &str) -> Result<()> {
@@ -203,6 +205,9 @@ pub fn sync_marks(ws: &mut Workspace, page_id: &str, page_path: &str) -> Result<
     let records = ws.state().page_comments(page_id)?;
     let body = file.body.clone();
     let mut placed: Vec<PlacedMark> = Vec::new();
+    // The page as last synced: a comment whose marker it no longer has is
+    // not on the page, wherever its text is found.
+    let stored = ws.state().get_page(page_id)?.map(|p| p.storage_body);
 
     for (record, anchor) in live_inline(&records) {
         let id = MarkId::Comment(record.comment_id.clone());
@@ -244,6 +249,19 @@ pub fn sync_marks(ws: &mut Workspace, page_id: &str, page_path: &str) -> Result<
         }
 
         if mode == MarksMode::Off {
+            continue;
+        }
+        let marker_gone = match (&anchor.marker_ref, &stored) {
+            (Some(marker), Some(storage)) => !storage.contains(&format!("ac:ref=\"{marker}\"")),
+            _ => false,
+        };
+        if marker_gone {
+            if !anchor.orphaned {
+                let mut updated = record.clone();
+                let orphaned = confed_api::InlineAnchor { orphaned: true, ..anchor };
+                updated.anchor = serde_json::to_string(&orphaned).ok();
+                ws.state().upsert_comment(&updated)?;
+            }
             continue;
         }
         // A mark is written only where the anchor text sits verbatim. A fuzzy
