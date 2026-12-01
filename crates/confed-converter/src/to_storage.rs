@@ -105,7 +105,62 @@ fn generate_at(
             )));
         }
     }
+    // A mark cannot open a line, so one meant to cover a line's first word
+    // is written a character in (`s<!--c 7-->econd`). Its marker goes where
+    // the mark means, before that character.
+    let stripped = marks::strip(&markdown);
+    for mark in &stripped.marks {
+        let MarkId::Comment(id) = &mark.id else { continue };
+        if marks::intended_start(&stripped.body, mark.start) == mark.start {
+            continue;
+        }
+        if let Some(r) = opts.marker_ref_for(id) {
+            out = step_opener_back(&out, r);
+        }
+    }
     Ok(out)
+}
+
+/// Move the first opener of marker `r` in `storage` back over the one unit of
+/// text before it: a character, an entity, or a whole element (a code span,
+/// an image). Nothing moves past an opening tag — the opener is already at
+/// the start of its element's text.
+fn step_opener_back(storage: &str, r: &str) -> String {
+    let opener = marker_open(r);
+    let Some(at) = storage.find(&opener) else { return storage.to_string() };
+    let before = &storage[..at];
+    let unit_start = if before.ends_with('>') {
+        let Some(tag) = before.rfind('<') else { return storage.to_string() };
+        match before[tag..].strip_prefix("</") {
+            Some(closing) => {
+                let name = closing.trim_end_matches('>');
+                match before[..tag].rfind(&format!("<{name}")) {
+                    Some(open) => open,
+                    None => return storage.to_string(),
+                }
+            }
+            None if before.ends_with("/>") => tag,
+            None => return storage.to_string(),
+        }
+    } else if let Some(amp) = before
+        .ends_with(';')
+        .then(|| before.rfind('&'))
+        .flatten()
+        .filter(|amp| before.len() - amp <= 33 && !before[*amp..].contains(char::is_whitespace))
+    {
+        amp
+    } else {
+        match before.char_indices().next_back() {
+            Some((i, _)) => i,
+            None => return storage.to_string(),
+        }
+    };
+    format!(
+        "{}{opener}{}{}",
+        &storage[..unit_start],
+        &storage[unit_start..at],
+        &storage[at + opener.len()..]
+    )
 }
 
 struct Generator<'a> {
@@ -2200,6 +2255,30 @@ mod inline_mark_tests {
         assert_eq!(gen("a <!--c 7 note-->b<!--/c 7--> c\n"), format!("<p>a {M7}b{E} c</p>"));
     }
 
+    /// A mark cannot open a line, so one on a line's first word is written a
+    /// character in; the marker still covers the whole word — in a paragraph,
+    /// a list item, a quoted line, after emphasis or a code span.
+    #[test]
+    fn a_mark_stepped_in_from_a_line_start_covers_the_whole_word() {
+        assert_eq!(gen("s<!--c 7-->econd item<!--/c 7-->\n"), format!("<p>{M7}second item{E}</p>"));
+        assert_eq!(
+            gen("- first\n- s<!--c 7 note-->econd item<!--/c 7-->\n"),
+            format!("<ul><li>first</li><li>{M7}second item{E}</li></ul>")
+        );
+        assert_eq!(
+            gen("> q<!--c 7-->uote<!--/c 7-->\n"),
+            format!("<blockquote><p>{M7}quote{E}</p></blockquote>")
+        );
+        assert_eq!(
+            gen("**B<!--c 7-->old**<!--/c 7--> rest\n"),
+            format!("<p><strong>{M7}Bold{E}</strong> rest</p>")
+        );
+        assert_eq!(gen("&<!--c 7-->amp<!--/c 7-->\n"), format!("<p>{M7}&amp;amp{E}</p>"));
+        assert_eq!(gen("`x`<!--c 7--> y<!--/c 7-->\n"), format!("<p>{M7}<code>x</code> y{E}</p>"));
+        // A mark further along the line is where it is.
+        assert_eq!(gen("ab<!--c 7-->c<!--/c 7-->\n"), format!("<p>ab{M7}c{E}</p>"));
+    }
+
     #[test]
     fn a_mark_across_emphasis_is_fragmented_so_the_xml_nests() {
         assert_eq!(
@@ -2238,7 +2317,9 @@ mod inline_mark_tests {
             gen("<!--c new Is this right?-->The team<!--/c new--> owns it.\nSecond line.\n"),
             "<p>The team owns it. Second line.</p>"
         );
-        assert_eq!(gen("- <!--c 7-->item<!--/c 7-->\n"), format!("<ul><li>i{M7}tem{E}</li></ul>"));
+        // The repair steps the opener in a character; the marker still
+        // covers the whole word.
+        assert_eq!(gen("- <!--c 7-->item<!--/c 7-->\n"), format!("<ul><li>{M7}item{E}</li></ul>"));
     }
 
     #[test]

@@ -1621,9 +1621,14 @@ mod user_mention_tests {
     #[test]
     fn attachment_names_round_trip_whatever_they_hold() {
         let opts = ConvertOptions { attachment_dir: ".Page".into(), ..Default::default() };
-        for name in
-            ["report #1.txt", "50% done.txt", "a (b).txt", "a%20b.txt", "План работ.pdf", "x#y%z.png"]
-        {
+        for name in [
+            "report #1.txt",
+            "50% done.txt",
+            "a (b).txt",
+            "a%20b.txt",
+            "План работ.pdf",
+            "x#y%z.png",
+        ] {
             let link = format!(
                 r#"<p>See <ac:link><ri:attachment ri:filename="{name}" /><ac:plain-text-link-body><![CDATA[file]]></ac:plain-text-link-body></ac:link> and <ac:image><ri:attachment ri:filename="{name}" /></ac:image>.</p>"#
             );
