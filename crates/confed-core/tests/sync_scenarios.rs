@@ -5487,3 +5487,23 @@ both_flavors!(a_created_page_carries_the_push_message, |mut h: Harness| async mo
     let versions = h.mock.get_page_versions(&id, 5).await.unwrap();
     assert_eq!(versions[0].message.as_deref(), Some("first draft"), "{versions:?}");
 });
+
+// A label change alone is not a body change: no new version, no `body` op,
+// in the dry run or the push.
+both_flavors!(a_labels_only_change_saves_no_version, |mut h: Harness| async move {
+    h.mock.seed_page("1001", "Doc", None, "<p>Body.</p>");
+    h.pull().await;
+    h.write("Doc.md", &h.read("Doc.md").replace("labels: []", "labels:\n- draft"));
+
+    let dry = PushOptions { dry_run: true, ..Default::default() };
+    let planned = h.engine.push(&mut h.ws, &dry).await.expect("dry run");
+    assert_eq!(planned.pushed[0].ops, ["labels"], "{planned:?}");
+
+    let outcome = h.push().await;
+    assert_eq!(outcome.pushed[0].ops, ["labels"], "{outcome:?}");
+    assert_eq!(outcome.pushed[0].to_version, Some(1), "{outcome:?}");
+    assert_eq!(h.mock.page_version("1001"), Some(1));
+    assert!(!h.mock.calls().iter().any(|c| c.starts_with("update_page")), "{:?}", h.mock.calls());
+    assert!(h.mock.calls().iter().any(|c| c == "add_label:1001:draft"));
+    assert_eq!(h.status("1001"), PageState::Unchanged);
+});

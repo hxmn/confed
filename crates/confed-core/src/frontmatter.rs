@@ -190,6 +190,17 @@ impl MarkdownFile {
         self.hash_with(&confed_converter::normalize_table_padding(&self.body.replace("\r\n", "\n")))
     }
 
+    /// Whether this file's body is the one `base` was taken of, whatever its
+    /// title, labels or parent now say: what tells a metadata-only change
+    /// from an edit of the body.
+    pub fn body_matches(&self, base: &crate::state::PageRecord) -> bool {
+        let mut as_base = self.clone();
+        as_base.frontmatter.title = base.title.clone();
+        as_base.frontmatter.labels = base.labels.clone();
+        as_base.frontmatter.parent_id = base.parent_id.clone();
+        as_base.matches_hash(&base.markdown_hash)
+    }
+
     /// Is this file's content the one `stored` was taken of? Bases recorded
     /// before table padding was normalized hold the hash of the body as it
     /// was, which still counts.

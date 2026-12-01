@@ -576,7 +576,19 @@ impl SyncEngine {
                 }
                 _ => {
                     let mut ops = Vec::new();
-                    if status.local_dirty {
+                    // A change of labels alone leaves the body as it was: no
+                    // body goes up for it, and no version is saved. (A title or
+                    // parent change still sends the body: Cloud's page update
+                    // wants one.)
+                    let metadata_only = status.field_changes.labels
+                        && !status.field_changes.title
+                        && !status.field_changes.parent
+                        && status.page_id.as_deref().is_some_and(|id| {
+                            let base = base.iter().find(|b| b.page_id == id);
+                            let file = files.iter().find(|f| f.path == status.path);
+                            matches!((base, file), (Some(b), Some(f)) if f.file.body_matches(b))
+                        });
+                    if status.local_dirty && !metadata_only {
                         ops.push("body".to_string());
                     }
                     if status.field_changes.title {
@@ -853,7 +865,12 @@ impl SyncEngine {
                     path: op.path.clone(),
                     title: op.title.clone(),
                     from_version: op.base_version,
-                    to_version: op.base_version.map(|v| v + 1),
+                    // Labels alone save no version.
+                    to_version: if op.ops.iter().all(|o| o == "labels") {
+                        op.base_version
+                    } else {
+                        op.base_version.map(|v| v + 1)
+                    },
                     ops: op.ops.clone(),
                     // A page to be created has nothing else to review but
                     // where it goes.
@@ -1406,6 +1423,12 @@ impl SyncEngine {
                     .get_page(&page_id)?
                     .ok_or_else(|| ConfedError::state(format!("{path}: no base record")))?;
 
+                // Labels alone are no new version: they are added and removed,
+                // and the page is left at the version it has.
+                if op.ops.iter().all(|o| o == "labels") {
+                    return self.push_labels_only(ws, op, &page_id, &file, &base_record).await;
+                }
+
                 let convert_opts = page_convert_options(ws, &path)?;
                 let mut file = file;
                 self.drop_foreign_marks(ws, &page_id, &path, &mut file)?;
@@ -1819,6 +1842,52 @@ impl SyncEngine {
             }
         }
         Ok(None)
+    }
+
+    /// A labels-only change: the labels go up, the page keeps its version,
+    /// and the file and base take the labels as the server stores them.
+    async fn push_labels_only(
+        &self,
+        ws: &mut Workspace,
+        op: &PushOp,
+        page_id: &str,
+        file: &MarkdownFile,
+        base: &PageRecord,
+    ) -> Result<Option<PageChange>> {
+        self.sync_labels(page_id, &base.labels, &file.frontmatter.labels).await?;
+        let labels = self
+            .client
+            .get_labels(&PageId::new(page_id))
+            .await
+            .unwrap_or_else(|_| file.frontmatter.labels.clone());
+        let mut written = file.clone();
+        written.frontmatter.labels = labels.clone();
+        write_atomic(&ws.absolute(&op.path), &written.render()?)?;
+        let mut record = base.clone();
+        record.labels = labels.clone();
+        record.markdown_hash = written.content_hash();
+        ws.state().upsert_page(&record)?;
+        if let Some(mut remote) = ws.state().get_remote(page_id)? {
+            remote.labels = labels;
+            ws.state().upsert_remote(&remote)?;
+        }
+        ws.state().log(
+            "push-update",
+            Some(page_id),
+            Some(base.version),
+            Some(base.version),
+            "ok",
+            Some("labels"),
+        )?;
+        Ok(Some(PageChange {
+            page_id: page_id.to_string(),
+            path: op.path.clone(),
+            title: base.title.clone(),
+            from_version: Some(base.version),
+            to_version: Some(base.version),
+            ops: op.ops.clone(),
+            parent: None,
+        }))
     }
 
     pub(super) async fn sync_labels(
