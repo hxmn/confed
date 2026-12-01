@@ -1476,9 +1476,10 @@ impl SyncEngine {
                     end: start + anchor.text.len(),
                     note: mark.note.clone(),
                 }),
+                // Text gone altogether is `warn_orphans`'s to say.
                 None if file.body.contains(&anchor.text) => self.note(format!(
-                    "{path}: inline comment {} on \"{}\" will be orphaned: its text occurs \
-                     more than once and the edit leaves no way to tell which is meant",
+                    "{path}: inline comment {} on \"{}\" will be orphaned: the occurrence \
+                     of its text it was on is gone, or can no longer be told from the others",
                     mark.id.as_str(),
                     anchor.text
                 )),

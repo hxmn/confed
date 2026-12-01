@@ -28,6 +28,12 @@ const FUZZY_THRESHOLD: f64 = 0.75;
 /// repeated boilerplate does not get anchored arbitrarily.
 const AMBIGUITY_MARGIN: f64 = 0.05;
 
+/// When fewer occurrences of an anchor's text are left than there were, the
+/// one it was on may be among those deleted: an occurrence that is left only
+/// counts as its own if the text around it is at least this much like the
+/// recorded context.
+const LOST_OCCURRENCE_CONTEXT: f64 = 0.5;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MatchKind {
     /// Text and context both matched exactly.
@@ -72,9 +78,16 @@ pub fn reanchor(anchor: &InlineAnchor, body: &str) -> Reanchored {
     }
 
     let occurrences: Vec<usize> = body.match_indices(&anchor.text).map(|(i, _)| i).collect();
+    // The text was one of several, and some are gone: the one the comment
+    // was on may be among them, and is never swapped for another.
+    let some_gone = anchor.match_count.is_some_and(|was| occurrences.len() < was);
 
-    // 2. Exactly one occurrence: unambiguous.
+    // 2. Exactly one occurrence: unambiguous — unless it is all that is left
+    //    of several and its surroundings say it is another one.
     if occurrences.len() == 1 {
+        if some_gone && context_similarity(anchor, body, occurrences[0]) < LOST_OCCURRENCE_CONTEXT {
+            return orphan(anchor);
+        }
         return found(anchor, body, occurrences[0], MatchKind::Unique);
     }
 
@@ -89,6 +102,9 @@ pub fn reanchor(anchor: &InlineAnchor, body: &str) -> Reanchored {
 
         let (best_offset, best_score) = scored[0];
         let runner_up = scored[1].1;
+        if some_gone && best_score < LOST_OCCURRENCE_CONTEXT {
+            return orphan(anchor);
+        }
         if best_score > runner_up + AMBIGUITY_MARGIN {
             return found(anchor, body, best_offset, MatchKind::ByContext);
         }
@@ -109,14 +125,27 @@ pub fn reanchor(anchor: &InlineAnchor, body: &str) -> Reanchored {
 /// The anchor for the span `body[start..end]`, with fresh context — what a
 /// mark found in the file says about where its comment sits.
 pub fn anchor_at(body: &str, start: usize, end: usize, marker_ref: Option<String>) -> InlineAnchor {
+    let text = &body[start..end];
+    let (match_index, match_count) = occurrence(body, text, start);
     InlineAnchor {
-        text: body[start..end].to_string(),
+        text: text.to_string(),
         context_before: take_before(body, start),
         context_after: take_after(body, end),
         marker_ref,
         orphaned: false,
-        ..Default::default()
+        match_index,
+        match_count,
     }
+}
+
+/// Which occurrence of `text` the one at `start` is, and how many there are.
+fn occurrence(body: &str, text: &str, start: usize) -> (Option<usize>, Option<usize>) {
+    if text.is_empty() {
+        return (None, None);
+    }
+    let count = body.matches(text).count();
+    let index = body.match_indices(text).take_while(|(i, _)| *i < start).count();
+    (Some(index.min(count.saturating_sub(1))), Some(count))
 }
 
 /// Re-anchor a batch, reporting how many ended up orphaned.
@@ -126,6 +155,7 @@ pub fn reanchor_all(anchors: &[InlineAnchor], body: &str) -> Vec<Reanchored> {
 
 fn found(anchor: &InlineAnchor, body: &str, offset: usize, kind: MatchKind) -> Reanchored {
     let end = offset + anchor.text.len();
+    let (match_index, match_count) = occurrence(body, &anchor.text, offset);
     Reanchored {
         anchor: InlineAnchor {
             text: anchor.text.clone(),
@@ -133,7 +163,8 @@ fn found(anchor: &InlineAnchor, body: &str, offset: usize, kind: MatchKind) -> R
             context_after: take_after(body, end),
             marker_ref: anchor.marker_ref.clone(),
             orphaned: false,
-            ..Default::default()
+            match_index,
+            match_count,
         },
         kind,
         offset: Some(offset),
@@ -389,6 +420,38 @@ mod tests {
         assert_eq!(result.offset, None);
         // The original anchor text is preserved so a human can still find it.
         assert_eq!(result.anchor.text, "quarterly revenue projections");
+    }
+
+    /// A comment on the second of two occurrences whose sentence was deleted
+    /// is orphaned — never moved onto the occurrence that is left.
+    #[test]
+    fn the_commented_occurrence_deleted_orphans_the_comment() {
+        let before = "Alpha beta Gamma delta one.\n\nThen later on, Gamma delta two.";
+        let at = before.rfind("Gamma delta").unwrap();
+        let stored = anchor_at(before, at, at + "Gamma delta".len(), Some("m1".into()));
+        assert_eq!((stored.match_index, stored.match_count), (Some(1), Some(2)));
+
+        let after = "Alpha beta Gamma delta one.";
+        let result = reanchor(&stored, after);
+        assert_eq!(result.kind, MatchKind::Orphaned, "{result:?}");
+
+        // The other occurrence deleted instead: the comment's own is left, and
+        // its context says so.
+        let after = "Then later on, Gamma delta two.";
+        let result = reanchor(&stored, after);
+        assert!(!result.is_orphaned(), "{result:?}");
+        assert_eq!(result.offset, after.find("Gamma"));
+        assert_eq!((result.anchor.match_index, result.anchor.match_count), (Some(0), Some(1)));
+
+        // One of three gone: the two left are not a pick between them.
+        let x = "In the first chapter we meet Gamma delta and friends.";
+        let y = "Somewhere in the middle part, Gamma delta returns home.";
+        let z = "At the very end of the story, Gamma delta waves goodbye.";
+        let three = format!("{x}\n\n{y}\n\n{z}");
+        let at = three.rfind("Gamma delta").unwrap();
+        let stored = anchor_at(&three, at, at + "Gamma delta".len(), None);
+        let result = reanchor(&stored, &format!("{x}\n\n{y}"));
+        assert_eq!(result.kind, MatchKind::Orphaned, "{result:?}");
     }
 
     #[test]

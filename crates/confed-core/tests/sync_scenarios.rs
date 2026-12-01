@@ -5117,3 +5117,37 @@ both_flavors!(a_new_page_never_takes_a_tracked_siblings_name, |mut h: Harness| a
     assert_eq!(files.len(), 2, "one file per page: {files:?}");
     assert!(h.pull().await.is_empty());
 });
+
+// A comment on the second of two occurrences: deleting that sentence
+// orphans the comment, with a warning; it is never moved onto the first
+// occurrence, not by the pull and not by a later edit.
+both_flavors!(deleting_the_commented_occurrence_orphans_the_comment, |mut h: Harness| async move {
+    h.mock.seed_page(
+        "1001",
+        "Notes",
+        None,
+        "<p>Alpha has Gamma delta one, said the first paragraph.</p>\
+         <p>Then much later on, Gamma delta two, says the other.</p>",
+    );
+    let comment = h.mock.remote_inline_comment("1001", "Gamma delta", 1);
+    h.pull().await;
+    assert!(h.read("Notes.md").contains(&format!("<!--c {comment}")));
+
+    let file = h.read("Notes.md");
+    let file: Vec<&str> = file.lines().filter(|l| !l.starts_with("Then much later")).collect();
+    h.write("Notes.md", &(file.join("\n") + "\n"));
+    let outcome = h.push().await;
+    assert!(
+        outcome.warnings.iter().any(|w| w.contains("orphaned") && w.contains(comment.as_str())),
+        "{outcome:?}"
+    );
+    let body = h.mock.page_body("1001").unwrap();
+    assert!(!body.contains("inline-comment-marker"), "{body}");
+
+    h.pull().await;
+    assert!(!h.read("Notes.md").contains("<!--c"), "not placed on the first one");
+    h.write("Notes.md", &h.read("Notes.md").replace("said the first", "says the first"));
+    h.push().await;
+    let body = h.mock.page_body("1001").unwrap();
+    assert!(!body.contains("inline-comment-marker"), "{body}");
+});
