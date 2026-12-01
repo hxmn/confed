@@ -848,9 +848,9 @@ fn map_offset(from: &str, to: &str, offset: usize) -> usize {
     if from == to {
         return offset;
     }
-    let diff = TextDiff::configure().algorithm(Algorithm::Myers).diff_chars(from, to);
-    let from_chars: Vec<&str> = diff.old_slices().to_vec();
-    let to_chars: Vec<&str> = diff.new_slices().to_vec();
+    let diff = TextDiff::configure().algorithm(Algorithm::RawMyers).diff_chars(from, to);
+    let from_chars: Vec<&str> = diff.iter_old_slices().collect();
+    let to_chars: Vec<&str> = diff.iter_new_slices().collect();
     let byte_at = |chars: &[&str], n: usize| {
         chars[..n.min(chars.len())].iter().map(|c| c.len()).sum::<usize>()
     };

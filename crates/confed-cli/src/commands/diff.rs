@@ -290,7 +290,7 @@ fn in_scope(patterns: &[String], path: &str, page_id: &str) -> bool {
         || patterns.iter().any(|p| p == page_id || p == path || path_matches(p, path))
 }
 
-fn count_changes<'a>(diff: &TextDiff<'a, 'a, '_, str>) -> (usize, usize) {
+fn count_changes<'a>(diff: &TextDiff<'a, 'a, str>) -> (usize, usize) {
     let mut additions = 0;
     let mut deletions = 0;
     for change in diff.iter_all_changes() {
@@ -303,7 +303,7 @@ fn count_changes<'a>(diff: &TextDiff<'a, 'a, '_, str>) -> (usize, usize) {
     (additions, deletions)
 }
 
-fn build_hunks<'a>(diff: &TextDiff<'a, 'a, '_, str>) -> Vec<Hunk> {
+fn build_hunks<'a>(diff: &TextDiff<'a, 'a, str>) -> Vec<Hunk> {
     let mut hunks = Vec::new();
     for group in diff.grouped_ops(3) {
         let (Some(first), Some(last)) = (group.first(), group.last()) else { continue };

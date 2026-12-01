@@ -769,7 +769,7 @@ pub fn patch(
     let mut out = String::with_capacity(base_storage.len());
     out.push_str(prefix);
 
-    let ops = capture_diff_slices(Algorithm::Myers, &base_hashes, &new_hashes);
+    let ops = capture_diff_slices(Algorithm::RawMyers, &base_hashes, &new_hashes);
     for op in ops {
         match op {
             DiffOp::Equal { old_index, len, .. } => {
@@ -860,7 +860,7 @@ pub fn patch_losses(
     let new_hashes: Vec<String> =
         new_ranges.iter().map(|(s, e)| hash_text(&slice_lines(new_markdown, *s, *e))).collect();
     let mut out = Vec::new();
-    for op in capture_diff_slices(Algorithm::Myers, &base_hashes, &new_hashes) {
+    for op in capture_diff_slices(Algorithm::RawMyers, &base_hashes, &new_hashes) {
         let DiffOp::Replace { old_index, old_len, new_index, .. } = op else { continue };
         let mut what: Vec<String> = Vec::new();
         for block in &base_map.blocks[old_index..old_index + old_len] {
@@ -1018,7 +1018,7 @@ fn patch_inside(
     }
     let mut out = String::with_capacity(base_raw.len());
     out.push_str(&base_raw[..base_spans[0].0]);
-    for op in capture_diff_slices(Algorithm::Myers, &base_units.texts, &new_units.texts) {
+    for op in capture_diff_slices(Algorithm::RawMyers, &base_units.texts, &new_units.texts) {
         match op {
             DiffOp::Equal { old_index, len, .. } => {
                 for (start, end) in &base_spans[old_index..old_index + len] {
