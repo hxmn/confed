@@ -228,8 +228,9 @@ impl MarkdownFile {
                 .as_bytes(),
         );
         hasher.update(b"\0body\0");
-        // Normalize line endings and the trailing newline: neither is content.
-        hasher.update(body.replace("\r\n", "\n").trim_end().as_bytes());
+        // Normalize line endings, the trailing newline and blank lines before
+        // the body: none is content, and `render` writes neither of the last two.
+        hasher.update(body.replace("\r\n", "\n").trim_start_matches('\n').trim_end().as_bytes());
         crate::state::hex(&hasher.finalize())
     }
 
@@ -486,6 +487,22 @@ mod tests {
         // Real edits do change it.
         file.body.push_str("new sentence\n");
         assert_ne!(file.content_hash(), before);
+    }
+
+    /// Blank lines before the body are not content: `render` writes none,
+    /// so a body read with one must hash as the file confed writes back.
+    #[test]
+    fn content_hash_ignores_blank_lines_before_the_body() {
+        let file = parse(SAMPLE, "x.md").unwrap();
+        let mut padded = file.clone();
+        padded.body = format!("\n\r\n{}", file.body);
+        assert_eq!(padded.content_hash(), file.content_hash());
+        let written = parse(&padded.render().unwrap(), "x.md").unwrap();
+        assert_eq!(written.content_hash(), padded.content_hash(), "as written back");
+
+        let mut indented = file.clone();
+        indented.body = format!("    {}", file.body);
+        assert_ne!(indented.content_hash(), file.content_hash(), "indentation is content");
     }
 
     #[test]

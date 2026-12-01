@@ -5604,3 +5604,15 @@ async fn a_cloud_author_is_named_in_the_file() {
     assert!(file.contains("author: Alice Ng"), "{file}");
     assert_eq!(h.status("1001"), PageState::Unchanged);
 }
+
+// An edit of a page whose body was empty, typed after a blank line: the file
+// confed writes back drops leading blank lines, so the base must not count
+// them, or the page reads as modified after every push.
+both_flavors!(an_edit_after_a_blank_line_leaves_the_page_clean, |mut h: Harness| async move {
+    h.mock.seed_page("1001", "Empty", None, "");
+    h.pull().await;
+    h.edit_body("Empty.md", "\nFirst words on an empty page.\n");
+    let pushed = h.push().await;
+    assert_eq!(pushed.pushed.len(), 1, "{pushed:?}");
+    assert_eq!(h.status("1001"), PageState::Unchanged, "{}", h.read("Empty.md"));
+});
