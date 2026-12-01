@@ -1143,21 +1143,27 @@ pub fn journal(ctx: &mut Context, args: &crate::cli::InstanceJournalListArgs) ->
         .iter()
         .find(|e| &e.id == id)
         .ok_or_else(|| ConfedError::NotFound(format!("no journal entry {id}")))?;
-    let what = format!(
-        "{id} is at `{}`; the server and the workspaces stay as it left them",
-        entry.state.as_str()
-    );
+    let state = entry.state.as_str();
+    let left = "the server and the workspaces stay as it left them";
     if !entry.state.is_final() && !ctx.global.yes {
         if !ctx.is_interactive() {
             return Err(ConfedError::usage_with_hint(
-                format!("discarding the unfinished move {what}"),
+                format!(
+                    "move {id} is unfinished (at `{state}`); discarding it forgets it, and {left}"
+                ),
                 "try `confed instance resume` or `abort` first; pass --yes to discard it anyway",
             ));
         }
-        if !crate::prompt::confirm(&format!("Discard {what}?"), false)? {
+        let question = format!("Discard the unfinished move {id} (at `{state}`)? {left}.");
+        if !crate::prompt::confirm(&question, false)? {
             return Ok(Output::new(json!({ "cancelled": true }), "Cancelled.\n"));
         }
     }
     instance.journal_discard(id)?;
-    Ok(Output::new(json!({ "discarded": describe(entry) }), format!("Discarded {what}.\n")))
+    let human = if entry.state.is_final() {
+        format!("Discarded journal entry {id} (`{state}`).\n")
+    } else {
+        format!("Discarded the unfinished move {id} (at `{state}`); {left}.\n")
+    };
+    Ok(Output::new(json!({ "discarded": describe(entry) }), human))
 }
