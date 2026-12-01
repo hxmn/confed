@@ -687,6 +687,34 @@ impl SyncEngine {
             }
         }
 
+        // A page that moves never lands on another tracked page's file that
+        // holds local work or that stays where it is: the planner gives every
+        // page a name of its own, and this is the guard should it not.
+        if !stays && !(opts.force || opts.reset || opts.dry_run) {
+            let path = placement.path.as_str();
+            let other = std::fs::read_to_string(ws.absolute(path))
+                .ok()
+                .and_then(|text| crate::frontmatter::parse(&text, path).ok())
+                .and_then(|file| file.frontmatter.page_id().map(str::to_string))
+                .filter(|id| {
+                    *id != remote_page.page_id && view.base_by_id.contains_key(id.as_str())
+                });
+            if let Some(other) = other {
+                let dirty = view.status_by_id.get(other.as_str()).is_some_and(|s| s.local_dirty);
+                let staying = view.placements.get(&other).is_some_and(|p| p.path == path);
+                if dirty || staying {
+                    outcome.warnings.push(format!(
+                        "{path}: not overwritten with page {} (\"{}\"): the file is page \
+                         {other}'s{}; pull again once that is settled",
+                        remote_page.page_id,
+                        remote_page.title,
+                        if dirty { ", with local changes" } else { "" }
+                    ));
+                    return Ok(());
+                }
+            }
+        }
+
         // A page renamed on the server moves its file, and its sidecar goes
         // ahead of it: the attachments and unsent comment work in it are
         // then where everything below looks for them, and a pull cut short

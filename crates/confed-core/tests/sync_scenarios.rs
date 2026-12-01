@@ -5071,3 +5071,49 @@ both_flavors!(a_lost_body_draft_post_is_not_posted_twice, |mut h: Harness| async
     assert!(!file.contains("<!--c new"), "{file}");
     assert!(file.contains(&format!("platform team<!--/c {id}-->")), "{file}");
 });
+
+// A page renamed on the server onto the name of a sibling's file: the
+// sibling keeps its file and its unpushed edit; the renamed page gets a
+// name of its own.
+both_flavors!(a_server_rename_onto_a_siblings_file_takes_nothing, |mut h: Harness| async move {
+    h.mock.seed_page("1001", "Planning", None, "<p>Plan body.</p>");
+    h.mock.seed_page("1002", "Q3-Q4", None, "<p>Quarter body.</p>");
+    h.pull().await;
+    h.edit_body("Q3-Q4.md", "\nAn unpushed edit.\n");
+
+    // "Q3*Q4" sorts before "Q3-Q4", so by position alone it would win the name.
+    h.mock.rename_page("1001", "Q3*Q4");
+    let outcome = h.pull().await;
+    let sibling = h.read("Q3-Q4.md");
+    assert!(sibling.contains("An unpushed edit."), "{outcome:?}\n{sibling}");
+    assert!(sibling.contains("page_id: '1002'"), "{sibling}");
+    assert_eq!(h.status("1002"), PageState::Modified);
+    let renamed = h.ws.state().get_page("1001").unwrap().unwrap().local_path;
+    assert_ne!(renamed, "Q3-Q4.md");
+    assert!(h.read(&renamed).contains("Q3*Q4"), "{renamed}");
+    assert!(!h.path("Planning.md").exists());
+});
+
+// A new page whose name a tracked sibling's file already has — and that
+// sorts first — gets a name of its own; the sibling is neither copied nor
+// moved, and a second pull has nothing to do.
+both_flavors!(a_new_page_never_takes_a_tracked_siblings_name, |mut h: Harness| async move {
+    h.mock.seed_page("1002", "nul", None, "<p>Device name.</p>");
+    h.pull().await;
+    assert!(h.path("nul-page.md").exists());
+
+    // "Nul-page" sorts before "nul", and is the same file name on macOS.
+    h.mock.seed_page("1003", "Nul-page", None, "<p>New.</p>");
+    let outcome = h.pull().await;
+    assert!(outcome.warnings.is_empty(), "{outcome:?}");
+    assert!(h.read("nul-page.md").contains("page_id: '1002'"));
+    let new = h.ws.state().get_page("1003").unwrap().unwrap().local_path;
+    assert!(new.contains('~'), "{new}");
+    let files: Vec<_> = std::fs::read_dir(h.ws.root())
+        .unwrap()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| n.ends_with(".md"))
+        .collect();
+    assert_eq!(files.len(), 2, "one file per page: {files:?}");
+    assert!(h.pull().await.is_empty());
+});

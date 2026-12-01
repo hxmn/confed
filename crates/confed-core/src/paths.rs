@@ -43,13 +43,20 @@ pub fn plan_from_records(
             position: r.position,
         })
         .collect();
-    // Pin a filename only when the user chose it. If the slug on disk is
-    // still the one confed derived from the title it last synced, a rename
-    // on the server should move the file; if the user renamed it themselves,
-    // that choice wins and only the title changes.
+    // Every tracked page keeps the name it has on disk, and those names are
+    // reserved before any other is given out: a sibling renamed on the server,
+    // or a new page, never takes a file that is there. The one exception is a
+    // page renamed on the server whose slug is still the one confed derived
+    // from the title it last synced — its file follows the new title (a name
+    // the user chose for it wins, and only the title changes).
+    let titles: HashMap<&str, &str> =
+        remote.iter().map(|r| (r.page_id.as_str(), r.title.as_str())).collect();
     let existing: HashMap<String, String> = base
         .iter()
-        .filter(|b| b.slug != slugify(&b.title))
+        .filter(|b| {
+            let renamed = titles.get(b.page_id.as_str()).is_some_and(|t| *t != b.title);
+            !renamed || b.slug != slugify(&b.title)
+        })
         .map(|b| (b.page_id.clone(), b.slug.clone()))
         .collect();
     plan_paths(&pages, &existing)
@@ -326,6 +333,100 @@ mod tests {
         let placed = plan_paths(&[second, first], &HashMap::new());
         assert_eq!(placed["9"].path, "Plan.md", "position 1 wins the plain name");
         assert!(placed["1"].path.contains('~'));
+    }
+
+    fn remote(id: &str, title: &str) -> crate::state::RemotePage {
+        crate::state::RemotePage {
+            page_id: id.into(),
+            title: title.into(),
+            parent_id: None,
+            position: None,
+            version: 2,
+            status: "current".into(),
+            labels: vec![],
+            author: None,
+            created_at: None,
+            updated_at: None,
+            storage_body: None,
+            storage_hash: None,
+            fetched_at: String::new(),
+            deleted: false,
+        }
+    }
+
+    fn base(id: &str, title: &str, slug: &str) -> crate::state::PageRecord {
+        crate::state::PageRecord {
+            page_id: id.into(),
+            title: title.into(),
+            slug: slug.into(),
+            local_path: format!("{slug}.md"),
+            parent_id: None,
+            position: None,
+            version: 1,
+            status: "current".into(),
+            labels: vec![],
+            author: None,
+            created_at: None,
+            updated_at: None,
+            storage_body: String::new(),
+            storage_hash: String::new(),
+            markdown_hash: String::new(),
+            block_map: None,
+            sync_state: crate::state::SyncState::Clean,
+            synced_at: String::new(),
+            render_key: String::new(),
+        }
+    }
+
+    /// A page renamed on the server onto the name of a sibling's file never
+    /// takes that file: every tracked page keeps the name it has on disk, and
+    /// the renamed one is told apart — whichever sorts first, and also when
+    /// the names differ only in case, Unicode normalization or a trailing dot.
+    #[test]
+    fn a_server_rename_never_takes_a_siblings_file() {
+        for (sibling, renamed_to) in [
+            ("Q3-Q4", "Q3/Q4"),
+            ("Plan", "Plan."),
+            ("trailing space", "trailing space."),
+            ("Notes", "notes"),
+            ("Caf\u{e9}", "Cafe\u{301}"),
+        ] {
+            let sibling_slug = slugify(sibling);
+            // The renamed page sorts first, so it would win the plain name.
+            let mut first = remote("1001", renamed_to);
+            first.position = Some(1);
+            let mut second = remote("1002", sibling);
+            second.position = Some(2);
+            let remote = [first, second];
+            let bases =
+                [base("1001", "Planning", "Planning"), base("1002", sibling, &sibling_slug)];
+            let placed = plan_from_records(&remote, &bases);
+            assert_eq!(placed["1002"].path, format!("{sibling_slug}.md"), "{renamed_to:?}");
+            assert!(placed["1001"].path.contains('~'), "{renamed_to:?}: {}", placed["1001"].path);
+        }
+    }
+
+    /// A rename with no sibling in the way still moves the file.
+    #[test]
+    fn a_server_rename_moves_the_file() {
+        let placed = plan_from_records(
+            &[remote("1001", "Roadmap"), remote("1002", "Other")],
+            &[base("1001", "Planning", "Planning"), base("1002", "Other", "Other")],
+        );
+        assert_eq!(placed["1001"].path, "Roadmap.md");
+    }
+
+    /// A new page whose name a tracked sibling already has on disk is the
+    /// one told apart, even when it sorts first.
+    #[test]
+    fn a_new_page_never_takes_a_tracked_siblings_file() {
+        let mut first = remote("1001", "nul-page");
+        first.position = Some(1);
+        let mut second = remote("1002", "nul");
+        second.position = Some(2);
+        let placed = plan_from_records(&[first, second], &[base("1002", "nul", "nul-page")]);
+        assert_eq!(placed["1002"].path, "nul-page.md");
+        assert!(placed["1001"].path.contains('~'), "{}", placed["1001"].path);
     }
 
     #[test]

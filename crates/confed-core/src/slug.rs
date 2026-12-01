@@ -100,7 +100,7 @@ impl SlugAllocator {
     /// Reserve a slug for `page_id`, returning the name to actually use.
     pub fn allocate(&mut self, title: &str, page_id: &str) -> String {
         let base = slugify(title);
-        let key = base.to_lowercase();
+        let key = fs_key(&base);
         match self.taken.get(&key) {
             None => {
                 self.taken.insert(key, page_id.to_string());
@@ -109,7 +109,7 @@ impl SlugAllocator {
             Some(owner) if owner == page_id => base,
             Some(_) => {
                 let disambiguated = disambiguate(&base, page_id);
-                self.taken.insert(disambiguated.to_lowercase(), page_id.to_string());
+                self.taken.insert(fs_key(&disambiguated), page_id.to_string());
                 disambiguated
             }
         }
@@ -117,8 +117,16 @@ impl SlugAllocator {
 
     /// Pre-reserve a name that already exists on disk (so a re-pull keeps it).
     pub fn reserve(&mut self, slug: &str, page_id: &str) {
-        self.taken.insert(slug.to_lowercase(), page_id.to_string());
+        self.taken.insert(fs_key(slug), page_id.to_string());
     }
+}
+
+/// Two names are the same file where they would be on some file system
+/// confed runs on: case-insensitively (macOS, Windows), and in either Unicode
+/// normalization (macOS stores names decomposed).
+fn fs_key(slug: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    slug.nfc().collect::<String>().to_lowercase()
 }
 
 /// The hidden sidecar directory that holds a page's attachments and comments:

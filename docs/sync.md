@@ -111,7 +111,9 @@ kept, deletions from either side honoured), and title by whichever side changed.
 sides changed the title, yours wins and a warning is logged.
 
 A page renamed on the server is *moved*, not duplicated: the new path is written and the
-old file removed, and the move is reported in `result.moved`.
+old file removed, and the move is reported in `result.moved`. Its file keeps its name when
+you chose that name yourself, and never takes another page's file: a name already in use
+gets the `~` suffix ([format](format.md#slugs-and-collisions)).
 
 A page whose comments changed on the server while the page did not is reported under
 `result.updated` with `"ops": ["comments"]` and equal `from_version` and `to_version`:

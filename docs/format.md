@@ -157,8 +157,12 @@ slug and the others get `~` plus the last six characters of their page id — `P
 re-pulls, and the check is case-insensitive because macOS and Windows filesystems are.
 
 **A filename already on disk wins.** When a page has been pulled before, its existing slug
-is reserved before any new ones are allocated, so renaming a page on the server does not
-rename your file, and a new sibling can never steal a name that is already in use. Because
+is reserved before any new ones are allocated, so a new sibling — or a sibling renamed on
+the server — can never take a name that is already in use; it gets the `~` suffix instead.
+Names are compared the way macOS and Windows compare them: case-insensitively, and in
+either Unicode normalization. A page renamed on the server has its file renamed to match
+the new title, unless you chose the file's name yourself (then only the title changes) or
+another page already has that name. Because
 identity lives in `page_id`, you may rename or move files yourself; `confed status` reports
 the move (`moved_from`) and everything keeps working.
 
