@@ -35,7 +35,25 @@ fn move_locally(ctx: &mut Context, args: &MvArgs) -> Result<Planned> {
     let ws = ctx.workspace()?;
     let moved = match &args.destination {
         Some(destination) => {
-            local::move_page(ws, &page_id, &ctx.workspace_path(destination), args.rename_title)?
+            let target = ctx.workspace_path(destination);
+            // `mv <page> <dir>/`, or an existing folder: into it, under the
+            // name it has, as mv(1) moves a file.
+            let into = destination.ends_with('/')
+                || destination.ends_with('\\')
+                || (!target.ends_with(".md") && ws.absolute(&target).is_dir());
+            let target = match ws.state().get_page(&page_id)?.filter(|_| into) {
+                Some(record) => {
+                    let name = record.local_path.rsplit('/').next().unwrap_or_default().to_string();
+                    let dir = target.trim_end_matches('/');
+                    if dir.is_empty() {
+                        name
+                    } else {
+                        format!("{dir}/{name}")
+                    }
+                }
+                None => target,
+            };
+            local::move_page(ws, &page_id, &target, args.rename_title)?
         }
         None => {
             let record = ws

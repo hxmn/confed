@@ -3114,6 +3114,30 @@ async fn clone_takes_the_base_url_from_a_space_url() {
     assert!(read(&parent.path().join(SPACE), ROOT_FILE).contains("Team Handbook"));
 }
 
+/// `mv <page> <dir>/` moves the page into the folder under the name it has,
+/// as mv(1) moves a file; it does not rename the page after the folder.
+#[tokio::test]
+async fn moving_into_a_folder_keeps_the_name() {
+    let server = dc_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(exit_code(&init(dir.path(), &server)), 0);
+    assert_eq!(exit_code(&run(confed_authed(dir.path(), &["pull"]))), 0);
+    std::fs::create_dir_all(dir.path().join("Archive")).unwrap();
+
+    let output = run(confed(dir.path(), &["mv", CHILD_FILE, "Archive/", "--json"]));
+    assert_eq!(exit_code(&output), 0, "{}", stderr(&output));
+    let value = envelope(&output, "mv");
+    assert_eq!(value["result"]["to"], json!("Archive/Onboarding.md"), "{value}");
+    assert_eq!(value["result"]["title_changed"], json!(false), "{value}");
+    assert!(read(dir.path(), "Archive/Onboarding.md").contains("title: Onboarding"));
+
+    // An existing folder without the slash means the same.
+    let output =
+        run(confed(dir.path(), &["mv", "Archive/Onboarding.md", "Team Handbook", "--json"]));
+    assert_eq!(exit_code(&output), 0, "{}", stderr(&output));
+    assert_eq!(envelope(&output, "mv")["result"]["to"], json!(CHILD_FILE));
+}
+
 /// `mv` and `rm` without `--push` change files and nothing else: they work
 /// with no credential anywhere and no server to reach.
 #[tokio::test]
