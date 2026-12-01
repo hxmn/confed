@@ -18,12 +18,15 @@ const GROUP_PAGE_SIZE: usize = 200;
 
 /// Why a user cannot be managed with a Confluence credential on Cloud.
 pub(crate) fn organization_only(flavor: Flavor, operation: &str) -> ApiError {
-    ApiError::unsupported(
-        flavor,
-        format!(
-            "{operation}: Atlassian accounts belong to the organization, so they are managed in \
-             admin.atlassian.com or through the Organization API, not through Confluence"
-        ),
+    ApiError::unsupported(flavor, organization_only_operation(operation))
+}
+
+/// `operation`, with why Cloud does not do it through Confluence — worded to
+/// be followed by "is not available on Confluence cloud".
+pub fn organization_only_operation(operation: &str) -> String {
+    format!(
+        "{operation} (Atlassian accounts belong to the organization: they are managed in \
+         admin.atlassian.com or through the Organization API)"
     )
 }
 
@@ -98,6 +101,10 @@ struct AssignmentDto {
     #[serde(default)]
     role_id: Option<String>,
 }
+
+/// What Cloud refuses: a role for anonymous users.
+pub const ANONYMOUS_ROLE: &str =
+    "assign a space role to anonymous users (grant them permissions instead)";
 
 /// v1 names an anonymous user `anonymous`, as a user.
 const ANONYMOUS: &str = "anonymous";
@@ -418,10 +425,7 @@ impl CloudClient {
             Subject::User(account) => ("USER", account.clone()),
             Subject::Group(name) => ("GROUP", self.group_id(name).await?),
             Subject::Anonymous => {
-                return Err(ApiError::unsupported(
-                    self.flavor(),
-                    "assign a space role to anonymous users (grant them permissions instead)",
-                ))
+                return Err(ApiError::unsupported(self.flavor(), ANONYMOUS_ROLE.to_string()))
             }
         };
         let mut entry = json!({ "principal": { "principalType": kind, "principalId": id } });

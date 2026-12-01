@@ -87,6 +87,7 @@ async fn user(ctx: &mut Context, action: &str, command: &AdminUserCommand) -> Re
                 notify: *notify,
             };
             if *dry_run {
+                cloud_refuses_users(&client, "create a user")?;
                 return Ok(planned(
                     action,
                     vec![format!("create user {username} ({full_name}, {email})")],
@@ -113,6 +114,7 @@ async fn user(ctx: &mut Context, action: &str, command: &AdminUserCommand) -> Re
             }
             let sentence = format!("change {username}'s {}", changes.join(" and "));
             if *dry_run {
+                cloud_refuses_users(&client, "change a user's profile")?;
                 return Ok(planned(action, vec![sentence]));
             }
             let update = UserUpdate { full_name: full_name.clone(), email: email.clone() };
@@ -125,6 +127,7 @@ async fn user(ctx: &mut Context, action: &str, command: &AdminUserCommand) -> Re
             let verb = if enable { "enable" } else { "disable" };
             let client = ctx.build_client()?;
             if *dry_run {
+                cloud_refuses_users(&client, "disable or enable a user")?;
                 return Ok(planned(action, vec![format!("{verb} user {username}")]));
             }
             admin(&client)?.set_user_enabled(username, enable).await?;
@@ -137,6 +140,7 @@ async fn user(ctx: &mut Context, action: &str, command: &AdminUserCommand) -> Re
         AdminUserCommand::Delete { username, dry_run } => {
             let client = ctx.build_client()?;
             if *dry_run {
+                cloud_refuses_users(&client, "delete a user")?;
                 return Ok(planned(action, vec![format!("delete user {username}")]));
             }
             if !confirmed(ctx, &format!("Delete user {username}?"))? {
@@ -654,6 +658,16 @@ async fn perms(ctx: &mut Context, action: &str, command: &AdminPermsCommand) -> 
                     })?;
                 let sentence = format!("give {who} the {} role in {space}", found.name);
                 if *dry_run {
+                    // What the real run is refused, the dry run is too.
+                    if matches!(who, Subject::Anonymous)
+                        && client.flavor() == confed_api::Flavor::Cloud
+                    {
+                        return Err(confed_api::ApiError::unsupported(
+                            client.flavor(),
+                            confed_cloud::ANONYMOUS_ROLE,
+                        )
+                        .into());
+                    }
                     return Ok(planned(action, vec![sentence]));
                 }
                 admin(&client)?.set_space_role(&space, &who, Some(&found.id)).await?;
@@ -1297,6 +1311,19 @@ fn admin(client: &Arc<dyn ConfluenceClient>) -> Result<&dyn AdminClient> {
     client.admin().ok_or_else(|| {
         ConfedError::from(confed_api::ApiError::unsupported(client.flavor(), "administration"))
     })
+}
+
+/// A dry run is refused what the real run would be: on Cloud, accounts are
+/// the organization's, not Confluence's to create, change or delete (exit 9).
+fn cloud_refuses_users(client: &Arc<dyn ConfluenceClient>, operation: &str) -> Result<()> {
+    if client.flavor() == confed_api::Flavor::Cloud {
+        return Err(confed_api::ApiError::unsupported(
+            client.flavor(),
+            confed_cloud::organization_only_operation(operation),
+        )
+        .into());
+    }
+    Ok(())
 }
 
 /// `group:NAME`, `user:NAME` or `anonymous`.

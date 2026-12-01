@@ -281,3 +281,49 @@ async fn space_permissions_are_listed_with_who_holds_them() {
     let text = String::from_utf8_lossy(&human.stdout);
     assert!(text.contains("group:writers") && text.contains("space:read page:create"), "{text}");
 }
+
+/// On Cloud, accounts belong to the organization: a dry run of a user change
+/// is refused as the real run is (exit 9), not approved, and the message
+/// reads as one sentence.
+#[tokio::test]
+async fn cloud_user_changes_are_refused_in_a_dry_run_too() {
+    let server = MockServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    for args in [
+        &[
+            "user",
+            "create",
+            "dana",
+            "--full-name",
+            "Dana",
+            "--email",
+            "dana@example.com",
+            "--notify",
+            "--dry-run",
+            "--json",
+        ][..],
+        &["user", "disable", "dana", "--dry-run", "--json"][..],
+        &["user", "delete", "dana", "--dry-run", "--json"][..],
+    ] {
+        let mut cmd = env::confed_command();
+        cmd.env("CONFED_TOKEN", "api-token").env("CONFED_USERNAME", "tester@example.com");
+        cmd.arg("-C").arg(dir.path());
+        cmd.args([
+            "--base-url",
+            &format!("{}/wiki", server.uri()),
+            "--flavor",
+            "cloud",
+            "--space",
+            "DOCS",
+            "admin",
+        ]);
+        cmd.args(args);
+        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let output = run(cmd);
+        assert_eq!(exit_code(&output), 9, "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        let said = String::from_utf8_lossy(&output.stdout).to_string();
+        assert!(said.contains("is not available on Confluence cloud"), "{said}");
+        assert!(!said.contains("not through Confluence is"), "{said}");
+    }
+    assert!(mutations(&server).await.is_empty());
+}

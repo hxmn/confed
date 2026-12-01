@@ -12,6 +12,7 @@
 pub mod v2;
 
 mod admin;
+pub use admin::{organization_only_operation, ANONYMOUS_ROLE};
 mod space;
 
 use async_trait::async_trait;
