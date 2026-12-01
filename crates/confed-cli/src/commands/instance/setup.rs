@@ -1254,7 +1254,7 @@ pub fn remove(ctx: &mut Context, args: &InstanceRemoveArgs) -> Result<Output> {
             for record in ws.state().all_pages_meta()? {
                 let sidecar = ws.absolute(&confed_core::paths::sidecar_for(&record.local_path));
                 let recorded = ws.state().page_attachments(&record.page_id)?;
-                let pending = confed_core::attachments::diff_attachments(&sidecar, &recorded)?;
+                let pending = confed_core::attachments::unpushed_attachments(&sidecar, &recorded)?;
                 if !pending.is_empty() {
                     dirty.push(format!(
                         "\n  - {} ({} unpushed)",

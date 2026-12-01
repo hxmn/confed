@@ -137,6 +137,18 @@ impl AttachmentAction {
 /// server has that was never downloaded, or has replaced since, is missing
 /// because no pull brought it, not because anybody removed it. Files confed
 /// cannot read are skipped rather than fatal.
+/// What a push of the sidecar would send: [`diff_attachments`] less the
+/// files that are as they were pulled.
+pub fn unpushed_attachments(
+    sidecar_dir: &Path,
+    recorded: &[AttachmentRecord],
+) -> Result<Vec<AttachmentAction>> {
+    Ok(diff_attachments(sidecar_dir, recorded)?
+        .into_iter()
+        .filter(|a| !matches!(a, AttachmentAction::Unchanged { .. }))
+        .collect())
+}
+
 pub fn diff_attachments(
     sidecar_dir: &Path,
     recorded: &[AttachmentRecord],
@@ -274,6 +286,19 @@ mod tests {
         for name in ["diagram.png", "con-call.txt", "COM0.txt", "Фото.jpg"] {
             assert!(windows_allows(name), "{name:?}");
         }
+    }
+
+    /// A file as it was pulled is nothing to push.
+    #[test]
+    fn a_pulled_file_is_not_unpushed() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), b"abc").unwrap();
+        let sha = file_sha256(&dir.path().join("a.txt")).unwrap();
+        let recorded = [record("9", "a.txt", &sha)];
+        assert_eq!(diff_attachments(dir.path(), &recorded).unwrap().len(), 1, "listed unchanged");
+        assert!(unpushed_attachments(dir.path(), &recorded).unwrap().is_empty());
+        std::fs::write(dir.path().join("b.txt"), b"new").unwrap();
+        assert_eq!(unpushed_attachments(dir.path(), &recorded).unwrap().len(), 1);
     }
 
     #[test]
