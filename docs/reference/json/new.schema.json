@@ -2,15 +2,12 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/hxmn/confed/blob/main/docs/reference/json/new.schema.json",
   "title": "confed new result",
-  "description": "The `result` of `confed new --json`: the page file scaffolded on disk, which the next `confed push` creates on the server. With --push the scaffold is nested under `created`, beside the push that created it.",
+  "description": "The `result` of `confed new --json`: the page file scaffolded on disk, which the next `confed push` creates on the server. With --push the same fields, and `push` beside them: the push that created it.",
   "type": "object",
-  "anyOf": [
+  "allOf": [
     { "$ref": "#/$defs/scaffold" },
     {
-      "description": "`--push`: the file written, then pushed.",
-      "required": ["created", "push"],
       "properties": {
-        "created": { "$ref": "#/$defs/scaffold" },
         "push": { "$ref": "#/$defs/push_outcome" }
       }
     }

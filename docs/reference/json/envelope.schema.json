@@ -26,7 +26,7 @@
       "properties": {
         "schema": {
           "type": "integer",
-          "const": 1,
+          "const": 2,
           "description": "Envelope schema version."
         },
         "version": {

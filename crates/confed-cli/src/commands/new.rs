@@ -64,11 +64,10 @@ pub async fn run_and_push(ctx: &mut Context, args: &NewArgs) -> Result<Output> {
             .map(|c| format!("Created on the server as page {}\n", c.page_id))
             .unwrap_or_default()
     );
-    Ok(Output::new(
-        json!({ "created": created.result, "push": serde_json::to_value(&outcome)? }),
-        human,
-    )
-    .with_push_outcome(&outcome))
+    // The fields `new` reports, and the push beside them.
+    let mut result = created.result;
+    result["push"] = serde_json::to_value(&outcome)?;
+    Ok(Output::new(result, human).with_push_outcome(&outcome))
 }
 
 /// Build the file without writing it, so tests can inspect the scaffold.

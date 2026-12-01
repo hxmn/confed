@@ -92,7 +92,8 @@ pub fn run(ctx: &mut Context, args: &ConfigArgs, pick_page: PagePicker) -> Resul
             json!({
                 "key": key,
                 "value": value,
-                "source": resolved.map(|r| r.source.as_str()),
+                // As in `--list`: an unset setting has no value, from `unset`.
+                "source": resolved.map_or("unset", |r| r.source.as_str()),
             }),
             human,
         ));
@@ -117,7 +118,9 @@ pub fn run(ctx: &mut Context, args: &ConfigArgs, pick_page: PagePicker) -> Resul
             ctx.style.dim(&format!("({source})"))
         );
         entries.push(json!({
-            "key": spec.key, "value": value, "source": source,
+            "key": spec.key,
+            "value": resolved.is_some().then_some(value.as_str()),
+            "source": source,
             "flag": spec.flag, "env": spec.env,
         }));
     }

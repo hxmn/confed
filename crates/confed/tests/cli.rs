@@ -296,7 +296,7 @@ async fn init_creates_the_workspace_and_reports_it_in_the_envelope() {
     assert_eq!(exit_code(&output), 0, "stderr: {}", stderr(&output));
 
     let value = envelope(&output, "init");
-    assert_eq!(value["confed"]["schema"], json!(1));
+    assert_eq!(value["confed"]["schema"], json!(2));
     assert_eq!(value["confed"]["ok"], json!(true));
     assert_eq!(value["errors"], json!([]));
     assert!(value["warnings"].is_array());
@@ -3142,6 +3142,55 @@ async fn status_counts_attachments_waiting_to_be_pushed() {
     assert_eq!(page["attachments_pending"], json!(1), "{page}");
     let short = run(confed(dir.path(), &["status", "--short"]));
     assert!(stdout(&short).contains("+1 attachment"), "{}", stdout(&short));
+}
+
+/// `new --push` reports what `new` does, at the top, with the push beside it
+/// (schema 2; it was nested under `created` before).
+#[tokio::test]
+async fn new_with_push_keeps_the_fields_of_new() {
+    let server = dc_server().await;
+    let mut created = summary("3001", "Fresh", Some(ROOT_PAGE), 1);
+    created["body"] = json!({ "storage": { "value": "", "representation": "storage" } });
+    Mock::given(method("POST"))
+        .and(path("/rest/api/content"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(created))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(exit_code(&init(dir.path(), &server)), 0);
+    assert_eq!(exit_code(&run(confed_authed(dir.path(), &["pull"]))), 0);
+
+    let output =
+        run(confed_authed(dir.path(), &["new", "Team Handbook/Fresh", "--push", "--json"]));
+    assert_eq!(exit_code(&output), 0, "{}", stderr(&output));
+    let value = envelope(&output, "new");
+    assert_eq!(value["result"]["created_file"], json!("Team Handbook/Fresh.md"), "{value}");
+    assert_eq!(value["result"]["push"]["created"][0]["page_id"], json!("3001"), "{value}");
+}
+
+/// An unset setting reads the same through `--get` and `--list`: no value,
+/// and `unset` for where it came from (schema 2).
+#[tokio::test]
+async fn an_unset_setting_reads_the_same_in_get_and_list() {
+    let server = dc_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(exit_code(&init(dir.path(), &server)), 0);
+    let got =
+        envelope(&run(confed(dir.path(), &["config", "--get", "scope_root", "--json"])), "config");
+    assert_eq!(got["confed"]["schema"], json!(2));
+    assert_eq!(got["result"]["value"], json!(null), "{got}");
+    assert_eq!(got["result"]["source"], json!("unset"), "{got}");
+    let listed = envelope(&run(confed(dir.path(), &["config", "--json"])), "config");
+    let entry = listed["result"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["key"] == json!("scope_root"))
+        .unwrap()
+        .clone();
+    assert_eq!(entry["value"], json!(null), "{entry}");
+    assert_eq!(entry["source"], json!("unset"), "{entry}");
 }
 
 /// A page file moved by hand is not "in sync": status names the move.

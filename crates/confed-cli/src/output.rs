@@ -10,7 +10,7 @@ use std::io::Write;
 
 /// Bumped only when the envelope or a command's `result` shape changes
 /// incompatibly. Additive fields are not breaking.
-pub const JSON_SCHEMA_VERSION: u32 = 1;
+pub const JSON_SCHEMA_VERSION: u32 = 2;
 
 /// What a command produced.
 #[derive(Debug)]

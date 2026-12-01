@@ -30,7 +30,7 @@
             "required": ["key", "value", "source", "flag", "env"],
             "properties": {
               "key": { "type": "string" },
-              "value": { "type": "string", "description": "Empty when unset." },
+              "value": { "type": ["string", "null"], "description": "Null when unset." },
               "source": {
                 "type": "string",
                 "description": "As `source` in `--get`, or `unset`.",
@@ -50,8 +50,9 @@
         "key": { "type": "string" },
         "value": { "type": ["string", "null"], "description": "Null when unset; `***` for a secret." },
         "source": {
-          "anyOf": [{ "$ref": "#/$defs/source" }, { "type": "null" }],
-          "description": "Null when unset."
+          "type": "string",
+          "description": "As `source` in `--list`: where the value came from, or `unset`.",
+          "enum": ["flag", "env", "stored", "prompt", "default", "unset"]
         }
       }
     },

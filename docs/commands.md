@@ -71,7 +71,7 @@ With `--json`, stdout carries exactly one envelope, success or failure:
 ```json
 {
   "confed": {
-    "schema": 1,
+    "schema": 2,
     "version": "0.1.0",
     "command": "status",
     "ok": true,
