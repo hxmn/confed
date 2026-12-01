@@ -5507,3 +5507,21 @@ both_flavors!(a_labels_only_change_saves_no_version, |mut h: Harness| async move
     assert!(h.mock.calls().iter().any(|c| c == "add_label:1001:draft"));
     assert_eq!(h.status("1001"), PageState::Unchanged);
 });
+
+// A `page_id` edited by hand is tampering, not a deletion: push --allow-delete
+// must not take the real page down.
+both_flavors!(a_hand_edited_page_id_is_tampering_not_a_deletion, |mut h: Harness| async move {
+    h.mock.seed_page("1001", "Doc", None, "<p>Body.</p>");
+    h.pull().await;
+    h.write("Doc.md", &h.read("Doc.md").replace("page_id: '1001'", "page_id: '9999'"));
+    let scan = confed_core::worktree::scan(&h.ws).unwrap();
+    let page = scan.pages.iter().find(|p| p.path == "Doc.md").unwrap();
+    assert_ne!(page.state, PageState::LocalDeleted, "{page:?}");
+    assert!(page.tampering.iter().any(|t| t.field == "page_id"), "{page:?}");
+
+    let opts = PushOptions { allow_delete: true, ..Default::default() };
+    let outcome = h.engine.push(&mut h.ws, &opts).await.expect("push");
+    assert!(outcome.deleted.is_empty(), "{outcome:?}");
+    assert!(h.mock.page_exists("1001"));
+    assert!(outcome.skipped.iter().any(|s| s.reason.contains("page_id")), "{outcome:?}");
+});

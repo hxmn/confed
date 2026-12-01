@@ -384,6 +384,21 @@ pub fn compute_status(
         if seen_ids.contains(&record.page_id) {
             continue;
         }
+        // Its file is there, naming another page: the `page_id` was edited by
+        // hand. That is tampering, not a deletion — a deletion would be pushed
+        // with --allow-delete, and take the real page down.
+        if let Some(found) = out.get_mut(&record.local_path) {
+            let named = found.page_id.clone().unwrap_or_default();
+            found.tampering.push(frontmatter::Tampering {
+                field: "page_id",
+                expected: record.page_id.clone(),
+                found: named,
+            });
+            found.page_id = Some(record.page_id.clone());
+            found.state = PageState::Modified;
+            found.base_version = Some(record.version);
+            continue;
+        }
         let remote_record = remote_by_id.get(record.page_id.as_str()).copied();
         let state = if remote_record.is_some_and(|r| r.deleted) {
             PageState::RemoteDeleted
