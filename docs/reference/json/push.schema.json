@@ -30,12 +30,12 @@
         },
         "attachments_uploaded": {
           "type": "array",
-          "description": "Sidecar-relative paths of attachments uploaded, or that a --dry-run would upload.",
+          "description": "Workspace-relative paths of attachments uploaded, or that a --dry-run would upload, e.g. `Team Handbook/.Onboarding/plan.pdf`.",
           "items": { "type": "string" }
         },
         "attachments_deleted": {
           "type": "array",
-          "description": "Sidecar-relative paths of attachments deleted on the server. Only ever non-empty with --allow-delete.",
+          "description": "Workspace-relative paths of attachments deleted on the server. Only ever non-empty with --allow-delete (or attach --rm --push).",
           "items": { "type": "string" }
         },
         "comments_added": {

@@ -381,7 +381,7 @@ A page the server rejects lands in `result.failed` and the command exits 8.
 
 Attachment work is reported too, and `--dry-run` reports exactly what the real push
 would do: `result.attachments_uploaded` and `result.attachments_deleted` hold
-sidecar-relative paths, and an attachment gone locally without `--allow-delete` joins
+workspace-relative paths of the files (`Team Handbook/.Onboarding/plan.pdf`), and an attachment gone locally without `--allow-delete` joins
 `result.skipped` rather than being dropped quietly.
 
 A `parent_id:` that names a page in another space is a move between spaces, which a push

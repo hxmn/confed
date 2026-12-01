@@ -120,7 +120,8 @@ pub struct AttachmentOp {
     pub page_id: String,
     /// Path of the page that owns it.
     pub path: String,
-    /// Sidecar-relative path of the file, as reported by push.
+    /// Workspace-relative path of the file (`Team Handbook/.Onboarding/plan.pdf`),
+    /// as push reports it.
     pub file: String,
     pub filename: String,
     /// The server's id, for everything but a first upload.
