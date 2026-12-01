@@ -151,6 +151,20 @@ pub fn select(
     Ok(select_in(&page, needle, occurrence))
 }
 
+/// [`select`] as Cloud counts: its text has plain spaces where the page has
+/// non-breaking ones, and a selection with U+00A0 in it is refused ("Can not
+/// create inline comment"). The text sent, and the occurrences counted, are
+/// of that text. Data Center keeps U+00A0 and wants it sent: [`select`].
+pub fn select_spaces_folded(
+    storage: &str,
+    needle: &str,
+    occurrence: Option<usize>,
+) -> ConvertResult<Result<Selection, SelectionError>> {
+    let mut page = page_text(storage)?;
+    page.text = page.text.replace('\u{a0}', " ");
+    Ok(select_in(&page, &needle.replace('\u{a0}', " "), occurrence))
+}
+
 pub(crate) fn select_in(
     page: &PageText,
     needle: &str,
@@ -275,6 +289,18 @@ pub fn strip_marker(storage: &str, marker_ref: &str) -> ConvertResult<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Cloud's text has plain spaces for non-breaking ones: the selection
+    /// sent has none, and counts every occurrence either way spelled.
+    #[test]
+    fn cloud_selections_fold_non_breaking_spaces() {
+        let storage = "<p>Team&nbsp;Handbook and Team Handbook and Team\u{a0}Handbook</p>";
+        let sel = select_spaces_folded(storage, "Team Handbook", Some(2)).unwrap().unwrap();
+        assert_eq!(sel.text, "Team Handbook");
+        assert_eq!((sel.match_index, sel.match_count), (1, 3));
+        let sel = select(storage, "Team Handbook", Some(1)).unwrap().unwrap();
+        assert_eq!(sel.text, "Team\u{a0}Handbook", "Data Center gets the page's own character");
+    }
 
     fn sel(storage: &str, needle: &str, occ: Option<usize>) -> Result<Selection, SelectionError> {
         select(storage, needle, occ).unwrap()

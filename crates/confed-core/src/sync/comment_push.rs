@@ -103,9 +103,15 @@ pub(super) fn local_body(ws: &Workspace, path: &str) -> Option<String> {
     crate::frontmatter::parse(&content, path).ok().map(|f| f.body)
 }
 
-/// How many times `text` occurs in the server's page text.
-pub(super) fn server_occurrences(storage: &str, text: &str) -> usize {
-    match confed_converter::selection::select(storage, text, Some(usize::MAX)) {
+/// How many times `text` occurs in the server's page text — counted with
+/// non-breaking spaces as plain ones when `fold` (Cloud).
+pub(super) fn server_occurrences(storage: &str, text: &str, fold: bool) -> usize {
+    let select = if fold {
+        confed_converter::selection::select_spaces_folded
+    } else {
+        confed_converter::selection::select
+    };
+    match select(storage, text, Some(usize::MAX)) {
         Ok(Err(confed_converter::selection::SelectionError::OutOfRange { count })) => count,
         Ok(Ok(sel)) => sel.match_count,
         _ => 0,
@@ -124,7 +130,22 @@ pub fn server_selection(
     local: Option<&str>,
     path: &str,
 ) -> Result<confed_api::InlineAnchor> {
-    use confed_converter::selection::{select, SelectionError};
+    selection_on(storage, text, occurrence, local, path, false)
+}
+
+/// [`server_selection`] as the server it goes to counts: Cloud (`fold`) reads
+/// a non-breaking space as a plain one and refuses a selection holding one;
+/// Data Center keeps it.
+pub(super) fn selection_on(
+    storage: &str,
+    text: &str,
+    occurrence: Option<usize>,
+    local: Option<&str>,
+    path: &str,
+    fold: bool,
+) -> Result<confed_api::InlineAnchor> {
+    use confed_converter::selection::{select, select_spaces_folded, SelectionError};
+    let select = if fold { select_spaces_folded } else { select };
     match select(storage, text, occurrence)? {
         Ok(sel) => Ok(confed_api::InlineAnchor {
             text: sel.text,
@@ -294,12 +315,13 @@ impl SyncEngine {
                     let occurrence = anchor.match_index.map(|i| i + 1);
                     let page = self.client.get_page(page_id, BodyFormat::Storage).await?;
                     let local = local_body(ws, &record.local_path);
-                    let selection = server_selection(
+                    let selection = selection_on(
                         &page.body_storage,
                         &anchor.text,
                         occurrence,
                         local.as_deref(),
                         &record.local_path,
+                        self.client.flavor() == confed_api::Flavor::Cloud,
                     )?;
                     let posted =
                         self.client.add_inline_comment(page_id, &selection, &storage).await?;
@@ -733,16 +755,18 @@ impl SyncEngine {
             }
             let page =
                 self.client.get_page(&PageId::new(&record.page_id), BodyFormat::Storage).await?;
-            let anchor = server_selection(
+            let fold = self.client.flavor() == confed_api::Flavor::Cloud;
+            let anchor = selection_on(
                 &page.body_storage,
                 &local.text,
                 Some(local.match_index.unwrap_or(0) + 1),
                 Some(&file.body),
                 &path,
+                fold,
             )
             .and_then(|sel| {
                 let loose = local.match_count.unwrap_or(1);
-                let on_server = server_occurrences(&page.body_storage, &local.text);
+                let on_server = server_occurrences(&page.body_storage, &local.text, fold);
                 if on_server != loose {
                     return Err(ConfedError::state_with_hint(
                         format!(

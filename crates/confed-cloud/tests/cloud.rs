@@ -548,6 +548,50 @@ async fn replies_name_only_their_parent() {
     assert_eq!(reply.parent_comment_id.unwrap().as_str(), "11");
 }
 
+/// Cloud refuses a selection holding a non-breaking space with a bare 400;
+/// the same text with a plain space is found. One refused anyway says what.
+#[tokio::test]
+async fn an_inline_selection_goes_with_plain_spaces() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/wiki/api/v2/inline-comments"))
+        .respond_with(|req: &Request| {
+            let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap_or_default();
+            let text = body["inlineCommentProperties"]["textSelection"].as_str().unwrap_or("");
+            if text.contains('\u{a0}') || text == "missing" {
+                return ResponseTemplate::new(400).set_body_json(json!({ "errors": [{
+                    "status": 400, "code": "INVALID_REQUEST_PARAMETER",
+                    "title": "Can not create inline comment"
+                }]}));
+            }
+            ResponseTemplate::new(200).set_body_json(json!({
+                "id": "77", "body": { "storage": { "value": "<p>ok</p>" } },
+                "properties": { "inlineMarkerRef": "m-77", "inlineOriginalSelection": text }
+            }))
+        })
+        .mount(&server)
+        .await;
+    let c = client(&server);
+    let anchor = |text: &str| InlineAnchor {
+        text: text.into(),
+        match_index: Some(0),
+        match_count: Some(1),
+        ..Default::default()
+    };
+    let posted = c
+        .add_inline_comment(&PageId::new("1001"), &anchor("Team\u{a0}Handbook"), "<p>ok</p>")
+        .await
+        .unwrap();
+    assert_eq!(posted.anchor.unwrap().text, "Team Handbook");
+
+    let err = c
+        .add_inline_comment(&PageId::new("1001"), &anchor("missing"), "<p>ok</p>")
+        .await
+        .unwrap_err();
+    let said = err.to_string();
+    assert!(said.contains("\"missing\"") && said.contains("page 1001"), "{said}");
+}
+
 #[tokio::test]
 async fn inline_comment_creation_sends_the_anchor_selection() {
     let server = MockServer::start().await;

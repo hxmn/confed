@@ -619,16 +619,35 @@ impl ConfluenceClient for CloudClient {
         anchor: &InlineAnchor,
         body: &str,
     ) -> ApiResult<Comment> {
+        // Cloud matches the selection against text with plain spaces where
+        // the page has non-breaking ones, and refuses one holding U+00A0.
+        let selection = anchor.text.replace('\u{a0}', " ");
         let payload = json!({
             "pageId": page.as_str(),
             "body": storage_body(body),
             "inlineCommentProperties": {
-                "textSelection": anchor.text,
+                "textSelection": selection,
                 "textSelectionMatchCount": anchor.match_count.unwrap_or(1),
                 "textSelectionMatchIndex": anchor.match_index.unwrap_or(0),
             },
         });
-        let created: v2::Comment = self.http.post_json("api/v2/inline-comments", &payload).await?;
+        let created: v2::Comment =
+            match self.http.post_json("api/v2/inline-comments", &payload).await {
+                Ok(created) => created,
+                // A bare 400 that names nothing: say what was refused.
+                Err(ApiError::Server { status: 400, body })
+                    if body.contains("Can not create inline comment") =>
+                {
+                    return Err(ApiError::Rejected(format!(
+                        "Confluence refused an inline comment on \"{selection}\" (occurrence {} \
+                         of {}) on page {page}: the text was not found as given in the page; \
+                         check that the page on the server has it ({body})",
+                        anchor.match_index.unwrap_or(0) + 1,
+                        anchor.match_count.unwrap_or(1)
+                    )));
+                }
+                Err(e) => return Err(e),
+            };
         let mut comment = created.into_domain(CommentKind::Inline, page);
         if comment.body_storage.is_empty() {
             comment.body_storage = body.to_string();
