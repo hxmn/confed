@@ -430,7 +430,13 @@ pub fn compute_status(
     // will give them.
     let planned = crate::paths::plan_from_records(remote, base);
     for record in remote {
-        if record.deleted || base_by_id.contains_key(record.page_id.as_str()) {
+        // A page a file already names — after `.state.db` was rebuilt, every
+        // file — is that file's (`?`, which the next pull adopts), not a
+        // second, new page.
+        if record.deleted
+            || base_by_id.contains_key(record.page_id.as_str())
+            || seen_ids.contains(&record.page_id)
+        {
             continue;
         }
         let key = format!("\u{10ffff}remote:{}", record.page_id);

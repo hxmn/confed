@@ -5554,3 +5554,20 @@ both_flavors!(a_root_scope_reaches_through_folders, |mut h: Harness| async move 
     assert!(h.ws.state().get_page("1002").unwrap().is_some(), "the page in the folder");
     assert!(h.ws.state().get_page("1003").unwrap().is_none());
 });
+
+// With `.state.db` lost and rebuilt by a fetch, a page whose file is there is
+// listed once — as that file — not again as new on the server.
+both_flavors!(a_rebuilt_state_lists_each_page_once, |mut h: Harness| async move {
+    h.mock.seed_page("1001", "Doc", None, "<p>Body.</p>");
+    h.pull().await;
+    h.ws.state().delete_page("1001").unwrap();
+    h.engine.fetch(&mut h.ws, &Default::default()).await.unwrap();
+    let scan = confed_core::worktree::scan(&h.ws).unwrap();
+    let listed: Vec<_> = scan
+        .pages
+        .iter()
+        .filter(|p| p.page_id.as_deref() == Some("1001"))
+        .map(|p| (p.path.clone(), p.state))
+        .collect();
+    assert_eq!(listed, [("Doc.md".to_string(), PageState::Untracked)], "{listed:?}");
+});
