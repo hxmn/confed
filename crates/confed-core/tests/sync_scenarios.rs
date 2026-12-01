@@ -5369,3 +5369,23 @@ both_flavors!(a_refused_draft_is_one_failure_not_the_whole_push, |mut h: Harness
     assert_eq!(outcome.failed[0].page_id, "1001");
     assert!(h.read("Teams.md").contains("<!--c new"), "the draft is kept");
 });
+
+// An archived page drops out of the listing of current pages, as on Cloud.
+// A workspace treats it as removed — as a fresh clone, which does not have
+// it, would: its file goes when clean, and it is named when it has edits.
+both_flavors!(an_archived_page_leaves_the_workspace, |mut h: Harness| async move {
+    h.mock.seed_page("1001", "Old", None, "<p>Old.</p>");
+    h.mock.seed_page("1002", "Edited", None, "<p>Edited.</p>");
+    h.pull().await;
+    h.edit_body("Edited.md", "\nLocal work.\n");
+    h.mock.archive_page("1001");
+    h.mock.archive_page("1002");
+
+    let report = PullOptions { report_blocked: true, ..PullOptions::everything() };
+    let outcome = h.engine.pull(&mut h.ws, &report).await.expect("pull");
+    assert!(!h.path("Old.md").exists(), "{outcome:?}");
+    assert_eq!(outcome.deleted.len(), 1, "{outcome:?}");
+    let blocked: Vec<&str> = outcome.skipped_dirty.iter().map(|b| b.path.as_str()).collect();
+    assert_eq!(blocked, ["Edited.md"]);
+    assert!(h.read("Edited.md").contains("Local work."));
+});

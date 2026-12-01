@@ -362,6 +362,15 @@ impl MockClient {
         state.refactor_silently = refactor;
     }
 
+    /// Archive a page, as from the browser: it drops out of the listing of
+    /// current pages, and reading it says `archived`.
+    pub fn archive_page(&self, id: &str) {
+        let mut state = self.state.lock().expect("mock poisoned");
+        if let Some(page) = state.pages.get_mut(id) {
+            page.summary.status = PageStatus::Archived;
+        }
+    }
+
     /// Refuse every inline-comment create with a 400, as Cloud does a
     /// selection it cannot find ("Can not create inline comment").
     pub fn refuse_inline_comments(&self, refuse: bool) {
@@ -962,6 +971,8 @@ impl ConfluenceClient for MockClient {
             .pages
             .values()
             .filter(|p| !p.deleted && p.summary.space_key == space.key)
+            // The listing is of current pages: an archived one is not in it.
+            .filter(|p| p.summary.status != PageStatus::Archived)
             .filter(|p| !state.skipped_in_listing.contains(&p.summary.id.0))
             .map(|p| {
                 let mut summary = p.summary.clone();

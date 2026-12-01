@@ -587,9 +587,13 @@ impl SyncEngine {
             let gone = match self.client.get_page(&PageId::new(&page_id), BodyFormat::Storage).await
             {
                 Ok(page) => {
+                    // Archived too: it leaves the listing of current pages, and a
+                    // fresh clone does not have it.
                     matches!(
                         page.summary.status,
-                        confed_api::PageStatus::Trashed | confed_api::PageStatus::Deleted
+                        confed_api::PageStatus::Trashed
+                            | confed_api::PageStatus::Deleted
+                            | confed_api::PageStatus::Archived
                     ) || (!page.summary.space_key.is_empty()
                         && page.summary.space_key != self.space.key)
                 }
