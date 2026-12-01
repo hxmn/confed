@@ -5571,3 +5571,37 @@ both_flavors!(a_rebuilt_state_lists_each_page_once, |mut h: Harness| async move 
         .collect();
     assert_eq!(listed, [("Doc.md".to_string(), PageState::Untracked)], "{listed:?}");
 });
+
+// The server stores an untouched macro with its parameters in another
+// order after a push: the file takes the server's text, and the macro is
+// not taken for edited and sent again by the next push.
+both_flavors!(a_macro_the_server_reorders_is_not_sent_again, |mut h: Harness| async move {
+    h.mock.seed_page(
+        "1001",
+        "Doc",
+        None,
+        "<ac:structured-macro ac:name=\"jira\" ac:macro-id=\"m-1\"><ac:parameter ac:name=\"key\">ENG-1</ac:parameter><ac:parameter ac:name=\"server\">System</ac:parameter></ac:structured-macro><p>Text.</p>",
+    );
+    h.pull().await;
+    h.mock.reorder_macro_parameters(true);
+    h.write("Doc.md", &h.read("Doc.md").replace("Text.", "Edited text."));
+    h.push().await;
+    assert!(h
+        .mock
+        .page_body("1001")
+        .unwrap()
+        .contains("\"server\">System</ac:parameter><ac:parameter ac:name=\"key\""));
+    assert_eq!(h.status("1001"), PageState::Unchanged);
+    let calls = h.mock.calls().len();
+    h.push().await;
+    assert_eq!(h.mock.calls().len(), calls, "nothing to send: {:?}", h.mock.calls());
+
+    // An edit elsewhere copies the macro as the server has it.
+    h.mock.reorder_macro_parameters(false);
+    let before = h.mock.page_body("1001").unwrap();
+    let macro_end = before.find("<p>").unwrap();
+    h.write("Doc.md", &h.read("Doc.md").replace("Edited text.", "Edited again."));
+    h.push().await;
+    let after = h.mock.page_body("1001").unwrap();
+    assert_eq!(&after[..macro_end], &before[..macro_end], "the macro is copied, not rewritten");
+});

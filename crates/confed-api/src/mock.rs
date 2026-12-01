@@ -117,6 +117,9 @@ pub struct MockClient {
     /// Whether a Data Center inline comment saves a new page version. 9.5.4
     /// wraps the marker in place; the switch exercises servers that do not.
     inline_bumps_version: Arc<std::sync::atomic::AtomicBool>,
+    /// Whether a stored body has the parameters of each macro in reverse
+    /// order, as Cloud sometimes stores a macro it re-serializes.
+    reorder_parameters: Arc<std::sync::atomic::AtomicBool>,
     /// Run when a call whose name starts with the key is made — something a
     /// test needs to happen in the middle of an operation.
     hooks: Arc<Mutex<Vec<(String, Hook)>>>,
@@ -150,6 +153,7 @@ impl MockClient {
             },
             next_id: Arc::new(AtomicU64::new(1000)),
             inline_bumps_version: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            reorder_parameters: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             hooks: Arc::default(),
             user: User {
                 user_key: Some("ff8081".into()),
@@ -243,10 +247,22 @@ impl MockClient {
     /// A body as this server stores it: what Cloud keeps of it (see
     /// [`cloud_stored`]), or the body as it is on Data Center.
     fn stored(&self, body: &str) -> String {
-        match self.capabilities.flavor {
+        let body = match self.capabilities.flavor {
             Flavor::Cloud => cloud_stored(body),
             Flavor::DataCenter => body.to_string(),
+        };
+        // Not under the state lock: callers may hold it.
+        if self.reorder_parameters.load(Ordering::SeqCst) {
+            reverse_parameters(&body)
+        } else {
+            body
         }
+    }
+
+    /// Store each macro's parameters in reverse order from now on, as Cloud
+    /// was once seen to after a push.
+    pub fn reorder_macro_parameters(&self, reorder: bool) {
+        self.reorder_parameters.store(reorder, Ordering::SeqCst);
     }
 
     fn fresh_id(&self) -> String {
@@ -787,6 +803,34 @@ impl MockClient {
 /// Cloud stores ADF and renders storage from it: a page link written by id
 /// (`<ri:page ri:content-id="…"/>`) loses the id and resolves to nothing,
 /// while one by title (`ri:content-title`, `ri:space-key`) is kept.
+/// Each macro's run of `ac:parameter` elements, reversed.
+fn reverse_parameters(body: &str) -> String {
+    const OPEN: &str = "<ac:parameter ";
+    const CLOSE: &str = "</ac:parameter>";
+    let mut out = String::with_capacity(body.len());
+    let mut rest = body;
+    while let Some(at) = rest.find(OPEN) {
+        out.push_str(&rest[..at]);
+        let mut run: Vec<&str> = Vec::new();
+        let mut tail = &rest[at..];
+        while tail.starts_with(OPEN) {
+            let Some(end) = tail.find(CLOSE) else { break };
+            run.push(&tail[..end + CLOSE.len()]);
+            tail = &tail[end + CLOSE.len()..];
+        }
+        if run.is_empty() {
+            out.push_str(OPEN);
+            rest = &rest[at + OPEN.len()..];
+            continue;
+        }
+        run.reverse();
+        out.push_str(&run.concat());
+        rest = tail;
+    }
+    out.push_str(rest);
+    out
+}
+
 fn cloud_stored(body: &str) -> String {
     let mut out = String::with_capacity(body.len());
     let mut rest = body;

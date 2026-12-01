@@ -1445,6 +1445,7 @@ impl SyncEngine {
                     None
                 };
 
+                let sent = body_storage.clone();
                 let mut updated = self
                     .client
                     .update_page(
@@ -1503,6 +1504,9 @@ impl SyncEngine {
                     &file,
                     labels_failed.as_ref().map(|(now, _)| now.as_slice()),
                 )?;
+                if let Some(sent) = sent.filter(|sent| *sent != updated.body_storage) {
+                    self.take_in_server_text(ws, &page_id, &path, &sent, &updated.body_storage)?;
+                }
                 if let Some((_, e)) = labels_failed {
                     ws.state().log(
                         "push-update",
@@ -1844,6 +1848,43 @@ impl SyncEngine {
             }
         }
         Ok(None)
+    }
+
+    /// The server stored a body other than the one sent — Cloud re-serializes
+    /// what it takes in, a macro's parameters in another order, say. When
+    /// the file reads exactly as what was sent, it is rendered again from
+    /// what the server has, so file and base agree and the next edit does not
+    /// find an untouched block changed. A file that says more is left as it is.
+    fn take_in_server_text(
+        &self,
+        ws: &mut Workspace,
+        page_id: &str,
+        path: &str,
+        sent: &str,
+        stored: &str,
+    ) -> Result<()> {
+        let opts = page_convert_options(ws, path)?;
+        let (Ok(as_sent), Ok(as_stored)) = (
+            confed_converter::storage_to_markdown(sent, &opts),
+            confed_converter::storage_to_markdown(stored, &opts),
+        ) else {
+            return Ok(());
+        };
+        let abs = ws.absolute(path);
+        let Ok(content) = std::fs::read_to_string(&abs) else { return Ok(()) };
+        let mut file = crate::frontmatter::parse(&content, path)?;
+        let sent_body = confed_converter::marks::strip(&as_sent.markdown).body;
+        if file.body != sent_body || as_sent.markdown == as_stored.markdown {
+            return Ok(());
+        }
+        file.marks.retain(|m| m.id.is_new());
+        file.set_body(as_stored.markdown);
+        write_atomic(&abs, &file.render()?)?;
+        if let Some(mut record) = ws.state().get_page(page_id)? {
+            record.markdown_hash = file.content_hash();
+            ws.state().upsert_page(&record)?;
+        }
+        Ok(())
     }
 
     /// A labels-only change: the labels go up, the page keeps its version,
