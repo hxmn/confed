@@ -28,7 +28,11 @@ saves no version. It drops the id of a page link written by id (`ri:content-id`)
 links go by title. Editor-authored content needed work: emoji (`ac:name="blue-star"` with
 `ac:emoji-fallback`), numbered table rows, inline smart links, task ids, editor panels
 (`containerLevel`), invisible characters as named entities, and page layouts (Cloud wraps
-the whole body of a page with any layout section in `ac:layout`).
+the whole body of a page with any layout section in `ac:layout`). With those fixed, a page
+made in the editor's own format with every kind of element comes back, after an edit of
+one paragraph, with every other element as the editor stored it (the live test
+`editor_elements_survive_an_unrelated_edit`). Decision: keep storage format on Cloud; no
+ADF backend for now.
 
 **Q4 — Admonition mapping: GitHub alerts (`> [!NOTE]`) — recommended — vs preserved
 `confluence` fences.** Alerts are readable/editable everywhere but GitHub-specific;
