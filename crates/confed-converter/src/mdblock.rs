@@ -92,7 +92,7 @@ pub fn group_text<'a>(group: &[&'a AstNode<'a>], markdown: &str) -> String {
 
 /// Parse once and hand back both the AST root and the block line ranges, so
 /// callers that need the nodes do not pay for a second parse.
-pub fn parse<'a>(arena: &'a Arena<AstNode<'a>>, markdown: &str) -> &'a AstNode<'a> {
+pub fn parse<'a>(arena: &'a Arena<'a>, markdown: &str) -> &'a AstNode<'a> {
     parse_document(arena, markdown, &options())
 }
 

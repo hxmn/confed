@@ -10,7 +10,7 @@
 //!   for every block that did not change, so [`generate`]'s lossiness is
 //!   confined to blocks the user actually touched.
 
-use comrak::nodes::{AstNode, ListType, NodeValue};
+use comrak::nodes::{AstNode, ListType, NodeTableRow, NodeTaskItem, NodeValue};
 use comrak::Arena;
 use similar::{capture_diff_slices, Algorithm, DiffOp};
 
@@ -153,7 +153,7 @@ impl<'a> Generator<'a> {
                 self.inline_run(node, out)?;
                 out.push_str(&format!("</h{level}>"));
             }
-            NodeValue::ThematicBreak => out.push_str("<hr />"),
+            NodeValue::ThematicBreak(_) => out.push_str("<hr />"),
             NodeValue::CodeBlock(c) => {
                 let info = c.info.trim();
                 if info == PRESERVED_LANG {
@@ -230,8 +230,8 @@ impl<'a> Generator<'a> {
         out.push_str("<li>");
         // A box the parser took although it was escaped, `- \[x\] text`, is
         // the item's text: put back what the parser took away.
-        if let NodeValue::TaskItem(state) = node.data.borrow().value {
-            let mark = state.unwrap_or(' ');
+        if let NodeValue::TaskItem(ref state) = node.data.borrow().value {
+            let mark = state.symbol.unwrap_or(' ');
             out.push_str(&format!("[{}] ", dom::escape_text(&mark.to_string())));
         }
         self.item_content(node, out)?;
@@ -294,7 +294,10 @@ impl<'a> Generator<'a> {
     }
 
     fn task(&self, node: &'a AstNode<'a>, out: &mut String) -> ConvertResult<()> {
-        let done = matches!(node.data.borrow().value, NodeValue::TaskItem(Some(_)));
+        let done = matches!(
+            node.data.borrow().value,
+            NodeValue::TaskItem(NodeTaskItem { symbol: Some(_), .. })
+        );
         out.push_str("<ac:task><ac:task-status>");
         out.push_str(if done { "complete" } else { "incomplete" });
         out.push_str("</ac:task-status><ac:task-body>");
@@ -338,7 +341,10 @@ impl<'a> Generator<'a> {
     fn table(&self, node: &'a AstNode<'a>, out: &mut String) -> ConvertResult<()> {
         out.push_str("<table><tbody>");
         for row in node.children() {
-            let header = matches!(row.data.borrow().value, NodeValue::TableRow(true));
+            let header = matches!(
+                row.data.borrow().value,
+                NodeValue::TableRow(NodeTableRow { header: true, .. })
+            );
             out.push_str("<tr>");
             for cell in row.children() {
                 let tag = if header { "th" } else { "td" };
@@ -539,9 +545,9 @@ impl<'a> Generator<'a> {
                 HtmlTag::Close(name) if dom::is_void(&name) => {}
                 _ => out.push_str(h),
             },
-            NodeValue::Strong => self.wrapped(node, "<strong>", "</strong>", out)?,
-            NodeValue::Emph => self.wrapped(node, "<em>", "</em>", out)?,
-            NodeValue::Strikethrough => self.wrapped(node, "<del>", "</del>", out)?,
+            NodeValue::Strong(_) => self.wrapped(node, "<strong>", "</strong>", out)?,
+            NodeValue::Emph(_) => self.wrapped(node, "<em>", "</em>", out)?,
+            NodeValue::Strikethrough(_) => self.wrapped(node, "<del>", "</del>", out)?,
             NodeValue::Link(l) => {
                 let outer = self.open_marks.borrow().clone();
                 for r in outer.iter().rev() {

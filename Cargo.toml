@@ -62,7 +62,7 @@ clap = { version = "4", features = ["derive", "env", "wrap_help"] }
 clap_complete = "4"
 # Parsing only: the default features add syntax highlighting (syntect, with
 # unmaintained and vulnerable dependencies) and comrak's own CLI, neither used.
-comrak = { version = "0.39", default-features = false }
+comrak = { version = "1", default-features = false }
 crossterm = "0.29"
 diffy = "0.5"
 futures = "0.3"

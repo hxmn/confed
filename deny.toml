@@ -35,6 +35,8 @@ allow = [
     "ISC",
     "Zlib",
     "Unicode-3.0",
+    # The earlier Unicode data license (finl_unicode, through comrak).
+    "Unicode-DFS-2016",
     "CDLA-Permissive-2.0",
 ]
 confidence-threshold = 0.9
