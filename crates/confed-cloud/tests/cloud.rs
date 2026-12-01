@@ -10,7 +10,7 @@ use confed_api::{
 };
 use confed_cloud::CloudClient;
 use serde_json::json;
-use wiremock::matchers::{body_json, header_exists, method, path, query_param};
+use wiremock::matchers::{body_json, header_exists, method, path, path_regex, query_param};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 /// The site root a Cloud tenant exposes: origin + `/wiki`.
@@ -376,9 +376,22 @@ async fn labels_read_from_v2_and_write_through_v1() {
     c.remove_label(&PageId::new("1001"), "needs review").await.unwrap();
 }
 
+/// As Cloud answers a comment that has no replies.
+async fn mount_no_replies(server: &MockServer) {
+    Mock::given(method("GET"))
+        .and(path_regex(r"^/wiki/api/v2/(footer|inline)-comments/[^/]+/children$"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({ "results": [], "_links": {} })),
+        )
+        .with_priority(10)
+        .mount(server)
+        .await;
+}
+
 #[tokio::test]
 async fn comments_merge_footer_and_inline_lists() {
     let server = MockServer::start().await;
+    mount_no_replies(&server).await;
     Mock::given(method("GET"))
         .and(path("/wiki/api/v2/pages/1001/footer-comments"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -413,6 +426,77 @@ async fn comments_merge_footer_and_inline_lists() {
     assert_eq!(comments[1].kind, CommentKind::Inline);
     assert!(comments[1].resolved);
     assert_eq!(comments[1].anchor.as_ref().unwrap().text, "first week checklist");
+}
+
+/// Cloud lists only the top of each thread under the page; replies are read
+/// from each comment's `children`, footer replies to any depth.
+#[tokio::test]
+async fn comment_listings_read_the_replies_of_each_thread() {
+    let server = MockServer::start().await;
+    mount_no_replies(&server).await;
+    let comment = |id: &str, body: &str| json!({ "id": id, "pageId": "1001", "body": { "storage": { "value": body } } });
+    let listing = |items: Vec<serde_json::Value>| {
+        ResponseTemplate::new(200).set_body_json(json!({ "results": items, "_links": {} }))
+    };
+    for (route, items) in [
+        ("/wiki/api/v2/pages/1001/footer-comments", vec![comment("10", "<p>Root</p>")]),
+        ("/wiki/api/v2/pages/1001/inline-comments", vec![comment("11", "<p>Inline</p>")]),
+        ("/wiki/api/v2/footer-comments/10/children", vec![comment("20", "<p>Reply</p>")]),
+        ("/wiki/api/v2/footer-comments/20/children", vec![comment("30", "<p>Deeper</p>")]),
+        ("/wiki/api/v2/inline-comments/11/children", vec![comment("21", "<p>Inline reply</p>")]),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(route))
+            .respond_with(listing(items))
+            .mount(&server)
+            .await;
+    }
+
+    let comments = client(&server).list_comments(&PageId::new("1001")).await.unwrap();
+    let parent = |id: &str| {
+        let c = comments.iter().find(|c| c.id.as_str() == id).unwrap_or_else(|| panic!("{id}"));
+        (c.kind, c.parent_comment_id.as_ref().map(|p| p.as_str().to_string()))
+    };
+    assert_eq!(comments.len(), 5, "{comments:?}");
+    assert_eq!(parent("20"), (CommentKind::Footer, Some("10".into())));
+    assert_eq!(parent("30"), (CommentKind::Footer, Some("20".into())));
+    assert_eq!(parent("21"), (CommentKind::Inline, Some("11".into())));
+}
+
+/// Deleting a comment on Cloud leaves its replies: they are deleted first.
+#[tokio::test]
+async fn deleting_a_comment_deletes_its_replies_first() {
+    let server = MockServer::start().await;
+    mount_no_replies(&server).await;
+    Mock::given(method("GET"))
+        .and(path("/wiki/api/v2/footer-comments/10/children"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "results": [{ "id": "20", "body": { "storage": { "value": "<p>r</p>" } } }],
+            "_links": {}
+        })))
+        .mount(&server)
+        .await;
+    for id in ["10", "20"] {
+        Mock::given(method("DELETE"))
+            .and(path(format!("/wiki/api/v2/footer-comments/{id}")))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    client(&server)
+        .delete_comment(&confed_api::CommentId::new("10"), CommentKind::Footer)
+        .await
+        .unwrap();
+    let deleted: Vec<String> = server
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.method.as_str() == "DELETE")
+        .map(|r| r.url.path().to_string())
+        .collect();
+    assert_eq!(deleted, ["/wiki/api/v2/footer-comments/20", "/wiki/api/v2/footer-comments/10"]);
 }
 
 /// A reply names its parent and nothing else — Cloud refuses `pageId` beside

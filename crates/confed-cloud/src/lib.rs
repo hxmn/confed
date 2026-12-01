@@ -176,6 +176,35 @@ impl CloudClient {
     }
 }
 
+impl CloudClient {
+    /// The direct replies to one comment, each naming it as its parent.
+    async fn comment_children(
+        &self,
+        kind: CommentKind,
+        id: &CommentId,
+        page: &PageId,
+    ) -> ApiResult<Vec<Comment>> {
+        let query = [("body-format", "storage".to_string()), ("limit", PAGE_SIZE.to_string())];
+        let children: Vec<v2::Comment> = collect_cursor(
+            &self.http,
+            &format!("api/v2/{}/{id}/children", comment_collection(kind)),
+            &query,
+            None,
+        )
+        .await?;
+        Ok(children
+            .into_iter()
+            .map(|c| {
+                let mut reply = c.into_domain(kind, page);
+                reply.parent_comment_id.get_or_insert_with(|| id.clone());
+                // A reply has no selection of its own.
+                reply.anchor = None;
+                reply
+            })
+            .collect())
+    }
+}
+
 fn comment_collection(kind: CommentKind) -> &'static str {
     match kind {
         CommentKind::Footer => "footer-comments",
@@ -527,9 +556,24 @@ impl ConfluenceClient for CloudClient {
         )
         .await?;
 
-        let mut out: Vec<Comment> =
-            footer.into_iter().map(|c| c.into_domain(CommentKind::Footer, page)).collect();
-        out.extend(inline.into_iter().map(|c| c.into_domain(CommentKind::Inline, page)));
+        // Cloud lists only the top of each thread under the page: replies are
+        // each comment's `children`, footer replies to any depth, inline ones
+        // one level deep.
+        let mut out: Vec<Comment> = Vec::new();
+        for (kind, roots) in [(CommentKind::Footer, footer), (CommentKind::Inline, inline)] {
+            let mut pending: Vec<Comment> =
+                roots.into_iter().map(|c| c.into_domain(kind, page)).collect();
+            pending.reverse();
+            while let Some(comment) = pending.pop() {
+                let deeper = kind == CommentKind::Footer || comment.parent_comment_id.is_none();
+                if deeper {
+                    let mut replies = self.comment_children(kind, &comment.id, page).await?;
+                    replies.reverse();
+                    pending.extend(replies);
+                }
+                out.push(comment);
+            }
+        }
         Ok(out)
     }
 
@@ -657,6 +701,27 @@ impl ConfluenceClient for CloudClient {
     }
 
     async fn delete_comment(&self, id: &CommentId, kind: CommentKind) -> ApiResult<()> {
+        // Deleting a comment leaves its replies on Cloud: they go first,
+        // deepest first. A reply nobody can list is still not a reason to
+        // keep the comment asked to go.
+        let page = PageId::new("");
+        let mut thread: Vec<CommentId> = Vec::new();
+        let mut pending = vec![id.clone()];
+        while let Some(parent) = pending.pop() {
+            let replies = self.comment_children(kind, &parent, &page).await.unwrap_or_default();
+            for reply in replies {
+                thread.push(reply.id.clone());
+                if kind == CommentKind::Footer {
+                    pending.push(reply.id);
+                }
+            }
+        }
+        for reply in thread.iter().rev() {
+            match self.http.delete(&format!("api/v2/{}/{reply}", comment_collection(kind))).await {
+                Ok(()) | Err(ApiError::NotFound(_)) => {}
+                Err(e) => return Err(e),
+            }
+        }
         self.http.delete(&format!("api/v2/{}/{id}", comment_collection(kind))).await
     }
 
