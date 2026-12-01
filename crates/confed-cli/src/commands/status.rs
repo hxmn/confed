@@ -30,6 +30,9 @@ struct StatusEntry {
     /// Inline comments whose anchor text can no longer be found in the page.
     #[serde(skip_serializing_if = "is_zero")]
     orphaned_comments: usize,
+    /// Files in the page's sidecar a push would upload, replace or delete.
+    #[serde(skip_serializing_if = "is_zero")]
+    attachments_pending: usize,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -63,6 +66,20 @@ fn comment_counts(ws: &confed_core::workspace::Workspace, page: &PageStatus) -> 
     (drafts, orphaned)
 }
 
+/// Attachment work that is not page work: files in the sidecar a push would
+/// upload, replace with a new version, or delete on the server.
+fn attachment_count(ws: &confed_core::workspace::Workspace, page: &PageStatus) -> usize {
+    let (Some(page_id), false) = (&page.page_id, page.path.is_empty()) else { return 0 };
+    if page.state == PageState::LocalDeleted || page.state == PageState::RemoteDeleted {
+        return 0;
+    }
+    let sidecar = ws.absolute(&confed_core::paths::sidecar_for(&page.path));
+    let recorded = ws.state().page_attachments(page_id).unwrap_or_default();
+    confed_core::attachments::unpushed_attachments(&sidecar, &recorded)
+        .map(|pending| pending.len())
+        .unwrap_or(0)
+}
+
 pub fn run(ctx: &mut Context, args: &StatusArgs) -> Result<Output> {
     let ws = ctx.workspace()?;
     let scan = worktree::scan(ws)?;
@@ -89,15 +106,22 @@ fn render(ctx: &Context, args: &StatusArgs, scan: Scan) -> Result<Output> {
     let space = ws.space_key().unwrap_or_default();
     let last_fetch = ws.state().get_meta("last_fetch_at")?;
 
-    let interesting: Vec<&PageStatus> =
-        scan.pages.iter().filter(|p| p.state != PageState::Unchanged).collect();
+    let attachments: Vec<usize> = scan.pages.iter().map(|p| attachment_count(ws, p)).collect();
+    let interesting: Vec<&PageStatus> = scan
+        .pages
+        .iter()
+        .zip(&attachments)
+        .filter(|(p, &a)| p.state != PageState::Unchanged || a > 0)
+        .map(|(p, _)| p)
+        .collect();
 
     let counts: Vec<(usize, usize)> = scan.pages.iter().map(|p| comment_counts(ws, p)).collect();
     let entries: Vec<StatusEntry> = scan
         .pages
         .iter()
         .zip(&counts)
-        .map(|(p, &(comment_drafts, orphaned_comments))| StatusEntry {
+        .zip(&attachments)
+        .map(|((p, &(comment_drafts, orphaned_comments)), &attachments_pending)| StatusEntry {
             page_id: p.page_id.clone(),
             path: p.path.clone(),
             title: p.title.clone(),
@@ -108,6 +132,7 @@ fn render(ctx: &Context, args: &StatusArgs, scan: Scan) -> Result<Output> {
             tampered_fields: p.tampering.iter().map(|t| t.field.to_string()).collect(),
             comment_drafts,
             orphaned_comments,
+            attachments_pending,
         })
         .collect();
 
@@ -122,16 +147,16 @@ fn render(ctx: &Context, args: &StatusArgs, scan: Scan) -> Result<Output> {
 
     let clean = result["clean"].as_bool().unwrap_or(false);
     let result = if args.summary {
-        summarize(&space, last_fetch.as_deref(), clean, &scan, &counts)
+        summarize(&space, last_fetch.as_deref(), clean, &scan, &counts, &attachments)
     } else {
         result
     };
     let human = if args.summary {
         render_summary(&result)
     } else if args.short {
-        render_short(&scan, &counts)
+        render_short(&scan, &counts, &attachments)
     } else {
-        render_long(ctx, &scan, &counts, &space, last_fetch.as_deref())
+        render_long(ctx, &scan, &counts, &attachments, &space, last_fetch.as_deref())
     };
 
     let mut output = Output::new(result, human);
@@ -161,6 +186,7 @@ fn summarize(
     clean: bool,
     scan: &Scan,
     counts: &[(usize, usize)],
+    attachments: &[usize],
 ) -> serde_json::Value {
     let mut by_state = std::collections::BTreeMap::new();
     for page in &scan.pages {
@@ -170,8 +196,9 @@ fn summarize(
         .pages
         .iter()
         .zip(counts)
-        .filter(|(p, (drafts, _))| p.state != PageState::Unchanged || *drafts > 0)
-        .map(|(p, _)| json!({ "path": display_path(p), "state": p.state.as_str() }))
+        .zip(attachments)
+        .filter(|((p, (drafts, _)), a)| p.state != PageState::Unchanged || *drafts > 0 || **a > 0)
+        .map(|((p, _), _)| json!({ "path": display_path(p), "state": p.state.as_str() }))
         .collect();
     let drafts: usize = counts.iter().map(|(d, _)| d).sum();
     json!({
@@ -182,6 +209,7 @@ fn summarize(
         "pages_total": scan.pages.len(),
         "counts_by_state": by_state,
         "comment_drafts": drafts,
+        "attachments_pending": attachments.iter().sum::<usize>(),
         "untracked_files_count": scan.untracked_files.len(),
         "unreadable_count": scan.unreadable.len(),
         "changed": changed.iter().take(20).collect::<Vec<_>>(),
@@ -204,16 +232,23 @@ fn render_summary(result: &serde_json::Value) -> String {
     )
 }
 
-fn render_short(scan: &Scan, counts: &[(usize, usize)]) -> String {
+fn render_short(scan: &Scan, counts: &[(usize, usize)], attachments: &[usize]) -> String {
     let mut out = String::new();
-    for (page, &(drafts, _)) in scan.pages.iter().zip(counts) {
-        if page.state == PageState::Unchanged && drafts == 0 {
+    for ((page, &(drafts, _)), &files) in scan.pages.iter().zip(counts).zip(attachments) {
+        if page.state == PageState::Unchanged && drafts == 0 && files == 0 {
             continue;
         }
-        let code = if page.state == PageState::Unchanged { 'c' } else { page.state.short_code() };
+        let code = match page.state {
+            PageState::Unchanged if files > 0 => 'M',
+            PageState::Unchanged => 'c',
+            state => state.short_code(),
+        };
         let mut line = format!("{code} {}", display_path(page));
         if drafts > 0 {
             line.push_str(&format!("  +{drafts} comment"));
+        }
+        if files > 0 {
+            line.push_str(&format!("  +{files} attachment"));
         }
         let _ = writeln!(out, "{line}");
     }
@@ -227,6 +262,7 @@ fn render_long(
     ctx: &Context,
     scan: &Scan,
     counts: &[(usize, usize)],
+    attachments: &[usize],
     space: &str,
     last_fetch: Option<&str>,
 ) -> String {
@@ -307,6 +343,25 @@ fn render_long(
         let _ = writeln!(out, "\n{}", style.green("Comment drafts (posted on push)"));
         for (page, drafts) in with_drafts {
             let _ = writeln!(out, "  {}  {}", display_path(page), style.dim(&format!("+{drafts}")));
+        }
+    }
+    let with_files: Vec<(&PageStatus, usize)> = scan
+        .pages
+        .iter()
+        .zip(attachments)
+        .filter(|(_, &files)| files > 0)
+        .map(|(p, &files)| (p, files))
+        .collect();
+    if !with_files.is_empty() {
+        any = true;
+        let _ = writeln!(out, "\n{}", style.green("Attachments to push"));
+        for (page, files) in with_files {
+            let _ = writeln!(
+                out,
+                "  {}  {}",
+                display_path(page),
+                style.dim(&plural(files, "file", "files"))
+            );
         }
     }
     let with_orphans: Vec<(&PageStatus, usize)> = scan

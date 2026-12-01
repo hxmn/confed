@@ -425,6 +425,12 @@ inline comments whose text is gone). Both are omitted from the JSON when zero, a
 human output lists pages with drafts under *Comment drafts* — with `c` as the short
 code when the page is otherwise unchanged.
 
+`attachments_pending` counts the files in a page's sidecar that the next push would
+upload, replace with a new version or delete on the server (omitted when zero). A page
+with any is not clean — `M` in `--short`, listed under *Attachments to push*, and
+`--exit-code` returns 10 — even when its Markdown is unchanged. `--summary` gives the
+total.
+
 ## confed tree
 
 ```bash

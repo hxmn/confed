@@ -3114,6 +3114,36 @@ async fn clone_takes_the_base_url_from_a_space_url() {
     assert!(read(&parent.path().join(SPACE), ROOT_FILE).contains("Team Handbook"));
 }
 
+/// A file added to (or changed in) a page's sidecar is work for the next
+/// push, and `status` says so: not clean, the count per page, exit 10 with
+/// `--exit-code`.
+#[tokio::test]
+async fn status_counts_attachments_waiting_to_be_pushed() {
+    let server = dc_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(exit_code(&init(dir.path(), &server)), 0);
+    assert_eq!(exit_code(&run(confed_authed(dir.path(), &["pull"]))), 0);
+    let output = run(confed(dir.path(), &["status", "--exit-code", "--json"]));
+    assert_eq!(exit_code(&output), 0, "clean after a pull: {}", stderr(&output));
+
+    let sidecar = dir.path().join(".Team Handbook");
+    std::fs::create_dir_all(&sidecar).unwrap();
+    std::fs::write(sidecar.join("diagram.png"), b"png").unwrap();
+    let output = run(confed(dir.path(), &["status", "--exit-code", "--json"]));
+    assert_eq!(exit_code(&output), 10, "{}", stderr(&output));
+    let value = envelope(&output, "status");
+    assert_eq!(value["result"]["clean"], json!(false), "{value}");
+    let page = value["result"]["pages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["path"] == json!(ROOT_FILE))
+        .unwrap();
+    assert_eq!(page["attachments_pending"], json!(1), "{page}");
+    let short = run(confed(dir.path(), &["status", "--short"]));
+    assert!(stdout(&short).contains("+1 attachment"), "{}", stdout(&short));
+}
+
 /// `mv <page> <dir>/` moves the page into the folder under the name it has,
 /// as mv(1) moves a file; it does not rename the page after the folder.
 #[tokio::test]
