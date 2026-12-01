@@ -188,7 +188,7 @@ write a link as `<https://…>` or `[label](https://…)`. The full mapping in b
 | `status` | its block kept as a ` ```confluence ` fence (the colour has no Markdown form) |
 | dates (`<time>`) | their block kept as a ` ```confluence ` fence (a plain date would go back as text) |
 | images and links to attachments | `![alt](.Page/file.png)` |
-| links to pages in this workspace | relative `.md` links; written back by the page's title (`ri:content-title`) on both Cloud and Data Center, since Cloud drops a link's page id |
+| links to pages in this workspace | relative `.md` links — `Team%20Handbook/Onboarding.md` and `<Team Handbook/Onboarding.md>` are the same link; written back by the page's title (`ri:content-title`) on both Cloud and Data Center, since Cloud drops a link's page id |
 | links to pages elsewhere, users | absolute URLs built from the base URL |
 | `ac:emoticon` | the Unicode emoji: Cloud's `ac:emoji-fallback` or `ac:emoji-id`, else one of 22 legacy names; an edited paragraph gets its emoticon elements back as they were. A custom emoji (no character) keeps its block as a ` ```confluence ` fence |
 | **anything else** | a preserved ` ```confluence ` block |

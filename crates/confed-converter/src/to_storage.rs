@@ -636,7 +636,16 @@ impl<'a> Generator<'a> {
             );
         }
 
-        if let Some(target) = self.opts.link_targets.get(url.as_str()) {
+        // Markdown editors percent-encode a path with a space in it
+        // (`Team%20Handbook/…`); the angle-bracket form spells it as it is.
+        // Both name the same file.
+        let decoded = percent_decoded(&url);
+        let target = self
+            .opts
+            .link_targets
+            .get(url.as_str())
+            .or_else(|| decoded.as_deref().and_then(|d| self.opts.link_targets.get(d)));
+        if let Some(target) = target {
             return match target {
                 crate::PageTarget::Title(title) => page_link_by_title(title, None, label),
                 crate::PageTarget::Id(id) => match self.opts.page_titles.get(id) {
@@ -663,6 +672,7 @@ impl<'a> Generator<'a> {
         // in Confluence. Checked after pages, and only for paths that really are
         // inside the sidecar — a bare `Other.md` is a page, not a file.
         if let Some(file) = self.sidecar_filename(&url) {
+            let file = percent_decoded(&file).unwrap_or(file);
             let body = if label.contains('<') {
                 format!("<ac:link-body>{label}</ac:link-body>")
             } else {
@@ -683,7 +693,7 @@ impl<'a> Generator<'a> {
         } else {
             format!(r#" ac:alt="{}""#, dom::escape_attr(&strip_tags(alt)))
         };
-        match self.attachment_filename(&url) {
+        match self.attachment_filename(&url).map(|f| percent_decoded(&f).unwrap_or(f)) {
             Some(file) => format!(
                 r#"<ac:image{alt_attr}><ri:attachment ri:filename="{}" /></ac:image>"#,
                 dom::escape_attr(&file)
@@ -1368,6 +1378,16 @@ fn strip_tags(s: &str) -> String {
 }
 
 /// Undo `to_markdown`'s angle-bracket wrapping of destinations with spaces.
+/// `url` with its percent-escapes decoded, when it has any that decode to
+/// UTF-8 text.
+fn percent_decoded(url: &str) -> Option<String> {
+    if !url.contains('%') {
+        return None;
+    }
+    let decoded = percent_encoding::percent_decode_str(url).decode_utf8().ok()?;
+    (decoded != url).then(|| decoded.into_owned())
+}
+
 fn unwrap_destination(url: &str) -> String {
     url.strip_prefix('<').and_then(|u| u.strip_suffix('>')).unwrap_or(url).to_string()
 }
@@ -2087,6 +2107,39 @@ mod page_link_tests {
         )
         .unwrap();
         assert!(out.contains(r#"<ri:page ri:content-title="Not Pulled" />"#), "{out}");
+    }
+
+    /// What most Markdown editors write for a path with a space —
+    /// `Team%20Handbook/Onboarding.md` — is the same link as the angle-bracket
+    /// form, and so is an encoded non-ASCII letter: each is a page link.
+    #[test]
+    fn a_percent_encoded_link_is_the_same_page() {
+        let mut o = dc();
+        o.link_targets.insert(
+            "Team Handbook/Onboarding.md".into(),
+            crate::PageTarget::Id("900000098561".into()),
+        );
+        o.link_targets.insert("Café.md".into(), crate::PageTarget::Id("42".into()));
+        o.attachment_dir = ".Page".into();
+        for md in [
+            "[x](Team%20Handbook/Onboarding.md)\n",
+            "[x](<Team Handbook/Onboarding.md>)\n",
+            "[x](Team%20Handbook/Onboarding.md#Next%20steps)\n",
+        ] {
+            let out = crate::markdown_to_storage(md, &o).unwrap();
+            assert!(
+                out.contains(r#"ri:content-title="CH-200.5. Подготовить план (v.1.1)""#),
+                "{md}: {out}"
+            );
+            assert!(!out.contains("href="), "{md}: {out}");
+        }
+        let out = crate::markdown_to_storage("[x](Caf%C3%A9.md)\n", &o).unwrap();
+        assert!(out.contains(r#"ri:content-title="Разделы (с учетом всех примечаний)""#), "{out}");
+        let out =
+            crate::markdown_to_storage("[f](.Page/my%20file.txt) ![i](.Page/a%20b.png)\n", &o)
+                .unwrap();
+        assert!(out.contains(r#"<ri:attachment ri:filename="my file.txt" />"#), "{out}");
+        assert!(out.contains(r#"<ri:attachment ri:filename="a b.png" />"#), "{out}");
     }
 
     /// Only a page whose title is not known is linked by id.
