@@ -796,7 +796,7 @@ confed admin user create carol --full-name "Carol Diaz" --email carol@example.co
 | `perms list [KEY:] [--subject S] [--compact]` | Every permission granted in the space and, on a Cloud site with roles, every role assigned. `--subject` keeps one subject's; `--compact` gives one entry per subject. |
 | `perms roles [KEY:]` | The roles a Cloud space can assign. |
 | `perms grant <SUBJECT> [KEY:] --op T:K…` | Grant operations, leaving the subject's others alone. |
-| `perms grant <SUBJECT> [KEY:] --role R` | Assign a role, by name or id (Cloud sites with roles). |
+| `perms grant <SUBJECT> [KEY:] --role R` | Assign a role, by name or id (Cloud sites with roles). A role the space does not have is exit 6, `kind` `unknown_role`, naming the roles it has. |
 | `perms revoke <SUBJECT> [KEY:] --op T:K…` / `--role` | Revoke operations, or take the subject's role away. Asks first. |
 | `perms copy --from KEY --to KEY [--subject S [--as S2]]` | Grant in one space what subjects hold in another: every subject's, or one's, to itself or to another subject. |
 

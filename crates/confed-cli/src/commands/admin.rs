@@ -661,16 +661,20 @@ async fn perms(ctx: &mut Context, action: &str, command: &AdminPermsCommand) -> 
                     .iter()
                     .find(|r| r.id == *role || r.name.eq_ignore_ascii_case(role))
                     .ok_or_else(|| {
-                        ConfedError::usage_with_hint(
+                        // A role the space does not have is not found (6), as
+                        // an unknown group or user is.
+                        ConfedError::refused(
+                            "unknown_role",
+                            ExitCode::NotFound,
                             format!("{space} has no role {role}"),
-                            format!(
+                            Some(format!(
                                 "the roles are: {}",
                                 roles
                                     .iter()
                                     .map(|r| r.name.as_str())
                                     .collect::<Vec<_>>()
                                     .join(", ")
-                            ),
+                            )),
                         )
                     })?;
                 let sentence = format!("give {who} the {} role in {space}", found.name);
