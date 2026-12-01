@@ -53,7 +53,7 @@ test-cli:
 ## test-live-cloud: the live Cloud tests, one at a time (needs CONFED_LIVE_CLOUD_*; docs/testing-live.md)
 test-live-cloud:
 	$(CARGO) test -p confed-cloud --test live -- --ignored --test-threads=1 --nocapture
-	$(CARGO) test -p confed --test live_cloud -- --ignored --test-threads=1 --nocapture
+	$(CARGO) test -p confed --test 'live_*' -- --ignored --test-threads=1 --nocapture
 
 ## live-sweep: delete the live tests' CFT* spaces older than a day
 live-sweep:
