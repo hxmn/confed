@@ -636,6 +636,25 @@ async fn abort_asks_the_server_and_refuses_a_move_the_journal_missed() {
 
 /// Where every page link in a page's server copy leads: `(space, title,
 /// found)`.
+/// The server's link refactoring once gave a moved page's link to a page
+/// left behind the destination's key, where no such page is. confed knew
+/// the link resolved before the move: it repairs it, and the move's
+/// verification counts links.
+#[tokio::test]
+async fn a_link_the_server_broke_in_the_move_is_repaired() {
+    let mut h = Harness::new().await;
+    h.mock.refactor_links_into_destination(true);
+    let (_, plan) = h.run(&h.request("1002", "2002")).await;
+    let links = links_of(&h.mock, "1002").await;
+    assert!(links.iter().all(|(_, _, found)| *found), "{links:?}\n{plan:#?}");
+    assert!(
+        links.iter().any(|(space, title, _)| space == "DOCS" && title == "Team Handbook"),
+        "{links:?}"
+    );
+    assert!(plan.links_lost.is_empty(), "{:?}", plan.links_lost);
+    assert!(plan.verified.as_ref().is_some_and(|v| v.links_resolve), "{:?}", plan.verified);
+}
+
 async fn links_of(mock: &MockClient, page_id: &str) -> Vec<(String, String, bool)> {
     let space = mock.page_space(page_id).unwrap();
     let body = mock.page_body(page_id).unwrap();

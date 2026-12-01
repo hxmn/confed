@@ -970,7 +970,7 @@ fn describe(ctx: &Context, plan: &MovePlan, journal_id: Option<&str>, dry_run: b
             })
         })
         .collect();
-    Output::new(
+    let mut output = Output::new(
         json!({
             "dry_run": dry_run,
             "journal_id": journal_id,
@@ -997,12 +997,24 @@ fn describe(ctx: &Context, plan: &MovePlan, journal_id: Option<&str>, dry_run: b
             "links_rewritten": rewritten,
             "links_by_server": plan.links_by_server,
             "links_broken": plan.links_broken,
+            "links_lost": plan.links_lost,
             "verified": plan.verified,
             "warnings": plan.warnings,
         }),
         human,
     )
-    .warn_all(plan.warnings.clone())
+    .warn_all(plan.warnings.clone());
+    // A link that reached a page before the move and reaches nothing now,
+    // which confed could not repair: the move is done, but not well.
+    if !plan.links_lost.is_empty() {
+        output = output.warn(format!(
+            "{} that reached a page before the move reach nothing now, and could not be \
+             repaired; fix them by hand (see links_lost), then `confed pull` both spaces",
+            plural(plan.links_lost.len(), "link", "links")
+        ));
+        output.exit = confed_core::error::ExitCode::Partial;
+    }
+    output
 }
 
 /// The journal entry a resume or abort means: the one named, or the only

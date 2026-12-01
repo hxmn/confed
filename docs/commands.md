@@ -1406,7 +1406,10 @@ title order, not last, because that is how Confluence orders siblings with no po
 Links are judged by what exists. A link whose page does not exist is left alone and
 listed in `links_broken`, and a link that already reaches its page is not touched.
 Pages the server changed itself, which Data Center does without saving a new version,
-are listed in `links_by_server`, and their files are updated to the server's text.
+are listed in `links_by_server`, and their files are updated to the server's text. A
+link the server's own rewrite left reaching nothing, though it reached a page before
+the move, is pointed back at that page by confed even then; one it cannot repair is
+listed in `links_lost`, and the move exits 8.
 
 Links: a link by title names a space only when it is another one. So confed rewrites,
 on the server, the links that change meaning: links to the moved pages from the space
@@ -1426,12 +1429,12 @@ pages renamed, never the pages under them), `blocking[]`, `pulled[]`,
 
 ```json
 { "pages": 58, "at_destination": 58, "source_remaining": ["Home.md"],
-  "source_remaining_count": 1, "workspaces_clean": true }
+  "source_remaining_count": 1, "workspaces_clean": true, "links_resolve": true }
 ```
 
 read back once the move is done: pages tracked in the destination and in no other
-workspace, what the source still tracks, and whether every page in both workspaces is
-unchanged. No `instance status` or `doctor` is needed afterwards to check it.
+workspace, what the source still tracks, whether every page in both workspaces is
+unchanged, and whether every link that reached a page before the move still does. No `instance status` or `doctor` is needed afterwards to check it.
 
 `--wait SECONDS` (default 120) is how long confed waits for the server to finish a
 move it has accepted. Data Center moves the pages in a background task after it has

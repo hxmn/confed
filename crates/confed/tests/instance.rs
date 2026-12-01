@@ -1638,6 +1638,7 @@ async fn every_page_under_the_home_page_moves_in_one_plan_and_is_verified() {
             "at_destination": 3,
             "source_remaining": ["Team Handbook.md"],
             "source_remaining_count": 1,
+            "links_resolve": true,
             "workspaces_clean": true,
         })
     );

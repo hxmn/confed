@@ -72,6 +72,10 @@ struct MockState {
     /// …in place, without a new version, as part of the move: what a 9.5.4
     /// Data Center does.
     refactor_silently: bool,
+    /// …wrongly: a moved page's link to a page left behind is given the
+    /// destination's key, where no such page is — seen once in seven moves
+    /// on a live Cloud site.
+    refactor_into_destination: bool,
     /// Reads a move takes to show: Data Center's web move runs as a
     /// background task and returns before the pages have moved.
     move_lag: u32,
@@ -353,6 +357,14 @@ impl MockClient {
         let mut state = self.state.lock().expect("mock poisoned");
         state.refactor_links_on_move = refactor;
         state.refactor_silently = refactor;
+    }
+
+    /// Make the link refactoring of a move between spaces give a moved page's
+    /// links to pages left behind the destination's key — a link to nothing.
+    pub fn refactor_links_into_destination(&self, wrong: bool) {
+        let mut state = self.state.lock().expect("mock poisoned");
+        state.refactor_links_on_move = wrong;
+        state.refactor_into_destination = wrong;
     }
 
     /// Make every move take effect only after this many page reads.
@@ -769,6 +781,8 @@ fn refactor_links(
     new_space: &str,
 ) {
     let silently = state.refactor_silently;
+    let left_behind_in =
+        if state.refactor_into_destination { new_space.to_string() } else { old_space.to_string() };
     for page in state.pages.values_mut().filter(|p| !p.deleted) {
         let own = page.summary.space_key.clone();
         let was_moved = moved.contains(&page.summary.id.0);
@@ -798,7 +812,7 @@ fn refactor_links(
                     rebuilt.push_str(r#"<ri:page ri:content-title=""#);
                 } else {
                     rebuilt.push_str(&format!(
-                        r#"<ri:page ri:space-key="{old_space}" ri:content-title=""#
+                        r#"<ri:page ri:space-key="{left_behind_in}" ri:content-title=""#
                     ));
                 }
                 rest = after;

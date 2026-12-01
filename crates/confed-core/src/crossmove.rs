@@ -210,6 +210,13 @@ pub struct Verified {
     pub source_remaining_count: usize,
     /// Every page in both workspaces is unchanged.
     pub workspaces_clean: bool,
+    /// No link that reached a page before the move reaches nothing after it.
+    #[serde(default = "yes")]
+    pub links_resolve: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// Everything a move needs, from the checks to the last step. It is what the
@@ -275,6 +282,11 @@ pub struct MovePlan {
     /// Links the move concerns that reach no page, which confed left alone.
     #[serde(default)]
     pub links_broken: Vec<BrokenLink>,
+    /// Of those, the links that reached a page before the move and that
+    /// confed could not make reach it again: the move did not end well, and
+    /// says so (exit 8).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links_lost: Vec<BrokenLink>,
     /// What the move left, read back at its end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verified: Option<Verified>,
@@ -550,6 +562,7 @@ pub async fn draft(
         links_rewritten: Vec::new(),
         links_by_server: Vec::new(),
         links_broken: Vec::new(),
+        links_lost: Vec::new(),
         verified: None,
     };
     checks.find_links(&mut plan, &ids)?;
@@ -2038,6 +2051,13 @@ async fn fix_links(
         let page = client.get_page(&id, BodyFormat::Storage).await?;
         let own = page.summary.space_key.clone();
         let before = if fix.moved { plan.source.key.clone() } else { own.clone() };
+        // The page as this workspace had it before the move, for what its
+        // links reached then.
+        let ours = [&plan.dest.key, &plan.source.key, &fix.space]
+            .into_iter()
+            .filter_map(|key| spaces.get(key.as_str()))
+            .find_map(|ws| ws.state().get_page(&fix.page_id).ok().flatten())
+            .map(|record| record.storage_body);
         let unjudged = LinkContext {
             space_before: &before,
             space_after: &own,
@@ -2046,13 +2066,45 @@ async fn fix_links(
             exists: None,
         };
         let links = link_targets(&page.body_storage, &unjudged);
+        let as_it_was = LinkContext {
+            space_before: &before,
+            space_after: &before,
+            moves: &moves,
+            relativize: plan.relativize,
+            exists: None,
+        };
+        let links_before = ours.as_deref().map(|o| link_targets(o, &as_it_was)).unwrap_or_default();
         // What the server can say about spaces this instance does not hold.
-        for link in &links {
+        for link in links.iter().chain(&links_before) {
             known.look_up(client, &link.meant).await;
             known.look_up(client, &link.reaches).await;
         }
+        // A link the server rewrote during the move to reach nothing, though
+        // it reached a page before: it is pointed back at that page, wherever
+        // the move left it. Taken as a move of its own, from what it names
+        // now to where that page is.
+        let mut repairs = moves.clone();
+        let mut repaired_titles: Vec<String> = Vec::new();
+        for link in &links {
+            if known.exists(&link.reaches.0, &link.reaches.1)
+                || known.exists(&link.meant.0, &link.meant.1)
+            {
+                continue;
+            }
+            let was = links_before
+                .iter()
+                .filter(|b| {
+                    b.reaches.1 == link.reaches.1 && known.exists(&b.reaches.0, &b.reaches.1)
+                })
+                .map(|b| moves.get(&b.reaches).cloned().unwrap_or_else(|| b.reaches.clone()))
+                .find(|now| known.exists(&now.0, &now.1));
+            if let Some(now) = was {
+                repairs.insert(link.named.clone(), now);
+                repaired_titles.push(link.reaches.1.clone());
+            }
+        }
         let exists = |space: &str, title: &str| known.exists(space, title);
-        let ctx = LinkContext { exists: Some(&exists), ..unjudged };
+        let ctx = LinkContext { exists: Some(&exists), moves: &repairs, ..unjudged };
         let (rewritten, count) = rewrite_links(&page.body_storage, &ctx);
 
         // Links the move concerns that reach nothing, before or after.
@@ -2063,13 +2115,23 @@ async fn fix_links(
                 || moves.values().any(|to| to == &link.reaches);
             let ends_at =
                 if exists(&link.meant.0, &link.meant.1) { &link.meant } else { &link.reaches };
-            if concerns_the_move && !exists(&ends_at.0, &ends_at.1) {
+            if concerns_the_move
+                && !exists(&ends_at.0, &ends_at.1)
+                && !repaired_titles.contains(&link.reaches.1)
+            {
                 let broken = BrokenLink {
                     page_id: fix.page_id.clone(),
                     space: own.clone(),
                     title: link.reaches.1.clone(),
                     reaches: link.reaches.0.clone(),
                 };
+                // Reached a page before the move: lost to it.
+                let lost = links_before
+                    .iter()
+                    .any(|b| b.reaches.1 == link.reaches.1 && exists(&b.reaches.0, &b.reaches.1));
+                if lost && !plan.links_lost.contains(&broken) {
+                    plan.links_lost.push(broken.clone());
+                }
                 if !plan.links_broken.contains(&broken) {
                     plan.links_broken.push(broken);
                 }
@@ -2270,6 +2332,7 @@ async fn settle(
         source_remaining_count: remaining.len(),
         source_remaining: remaining.into_iter().take(20).collect(),
         workspaces_clean: sscan.is_clean() && dscan.is_clean(),
+        links_resolve: plan.links_lost.is_empty(),
     });
     Ok(())
 }
