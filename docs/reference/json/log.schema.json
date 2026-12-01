@@ -39,7 +39,8 @@
             "required": ["number"],
             "properties": {
               "number": { "type": "integer", "minimum": 1 },
-              "author": { "type": ["string", "null"] },
+              "author": { "type": ["string", "null"], "description": "Who made the version, by name where confed can tell it (on Cloud, looked up from the account id)." },
+              "author_id": { "type": ["string", "null"], "description": "The author as the server identifies them: an account id on Cloud, a username on Data Center." },
               "when": { "type": ["string", "null"], "description": "RFC 3339 timestamp." },
               "message": { "type": ["string", "null"], "description": "Version comment; empty ones normalize to null." }
             }
@@ -63,7 +64,8 @@
               "page_id": { "type": "string" },
               "title": { "type": "string" },
               "version": { "type": ["integer", "null"], "minimum": 1 },
-              "author": { "type": ["string", "null"], "description": "Who made the latest change." },
+              "author": { "type": ["string", "null"], "description": "Who made the latest change, by name where confed can tell it." },
+              "author_id": { "type": ["string", "null"], "description": "The author as the server identifies them: an account id on Cloud." },
               "when": { "type": ["string", "null"], "description": "RFC 3339 timestamp of the latest change." },
               "url": { "type": "string", "description": "Absolute browser URL." },
               "local_path": {

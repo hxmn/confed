@@ -86,6 +86,16 @@ async fn page_history(ctx: &mut Context, args: &LogArgs, page_id: &str) -> Resul
         Err(e) => return Err(e.into()),
     };
 
+    // Cloud names an author by account id: shown by name, kept as the id.
+    let names = confed_core::people::author_names(
+        client.as_ref(),
+        ctx.workspace().ok(),
+        versions.iter().filter_map(|v| v.author.clone()),
+    )
+    .await;
+    let author = |id: &Option<String>| -> Option<String> {
+        id.as_ref().map(|id| names.get(id).cloned().unwrap_or_else(|| id.clone()))
+    };
     let mut human = String::new();
     for version in &versions {
         let marker = if Some(version.number) == base_version { "*" } else { " " };
@@ -93,7 +103,7 @@ async fn page_history(ctx: &mut Context, args: &LogArgs, page_id: &str) -> Resul
             human,
             "{marker} v{:<4} {:<20} {} {}",
             version.number,
-            version.author.clone().unwrap_or_default(),
+            author(&version.author).unwrap_or_default(),
             ctx.style.dim(&version.when.clone().unwrap_or_default()),
             version.message.clone().unwrap_or_default()
         );
@@ -107,7 +117,7 @@ async fn page_history(ctx: &mut Context, args: &LogArgs, page_id: &str) -> Resul
             "page_id": page_id,
             "base_version": base_version,
             "versions": versions.iter().map(|v| json!({
-                "number": v.number, "author": v.author,
+                "number": v.number, "author": author(&v.author), "author_id": v.author,
                 "when": v.when, "message": v.message,
             })).collect::<Vec<_>>()
         }),
@@ -127,6 +137,15 @@ async fn space_history(ctx: &mut Context, args: &LogArgs) -> Result<Output> {
     let client = ctx.build_client()?;
     let results = client.search_cql(&cql, args.limit).await?;
 
+    let names = confed_core::people::author_names(
+        client.as_ref(),
+        ctx.workspace().ok(),
+        results.iter().filter_map(|r| r.author.clone()),
+    )
+    .await;
+    let author = |id: &Option<String>| -> Option<String> {
+        id.as_ref().map(|id| names.get(id).cloned().unwrap_or_else(|| id.clone()))
+    };
     let mut human = String::new();
     for result in &results {
         let version = result.version.map(|n| format!("v{n}")).unwrap_or_default();
@@ -136,7 +155,7 @@ async fn space_history(ctx: &mut Context, args: &LogArgs) -> Result<Output> {
             "{}  {:<5} {:<20} {:<40} {}",
             ctx.style.dim(result.when.as_deref().unwrap_or("")),
             version,
-            result.author.clone().unwrap_or_default(),
+            author(&result.author).unwrap_or_default(),
             result.title,
             ctx.style.dim(&where_),
         );
@@ -154,7 +173,8 @@ async fn space_history(ctx: &mut Context, args: &LogArgs) -> Result<Output> {
                 "page_id": r.page_id.0,
                 "title": r.title,
                 "version": r.version,
-                "author": r.author,
+                "author": author(&r.author),
+                "author_id": r.author,
                 "when": r.when,
                 "url": r.url,
                 "local_path": paths.get(r.page_id.as_str()),
