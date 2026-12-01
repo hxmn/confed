@@ -182,11 +182,15 @@ fn reorder_target(ctx: &Context, page_id: &str, args: &MvArgs) -> Result<Option<
     }
     let Some(index) = args.position else { return Ok(None) };
     let own_parent = parent_of(page_id)?;
+    // At the top of the space, a page in a folder is no sibling: it shows no
+    // parent page, but before or after it is inside its folder.
+    let contained = confed_core::sync::contained_pages(ws)?;
     let mut siblings: Vec<_> = ws
         .state()
         .all_remote()?
         .into_iter()
         .filter(|r| !r.deleted && r.parent_id == own_parent && r.page_id != page_id)
+        .filter(|r| own_parent.is_some() || !contained.contains(&r.page_id))
         .collect();
     siblings.sort_by(|a, b| a.position.cmp(&b.position).then_with(|| a.title.cmp(&b.title)));
     let index = usize::try_from(index.max(0)).unwrap_or(0);

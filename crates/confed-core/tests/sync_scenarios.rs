@@ -5242,3 +5242,21 @@ both_flavors!(a_blocked_page_is_named_and_holds_up_nothing_else, |mut h: Harness
     assert_eq!(blocked, ["Gamma.md"], "Beta is forgotten: {outcome:?}");
     assert!(h.ws.state().get_page("1002").unwrap().is_none());
 });
+
+// A page taken to the top of the space is placed beside a page that really
+// is at the top — not beside one in a folder, which would put it in there.
+both_flavors!(moving_to_the_top_never_lands_in_a_folder, |mut h: Harness| async move {
+    h.mock.seed_page("1001", "Alpha", None, "<p>Alpha.</p>");
+    h.mock.seed_page("1002", "Child", Some("1001"), "<p>Child.</p>");
+    h.mock.seed_page("1003", "Zeta", None, "<p>In a folder, and last by title.</p>");
+    h.mock.put_in_folder("1003", "7001");
+    h.pull().await;
+
+    let file = h.read("Alpha/Child.md");
+    let file: Vec<&str> = file.lines().filter(|l| !l.starts_with("parent_id:")).collect();
+    h.write("Alpha/Child.md", &(file.join("\n") + "\n"));
+    let outcome = h.push().await;
+    assert!(outcome.failed.is_empty(), "{outcome:?}");
+    assert_eq!(h.mock.page_parent("1002"), None, "at the top");
+    assert_eq!(h.mock.page_folder("1002"), None, "and not in the folder");
+});

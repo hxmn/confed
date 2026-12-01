@@ -43,6 +43,22 @@ impl Extra {
     }
 }
 
+/// Meta key: the pages the last listing found in a container (a Cloud folder,
+/// whiteboard or database), as a JSON list of ids.
+pub(super) const CONTAINED_PAGES_KEY: &str = "contained_pages";
+
+/// Pages the last listing found in a container rather than at the top of the
+/// space, though they show no parent page.
+pub fn contained_pages(ws: &Workspace) -> Result<std::collections::HashSet<String>> {
+    Ok(ws
+        .state()
+        .get_meta(CONTAINED_PAGES_KEY)?
+        .and_then(|json| serde_json::from_str::<Vec<String>>(&json).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .collect())
+}
+
 // ---------------------------------------------------------------- fetch ----
 
 #[derive(Clone, Debug, Default)]
@@ -535,6 +551,15 @@ impl SyncEngine {
             .iter()
             .filter_map(|s| Some((s.title.clone(), s.container_parent.clone()?)))
             .collect();
+        // Which pages sit in a folder (or whiteboard, database): they list
+        // with no parent page, but are not at the top of the space, and a
+        // page placed beside one would land in its container.
+        let contained: Vec<&str> = summaries
+            .iter()
+            .filter(|s| s.container_parent.is_some())
+            .map(|s| s.id.0.as_str())
+            .collect();
+        state.set_meta(CONTAINED_PAGES_KEY, &serde_json::to_string(&contained)?)?;
         let mut live: std::collections::HashSet<String> =
             summaries.iter().map(|s| s.id.0.clone()).collect();
         // A workspace bound to part of the space records only that part:

@@ -92,6 +92,9 @@ struct MockState {
     /// Whether adding a label is refused (403), as for a page whose labels
     /// the user may not change.
     refuse_labels: bool,
+    /// Pages that sit in a Cloud folder (or whiteboard, database), by the
+    /// folder's id. Like the real listing, such a page shows no parent page.
+    folders: HashMap<String, String>,
     /// Every mutating call recorded, so tests can assert "--dry-run wrote nothing".
     calls: Vec<String>,
 }
@@ -194,6 +197,21 @@ impl MockClient {
         state.comment_modified.insert(id.0.clone(), SystemTime::now());
         state.comments.push(comment);
         id
+    }
+
+    /// Put a page in a folder, as Cloud allows: it lists with no parent page
+    /// and `container_parent` set, and a page moved beside it joins it there.
+    pub fn put_in_folder(&self, page: &str, folder: &str) {
+        let mut state = self.state.lock().expect("mock poisoned");
+        let p = state.pages.get_mut(page).expect("no such page");
+        p.summary.parent_id = None;
+        p.summary.container_parent = Some("folder".into());
+        state.folders.insert(page.to_string(), folder.to_string());
+    }
+
+    /// The folder a page sits in, if any.
+    pub fn page_folder(&self, page: &str) -> Option<String> {
+        self.state.lock().expect("mock poisoned").folders.get(page).cloned()
     }
 
     /// Which Confluence this mock behaves like.
@@ -1134,6 +1152,19 @@ impl ConfluenceClient for MockClient {
             index += 1;
         }
         state.calls.push(format!("move_page_to:{id}:{}:{target}", position.as_str()));
+        // Beside a page in a folder is in that folder; under a page is not.
+        let folder = match position {
+            MovePosition::Append => None,
+            MovePosition::Before | MovePosition::After => state.folders.get(&target.0).cloned(),
+        };
+        let container = folder.as_ref().map(|_| "folder".to_string());
+        match folder {
+            Some(folder) => state.folders.insert(id.0.clone(), folder),
+            None => state.folders.remove(&id.0),
+        };
+        if let Some(page) = state.pages.get_mut(id.as_str()) {
+            page.summary.container_parent = container;
+        }
         let pending = PendingMove { root: id.0.clone(), moved, new_parent, old_space, new_space };
         match state.move_lag {
             0 => apply_move(&mut state, pending),

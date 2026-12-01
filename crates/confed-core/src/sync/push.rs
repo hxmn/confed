@@ -1345,11 +1345,14 @@ impl SyncEngine {
     /// Make `page_id` a top-level page, placed after the last top-level page
     /// this workspace knows of.
     async fn move_to_top(&self, ws: &Workspace, page_id: &str) -> Result<()> {
+        // A page in a folder shows no parent page either; beside it is in it.
+        let contained = super::fetch::contained_pages(ws)?;
         let mut top: Vec<RemotePage> = ws
             .state()
             .all_remote()?
             .into_iter()
             .filter(|r| !r.deleted && r.parent_id.is_none() && r.page_id != page_id)
+            .filter(|r| !contained.contains(&r.page_id))
             .collect();
         top.sort_by(|a, b| a.position.cmp(&b.position).then_with(|| a.title.cmp(&b.title)));
         let Some(beside) = top.last() else {
