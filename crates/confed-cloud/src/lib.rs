@@ -550,10 +550,14 @@ impl ConfluenceClient for CloudClient {
         body: &str,
         reply_to: Option<&CommentId>,
     ) -> ApiResult<Comment> {
-        let mut payload = json!({ "pageId": page.as_str(), "body": storage_body(body) });
-        if let Some(parent) = reply_to {
-            payload["parentCommentId"] = json!(parent.as_str());
-        }
+        // A reply names its parent and nothing else: Cloud refuses `pageId`
+        // beside `parentCommentId` (400 "Must specify one and only one").
+        let payload = match reply_to {
+            Some(parent) => {
+                json!({ "parentCommentId": parent.as_str(), "body": storage_body(body) })
+            }
+            None => json!({ "pageId": page.as_str(), "body": storage_body(body) }),
+        };
         let created: v2::Comment = self.http.post_json("api/v2/footer-comments", &payload).await?;
         let mut comment = created.into_domain(CommentKind::Footer, page);
         if comment.body_storage.is_empty() {
@@ -588,6 +592,25 @@ impl ConfluenceClient for CloudClient {
         if comment.anchor.as_ref().is_none_or(|a| a.text.is_empty()) {
             comment.anchor = Some(anchor.clone());
         }
+        Ok(comment)
+    }
+
+    async fn add_inline_reply(
+        &self,
+        page: &PageId,
+        parent: &CommentId,
+        body: &str,
+    ) -> ApiResult<Comment> {
+        // An inline thread's replies live in the inline API, and name only
+        // their parent.
+        let payload = json!({ "parentCommentId": parent.as_str(), "body": storage_body(body) });
+        let created: v2::Comment = self.http.post_json("api/v2/inline-comments", &payload).await?;
+        let mut comment = created.into_domain(CommentKind::Inline, page);
+        if comment.body_storage.is_empty() {
+            comment.body_storage = body.to_string();
+        }
+        comment.parent_comment_id = Some(parent.clone());
+        comment.anchor = None;
         Ok(comment)
     }
 

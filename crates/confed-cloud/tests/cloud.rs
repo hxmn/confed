@@ -415,6 +415,55 @@ async fn comments_merge_footer_and_inline_lists() {
     assert_eq!(comments[1].anchor.as_ref().unwrap().text, "first week checklist");
 }
 
+/// A reply names its parent and nothing else — Cloud refuses `pageId` beside
+/// `parentCommentId` — and an inline thread's reply goes to the inline API.
+#[tokio::test]
+async fn replies_name_only_their_parent() {
+    let server = MockServer::start().await;
+    let refuse_both = |req: &Request| {
+        let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap_or_default();
+        if body.get("pageId").is_some() && body.get("parentCommentId").is_some() {
+            return ResponseTemplate::new(400).set_body_json(json!({ "errors": [{
+                "status": 400, "code": "INVALID_REQUEST_PARAMETER",
+                "title": "Must specify one and only one of the following fields: pageId, \
+                          blogPostId, attachmentId, customContentId, or parentCommentId"
+            }]}));
+        }
+        let parent = body["parentCommentId"].as_str().unwrap_or_default().to_string();
+        ResponseTemplate::new(200).set_body_json(json!({
+            "id": "99", "parentCommentId": parent,
+            "body": { "storage": { "value": "<p>Agreed.</p>" } }
+        }))
+    };
+    Mock::given(method("POST"))
+        .and(path("/wiki/api/v2/footer-comments"))
+        .respond_with(refuse_both)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/wiki/api/v2/inline-comments"))
+        .respond_with(refuse_both)
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let c = client(&server);
+    let page = PageId::new("1001");
+    let reply = c
+        .add_footer_comment(&page, "<p>Agreed.</p>", Some(&confed_api::CommentId::new("10")))
+        .await
+        .unwrap();
+    assert_eq!(reply.parent_comment_id.unwrap().as_str(), "10");
+    assert_eq!(reply.page_id, page);
+    let reply = c
+        .add_inline_reply(&page, &confed_api::CommentId::new("11"), "<p>Agreed.</p>")
+        .await
+        .unwrap();
+    assert_eq!(reply.kind, CommentKind::Inline);
+    assert_eq!(reply.parent_comment_id.unwrap().as_str(), "11");
+}
+
 #[tokio::test]
 async fn inline_comment_creation_sends_the_anchor_selection() {
     let server = MockServer::start().await;

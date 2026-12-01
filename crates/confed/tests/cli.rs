@@ -2253,6 +2253,34 @@ async fn queueing_a_reply_keeps_a_resolve_queued_before_it() {
     assert!(text.contains("<!-- confed:resolve id=2001 -->"), "{text}");
 }
 
+/// A reply the server refuses is not a success: `comment reply --push` exits
+/// 8, says why, and leaves the reply queued.
+#[tokio::test]
+async fn a_refused_reply_is_a_partial_failure() {
+    let server = dc_server().await;
+    mount_commented_root(&server).await;
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(exit_code(&init(dir.path(), &server)), 0);
+    assert_eq!(exit_code(&run(confed_authed(dir.path(), &["pull"]))), 0);
+    Mock::given(method("POST"))
+        .and(path("/rest/api/content"))
+        .respond_with(ResponseTemplate::new(400).set_body_string("Could not create the comment"))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+
+    let output = run(confed_authed(
+        dir.path(),
+        &["comment", "reply", "2001", "-m", "Agreed.", "--push", "--json"],
+    ));
+    assert_eq!(exit_code(&output), 8, "stderr: {}", stderr(&output));
+    let value = envelope(&output, "comment");
+    assert_eq!(value["result"]["draft"], json!(true), "{value}");
+    assert!(!value["warnings"].as_array().unwrap().is_empty(), "{value}");
+    let text = std::fs::read_to_string(dir.path().join(".Team Handbook/comments.md")).unwrap();
+    assert!(text.contains("Agreed."), "still queued: {text}");
+}
+
 // ------------------------------------------------------- the rules page ---
 
 /// The top of an agent file: everything above the generated contract.
