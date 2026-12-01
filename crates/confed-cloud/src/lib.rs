@@ -378,6 +378,25 @@ impl ConfluenceClient for CloudClient {
         Ok(page.into_domain(&key))
     }
 
+    async fn container_parent(&self, kind: &str, id: &str) -> ApiResult<Option<(String, String)>> {
+        let collection = match kind {
+            "folder" => "folders",
+            "whiteboard" => "whiteboards",
+            "database" => "databases",
+            "embed" => "embeds",
+            _ => return Ok(None),
+        };
+        let container: serde_json::Value =
+            self.http.get_json(&format!("api/v2/{collection}/{id}"), &[]).await?;
+        let parent = match &container["parentId"] {
+            serde_json::Value::String(s) if !s.is_empty() => s.clone(),
+            serde_json::Value::Number(n) => n.to_string(),
+            _ => return Ok(None),
+        };
+        let parent_kind = container["parentType"].as_str().unwrap_or("page").to_string();
+        Ok(Some((parent_kind, parent)))
+    }
+
     async fn get_page_summary(&self, id: &PageId) -> ApiResult<PageSummary> {
         let page: v2::Page = self
             .http

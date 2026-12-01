@@ -77,6 +77,17 @@ pub trait ConfluenceClient: Send + Sync {
 
     /// A page's place and version without its body: for what polls a page,
     /// such as waiting for a move to finish.
+    /// What a container — a Cloud `folder`, `whiteboard`, `database` — sits
+    /// under: `(kind, id)` of a page or another container, or `None` at the
+    /// top of the space. Servers without containers have none to ask about.
+    async fn container_parent(
+        &self,
+        _kind: &str,
+        _id: &str,
+    ) -> ApiResult<Option<(String, String)>> {
+        Ok(None)
+    }
+
     async fn get_page_summary(&self, id: &PageId) -> ApiResult<PageSummary> {
         Ok(self.get_page(id, BodyFormat::Storage).await?.summary)
     }

@@ -102,6 +102,8 @@ struct MockState {
     /// Pages that sit in a Cloud folder (or whiteboard, database), by the
     /// folder's id. Like the real listing, such a page shows no parent page.
     folders: HashMap<String, String>,
+    /// The page each folder sits under; one not here is at the top.
+    folder_parents: HashMap<String, String>,
     /// Every mutating call recorded, so tests can assert "--dry-run wrote nothing".
     calls: Vec<String>,
 }
@@ -213,7 +215,14 @@ impl MockClient {
         let p = state.pages.get_mut(page).expect("no such page");
         p.summary.parent_id = None;
         p.summary.container_parent = Some("folder".into());
+        p.summary.container_id = Some(folder.into());
         state.folders.insert(page.to_string(), folder.to_string());
+    }
+
+    /// Put a folder under a page.
+    pub fn seed_folder(&self, folder: &str, parent_page: &str) {
+        let mut state = self.state.lock().expect("mock poisoned");
+        state.folder_parents.insert(folder.to_string(), parent_page.to_string());
     }
 
     /// The folder a page sits in, if any.
@@ -436,6 +445,7 @@ impl MockClient {
             created_at: Some("2026-01-01T00:00:00Z".into()),
             updated_at: Some("2026-01-01T00:00:00Z".into()),
             container_parent: None,
+            container_id: None,
         };
         let mut bodies = HashMap::new();
         bodies.insert(1, body_storage.to_string());
@@ -999,6 +1009,11 @@ impl ConfluenceClient for MockClient {
         Ok(pages)
     }
 
+    async fn container_parent(&self, _kind: &str, id: &str) -> ApiResult<Option<(String, String)>> {
+        let state = self.state.lock().expect("mock poisoned");
+        Ok(state.folder_parents.get(id).map(|page| ("page".to_string(), page.clone())))
+    }
+
     async fn get_page(&self, id: &PageId, _body: BodyFormat) -> ApiResult<Page> {
         let mut state = self.state.lock().expect("mock poisoned");
         tick(&mut state);
@@ -1041,6 +1056,7 @@ impl ConfluenceClient for MockClient {
             created_at: Some("2026-08-16T00:00:00Z".into()),
             updated_at: Some("2026-08-16T00:00:00Z".into()),
             container_parent: None,
+            container_id: None,
         };
         let stored = self.stored(&new.body_storage);
         let mut bodies = HashMap::new();
@@ -1208,8 +1224,10 @@ impl ConfluenceClient for MockClient {
             Some(folder) => state.folders.insert(id.0.clone(), folder),
             None => state.folders.remove(&id.0),
         };
+        let container_id = state.folders.get(&id.0).cloned();
         if let Some(page) = state.pages.get_mut(id.as_str()) {
             page.summary.container_parent = container;
+            page.summary.container_id = container_id;
         }
         let pending = PendingMove { root: id.0.clone(), moved, new_parent, old_space, new_space };
         match state.move_lag {

@@ -369,6 +369,33 @@ async fn a_page_without_a_parent_is_created_at_the_root_level() {
     assert_eq!(sent["version"]["message"], json!("first draft"), "push -m names version 1");
 }
 
+/// What a folder sits under is asked of the folder itself.
+#[tokio::test]
+async fn a_folders_parent_is_read_from_the_folder() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/wiki/api/v2/folders/7001"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": "7001", "type": "folder", "title": "Archive",
+            "parentId": "1001", "parentType": "page"
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/wiki/api/v2/folders/7002"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": "7002", "type": "folder", "title": "Top", "parentId": null
+        })))
+        .mount(&server)
+        .await;
+    let c = client(&server);
+    assert_eq!(
+        c.container_parent("folder", "7001").await.unwrap(),
+        Some(("page".to_string(), "1001".to_string()))
+    );
+    assert_eq!(c.container_parent("folder", "7002").await.unwrap(), None);
+}
+
 #[tokio::test]
 async fn delete_and_move_hit_the_expected_endpoints() {
     let server = MockServer::start().await;

@@ -122,6 +122,11 @@ impl Page {
                 .filter(|_| self.parent_type.as_deref().is_none_or(|t| t == "page"))
                 .map(|p| PageId::new(p.as_string())),
             container_parent: self.parent_type.clone().filter(|t| t != "page"),
+            container_id: self
+                .parent_id
+                .as_ref()
+                .filter(|_| self.parent_type.as_deref().is_some_and(|t| t != "page"))
+                .map(Id::as_string),
             position: self.position,
             version: version.and_then(|v| v.number).unwrap_or(1),
             status: self.status.as_deref().map(PageStatus::parse).unwrap_or(PageStatus::Current),

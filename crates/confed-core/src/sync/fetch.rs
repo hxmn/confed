@@ -485,17 +485,52 @@ impl SyncEngine {
         let mut keep: std::collections::HashSet<String> =
             summaries.iter().map(|s| s.id.0.clone()).collect();
         if let Some(root) = &scope.root {
-            let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
+            let mut children: HashMap<String, Vec<String>> = HashMap::new();
+            // A page in a folder (whiteboard, database) is under that folder,
+            // and the folder under a page — or another container, or the top:
+            // what each sits under is asked once per container.
+            let mut containers: Vec<(String, String)> = Vec::new();
             for s in summaries {
-                if let Some(parent) = &s.parent_id {
-                    children.entry(parent.as_str()).or_default().push(s.id.as_str());
+                let parent = match (&s.parent_id, &s.container_id) {
+                    (Some(parent), _) => Some(parent.0.clone()),
+                    (None, Some(container)) => {
+                        let kind = s.container_parent.clone().unwrap_or_default();
+                        containers.push((kind, container.clone()));
+                        Some(format!("container:{container}"))
+                    }
+                    (None, None) => None,
+                };
+                if let Some(parent) = parent {
+                    children.entry(parent).or_default().push(s.id.0.clone());
+                }
+            }
+            let mut asked = std::collections::HashSet::new();
+            while let Some((kind, container)) = containers.pop() {
+                if !asked.insert(container.clone()) {
+                    continue;
+                }
+                let node = format!("container:{container}");
+                match self.client.container_parent(&kind, &container).await {
+                    Ok(Some((parent_kind, parent))) if parent_kind == "page" => {
+                        children.entry(parent).or_default().push(node);
+                    }
+                    Ok(Some((parent_kind, parent))) => {
+                        children.entry(format!("container:{parent}")).or_default().push(node);
+                        containers.push((parent_kind, parent));
+                    }
+                    Ok(None) => {}
+                    Err(e) => tracing::warn!(
+                        target: "confed::sync",
+                        container = %container, error = %e,
+                        "could not tell what a folder sits under; its pages are left out"
+                    ),
                 }
             }
             let mut subtree = std::collections::HashSet::new();
-            let mut stack = vec![root.as_str()];
+            let mut stack = vec![root.clone()];
             while let Some(id) = stack.pop() {
-                if subtree.insert(id.to_string()) {
-                    stack.extend(children.get(id).into_iter().flatten().copied());
+                if subtree.insert(id.clone()) {
+                    stack.extend(children.get(&id).into_iter().flatten().cloned());
                 }
             }
             keep.retain(|id| subtree.contains(id));
@@ -578,6 +613,11 @@ impl SyncEngine {
                 .map(|r| r.page_id)
                 .collect();
             summaries.retain(|s| keep.contains(&s.id.0));
+            // What sits in a folder is said for the pages in scope only.
+            outcome.under_containers = summaries
+                .iter()
+                .filter_map(|s| Some((s.title.clone(), s.container_parent.clone()?)))
+                .collect();
         }
 
         // A page missing from one listing is not yet gone: the listing pages

@@ -235,6 +235,9 @@ pub struct PageSummary {
     /// a page is placed as top-level, with `parent_id` empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub container_parent: Option<String>,
+    /// That container's id, when the listing says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container_id: Option<String>,
     pub author: Option<String>,
     pub created_at: Option<String>,
     pub updated_at: Option<String>,

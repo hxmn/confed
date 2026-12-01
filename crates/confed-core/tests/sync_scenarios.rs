@@ -5538,3 +5538,17 @@ both_flavors!(mark_lines_count_from_the_top_of_the_file, |mut h: Harness| async 
     let err = h.engine.push(&mut h.ws, &opts).await.expect_err("an empty draft is refused");
     assert!(err.to_string().contains(&format!("line {line}:")), "line {line}: {err}");
 });
+
+// A workspace bound to a page (`--root`) has the pages in a folder under it
+// too: a folder is a container on the way down, not the end of the subtree.
+both_flavors!(a_root_scope_reaches_through_folders, |mut h: Harness| async move {
+    h.mock.seed_page("1001", "Root", None, "<p>Root.</p>");
+    h.mock.seed_page("1002", "Filed", None, "<p>In a folder under Root.</p>");
+    h.mock.seed_page("1003", "Elsewhere", None, "<p>Elsewhere.</p>");
+    h.mock.seed_folder("7001", "1001");
+    h.mock.put_in_folder("1002", "7001");
+    h.ws.state().set_meta("scope_root", "1001").unwrap();
+    h.pull().await;
+    assert!(h.ws.state().get_page("1002").unwrap().is_some(), "the page in the folder");
+    assert!(h.ws.state().get_page("1003").unwrap().is_none());
+});

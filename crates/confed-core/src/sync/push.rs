@@ -2099,6 +2099,7 @@ mod lost_create_tests {
                 created_at: Some(created.into()),
                 updated_at: Some(created.into()),
                 container_parent: None,
+                container_id: None,
             },
             body_storage: body.into(),
         }
