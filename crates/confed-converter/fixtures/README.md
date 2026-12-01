@@ -55,3 +55,4 @@ elements.
 | `35-unicode.xml` | emoji, CJK, RTL, combining marks, numeric refs |
 | `36-cloud-emoji.xml` | Cloud emoji: `ac:name="blue-star"` placeholder with `ac:emoji-fallback`/`ac:emoji-id`, an Atlassian emoji, a custom one with no character (→ preserved), a legacy name |
 | `37-invisible-entities.xml` | named entities Cloud writes for invisible and spacing characters (`&zwnj;`, `&shy;`, `&lrm;`…) and Latin-1 letters — each is its character |
+| `38-numbered-rows.xml` | Cloud tables with numbered rows (`<td class="numberingColumn">N</td>` before each row's cells), one with a header row and one with row headers |

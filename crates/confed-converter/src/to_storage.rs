@@ -1041,6 +1041,8 @@ fn patch_inside(
     {
         return None;
     }
+    let base_rows: Vec<&str> = base_spans.iter().map(|(s, e)| &base_raw[*s..*e]).collect();
+    let numbering = (kind == BlockKind::Table).then(|| row_numbering(&base_rows)).flatten();
     let mut out = String::with_capacity(base_raw.len());
     out.push_str(&base_raw[..base_spans[0].0]);
     for op in capture_diff_slices(Algorithm::RawMyers, &base_units.texts, &new_units.texts) {
@@ -1051,10 +1053,29 @@ fn patch_inside(
                 }
             }
             DiffOp::Delete { .. } => {}
-            DiffOp::Insert { new_index, new_len, .. }
-            | DiffOp::Replace { new_index, new_len, .. } => {
-                for (start, end) in &new_spans[new_index..new_index + new_len] {
-                    out.push_str(&generated[*start..*end]);
+            DiffOp::Insert { old_index, new_index, new_len }
+            | DiffOp::Replace { old_index, new_index, new_len, .. } => {
+                let old_len = match op {
+                    DiffOp::Replace { old_len, .. } => old_len,
+                    _ => 0,
+                };
+                for (j, (start, end)) in
+                    new_spans[new_index..new_index + new_len].iter().enumerate()
+                {
+                    let unit = &generated[*start..*end];
+                    if kind != BlockKind::Table {
+                        out.push_str(unit);
+                        continue;
+                    }
+                    // A replaced row is shaped like the row it replaces; an
+                    // added one like a body row of the base.
+                    let (base_row, own) = if j < old_len {
+                        (base_rows[old_index + j], true)
+                    } else {
+                        (base_rows[old_index.max(1).min(base_rows.len() - 1)], false)
+                    };
+                    let number = numbering.map(|offset| (new_index + j) as i64 + offset);
+                    out.push_str(&row_like(unit, base_row, own, number));
                 }
             }
         }
@@ -1062,6 +1083,88 @@ fn patch_inside(
     out.push_str(&base_raw[base_spans[base_spans.len() - 1].1..]);
     dom::check_well_formed(&out).ok()?;
     Some(out)
+}
+
+/// For a table with numbered rows, what to add to a row's index to get its
+/// number: the first numbered row's number less its index. `None` for a table
+/// without them.
+fn row_numbering(rows: &[&str]) -> Option<i64> {
+    rows.iter().enumerate().find_map(|(index, row)| {
+        let cells = row_cells(row)?;
+        let first = cells.first()?;
+        let number = first.numbering.then(|| first.text.trim().parse::<i64>().ok()).flatten()?;
+        Some(number - index as i64)
+    })
+}
+
+/// One cell of a table row, as [`row_like`] needs it.
+struct RowCell {
+    span: (usize, usize),
+    /// `td` or `th`.
+    tag: String,
+    numbering: bool,
+    text: String,
+}
+
+fn row_cells(row: &str) -> Option<Vec<RowCell>> {
+    let nodes = dom::parse_fragment(row).ok()?;
+    let tr = nodes.iter().find_map(|n| n.as_element()).filter(|e| e.local() == "tr")?;
+    Some(
+        tr.child_elements()
+            .filter(|c| matches!(c.local(), "td" | "th"))
+            .map(|c| RowCell {
+                span: c.span,
+                tag: c.local().to_string(),
+                numbering: crate::to_markdown::is_numbering_cell(c),
+                text: c.text(),
+            })
+            .collect(),
+    )
+}
+
+/// A regenerated table row made to fit its table: each cell keeps the kind
+/// (`td` or `th`) its base row's cell has — Markdown's header row would
+/// otherwise turn the first row into headers, and a row header into data —
+/// and in a table with numbered rows the row starts with its number cell:
+/// the base row's own when `own`, else a new one numbered `number`.
+fn row_like(generated: &str, base_row: &str, own: bool, number: Option<i64>) -> String {
+    let (Some(cells), Some(base)) = (row_cells(generated), row_cells(base_row)) else {
+        return generated.to_string();
+    };
+    let base_numbering = base.first().filter(|c| c.numbering);
+    let kinds: Vec<&str> = base.iter().filter(|c| !c.numbering).map(|c| c.tag.as_str()).collect();
+    let Some(first) = cells.first() else { return generated.to_string() };
+    let mut out = String::with_capacity(generated.len() + 48);
+    out.push_str(&generated[..first.span.0]);
+    match (base_numbering, number) {
+        (Some(cell), _) if own => out.push_str(&base_row[cell.span.0..cell.span.1]),
+        (Some(cell), Some(n)) => out.push_str(&format!(
+            r#"<{tag} class="numberingColumn">{n}</{tag}>"#,
+            tag = if cell.tag == "th" && n > 0 { "td" } else { cell.tag.as_str() }
+        )),
+        _ => {}
+    }
+    let mut cursor = first.span.0;
+    for (i, cell) in cells.iter().enumerate() {
+        out.push_str(&generated[cursor..cell.span.0]);
+        let raw = &generated[cell.span.0..cell.span.1];
+        let want = kinds.get(i).or(kinds.last()).copied().unwrap_or(cell.tag.as_str());
+        if want == cell.tag {
+            out.push_str(raw);
+        } else {
+            let open = format!("<{}", cell.tag);
+            let close = format!("</{}>", cell.tag);
+            let mut retagged = format!("<{want}{}", &raw[open.len()..]);
+            if retagged.ends_with(&close) {
+                retagged.truncate(retagged.len() - close.len());
+                retagged.push_str(&format!("</{want}>"));
+            }
+            out.push_str(&retagged);
+        }
+        cursor = cell.span.1;
+    }
+    out.push_str(&generated[cursor..]);
+    out
 }
 
 /// A character XML 1.0 does not allow anywhere in a document.
@@ -1671,6 +1774,75 @@ fn display_url(base: &str, url: &str) -> Option<(String, String)> {
     let title = title.split(['?', '#']).next()?.replace('+', " ");
     let title = percent_encoding::percent_decode_str(&title).decode_utf8().ok()?.to_string();
     Some((space.to_string(), title))
+}
+
+#[cfg(test)]
+mod numbered_rows_tests {
+    use crate::ConvertOptions;
+
+    fn edit(storage: &str, from: &str, to: &str) -> (String, String) {
+        let opts = ConvertOptions::default();
+        let base = crate::storage_to_markdown(storage, &opts).unwrap();
+        assert!(base.markdown.contains(from), "{}", base.markdown);
+        let out = crate::markdown_to_storage_patched(
+            storage,
+            &base.block_map,
+            &base.markdown,
+            &base.markdown.replace(from, to),
+            &opts,
+        )
+        .unwrap();
+        (base.markdown, out)
+    }
+
+    const HEADED: &str = r#"<table data-number-column="true"><tbody><tr><th class="numberingColumn"></th><th><p>Step</p></th><th><p>Owner</p></th></tr><tr><td class="numberingColumn">1</td><td><p>Draft</p></td><td><p>Alice</p></td></tr><tr><td class="numberingColumn">2</td><td><p>Review</p></td><td><p>Bob</p></td></tr></tbody></table>"#;
+
+    /// Row numbers are presentation: not a column in the Markdown, and an
+    /// edited row gets its number cell back rather than a new data cell.
+    #[test]
+    fn row_numbers_are_not_a_column_and_come_back_on_an_edit() {
+        let (markdown, out) = edit(HEADED, "Review", "Approve");
+        assert!(!markdown.contains("| 1 "), "{markdown}");
+        assert!(markdown.contains("| Step"), "{markdown}");
+        assert!(
+            out.contains(r#"<tr><td class="numberingColumn">2</td><td><p>Approve</p></td><td><p>Bob</p></td></tr>"#)
+                || out.contains(r#"<tr><td class="numberingColumn">2</td><td>Approve</td><td>Bob</td></tr>"#),
+            "{out}"
+        );
+        assert!(out.contains(r#"<tr><td class="numberingColumn">1</td><td><p>Draft</p>"#), "{out}");
+
+        // A row added at the end is numbered after the others.
+        let opts = ConvertOptions::default();
+        let base = crate::storage_to_markdown(HEADED, &opts).unwrap();
+        let added = base.markdown.trim_end().to_string() + "\n| Ship | Carol |\n";
+        let out = crate::markdown_to_storage_patched(
+            HEADED,
+            &base.block_map,
+            &base.markdown,
+            &added,
+            &opts,
+        )
+        .unwrap();
+        assert!(out.contains(r#"<tr><td class="numberingColumn">3</td><td"#), "{out}");
+    }
+
+    /// An edited row keeps its cells' kinds: the first row of a table with no
+    /// header row does not turn into headers, and a row header stays one.
+    #[test]
+    fn an_edited_row_keeps_its_cell_kinds() {
+        let plain = "<table><tbody><tr><td><p>a</p></td><td><p>b</p></td></tr>\
+                     <tr><td><p>c</p></td><td><p>d</p></td></tr></tbody></table>";
+        let (_, out) = edit(plain, "| a ", "| A ");
+        assert!(!out.contains("<th"), "{out}");
+        assert!(out.contains("A"), "{out}");
+
+        let row_headers = r#"<table data-number-column="true"><tbody><tr><td class="numberingColumn">1</td><th><p>Name</p></th><td><p>Carol</p></td></tr><tr><td class="numberingColumn">2</td><th><p>Team</p></th><td><p>Docs</p></td></tr></tbody></table>"#;
+        let (_, out) = edit(row_headers, "Carol", "Dana");
+        assert!(out.contains(r#"<tr><td class="numberingColumn">1</td><th"#), "{out}");
+        assert!(out.contains("Dana</p></td></tr>") || out.contains("Dana</td></tr>"), "{out}");
+        let (_, out) = edit(row_headers, "Docs", "Eng");
+        assert!(out.contains(r#"<tr><td class="numberingColumn">2</td><th"#), "{out}");
+    }
 }
 
 #[cfg(test)]

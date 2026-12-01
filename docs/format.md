@@ -180,7 +180,7 @@ write a link as `<https://…>` or `[label](https://…)`. The full mapping in b
 | headings, bold, italic, strikethrough, inline code, rules, lists, block quotes | the obvious Markdown |
 | `u`, `ins`, `sub`, `sup` | inline HTML, round-trips exactly |
 | `ac:task-list` | `- [ ]` / `- [x]` |
-| simple tables | GFM tables (the first row becomes the header) |
+| simple tables | GFM tables (the first row becomes the header). An edited row keeps its cells' kinds — a first row of data stays data, a row header stays one — and a Cloud table's row numbers are not a column: each row gets its number cell back |
 | `code` / `noformat` macros | fenced code blocks with a language |
 | `info`, `note`, `panel` | `> [!NOTE]`; `tip` → `> [!TIP]`; `warning` → `> [!WARNING]` |
 | `expand` | `<details><summary>…</summary>…</details>` |

@@ -859,6 +859,11 @@ fn is_block_element(el: &Element) -> bool {
     )
 }
 
+/// The cell a Cloud table with numbered rows starts each row with.
+pub(crate) fn is_numbering_cell(cell: &Element) -> bool {
+    cell.attr("class").is_some_and(|c| c.split_whitespace().any(|c| c == "numberingColumn"))
+}
+
 fn collect_rows(table: &Element) -> Vec<Vec<Element>> {
     let mut rows = Vec::new();
     collect_rows_into(table, &mut rows);
@@ -868,10 +873,12 @@ fn collect_rows(table: &Element) -> Vec<Vec<Element>> {
 fn collect_rows_into(el: &Element, rows: &mut Vec<Vec<Element>>) {
     for child in el.child_elements() {
         match child.local() {
+            // A numbered-rows table (Cloud) puts the row's number in a cell
+            // of its own before the others: presentation, not a column.
             "tr" => rows.push(
                 child
                     .child_elements()
-                    .filter(|c| matches!(c.local(), "td" | "th"))
+                    .filter(|c| matches!(c.local(), "td" | "th") && !is_numbering_cell(c))
                     .cloned()
                     .collect(),
             ),
