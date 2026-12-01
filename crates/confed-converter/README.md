@@ -123,7 +123,7 @@ re-serialised.
 | `<span style="color:…">`, fonts, highlights | dropped, text kept | no Markdown spelling; too common to force every styled paragraph into a fence |
 | `<b>`/`<i>`/`<s>` | normalised to `<strong>`/`<em>`/`<del>` | Markdown has one spelling |
 | `&nbsp;` | becomes a plain space | invisible in Markdown, and it breaks every diff and hash |
-| other named entities | expanded to the character (`&mdash;` → —) | unknown ones are left literal rather than dropped |
+| other named entities | expanded to the character (`&mdash;` → —), invisible ones too (`&zwnj;`, `&shy;`, `&lrm;`): every HTML 4 entity and the HTML5 spacing ones | unknown ones are left literal rather than dropped |
 | `info` vs `note` | both render `> [!NOTE]`; an edited one comes back as `info` | GitHub has no second "informational" keyword |
 | `panel` | renders `> [!NOTE]`; an edited one comes back as `info` | a panel has no severity |
 | table styling, column widths, `<colgroup>` | dropped on an edited table | not expressible in GFM |

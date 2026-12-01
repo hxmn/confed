@@ -1,0 +1,4 @@
+<p>Zero&zwnj;width non&zwj;joiner and soft&shy;hyphen in one sentence.</p>
+<p>Direction marks: abc&lrm;def&rlm;ghi, word&NoBreak;joiner, zero&ZeroWidthSpace;space.</p>
+<p>Spaces: en&ensp;em&emsp;thin&thinsp;hair&hairsp;end, and a non&nbsp;breaking one.</p>
+<p>Latin-1: na&iuml;ve caf&eacute; &Aring;ngstr&ouml;m, &frac12; &iquest;</p>

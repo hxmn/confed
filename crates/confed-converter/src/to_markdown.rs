@@ -881,11 +881,14 @@ fn collect_rows_into(el: &Element, rows: &mut Vec<Vec<Element>>) {
     }
 }
 
+/// Collapse runs of whitespace into one space, as HTML does: ASCII
+/// whitespace only — an em space or a thin space is a character the author
+/// chose — plus the non-breaking space, which confed reads as a plain one.
 fn collapse_ws(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut in_ws = false;
     for c in s.chars() {
-        if c.is_whitespace() {
+        if c.is_ascii_whitespace() || c == '\u{a0}' {
             if !in_ws {
                 out.push(' ');
             }

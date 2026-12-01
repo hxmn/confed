@@ -1,0 +1,10 @@
+---
+source: crates/confed-converter/tests/golden.rs
+---
+Zero‌width non‍joiner and soft­hyphen in one sentence.
+
+Direction marks: abc‎def‏ghi, word⁠joiner, zero​space.
+
+Spaces: en em thin hair end, and a non breaking one.
+
+Latin-1: naïve café Ångström, ½ ¿

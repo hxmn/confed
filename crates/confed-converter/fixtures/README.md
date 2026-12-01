@@ -53,3 +53,4 @@ elements.
 | `33-deep-list-content.xml` | multi-paragraph and macro-bearing list items |
 | `34-empty-and-degenerate.xml` | empty elements, empty CDATA, empty table |
 | `35-unicode.xml` | emoji, CJK, RTL, combining marks, numeric refs |
+| `37-invisible-entities.xml` | named entities Cloud writes for invisible and spacing characters (`&zwnj;`, `&shy;`, `&lrm;`…) and Latin-1 letters — each is its character |

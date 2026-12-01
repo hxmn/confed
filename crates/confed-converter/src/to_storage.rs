@@ -1574,6 +1574,39 @@ fn display_url(base: &str, url: &str) -> Option<(String, String)> {
 }
 
 #[cfg(test)]
+mod entity_tests {
+    use crate::ConvertOptions;
+
+    /// Every named entity storage may carry is read as its character, so an
+    /// edit of its paragraph uploads the character, never `&amp;name;` — the
+    /// entity's name shown as text. `&shy;` is not dropped.
+    #[test]
+    fn an_edited_paragraph_keeps_every_named_entity_as_its_character() {
+        let opts = ConvertOptions::default();
+        for (name, _) in crate::dom::NAMED_ENTITIES {
+            let storage = format!("<p>left&{name};right</p><p>Other.</p>");
+            let base = crate::storage_to_markdown(&storage, &opts).unwrap();
+            let edited = base.markdown.replace("Other.", "Changed.");
+            let out = crate::markdown_to_storage_patched(
+                &storage,
+                &base.block_map,
+                &base.markdown,
+                &edited.replace("left", "Left"),
+                &opts,
+            )
+            .unwrap();
+            assert!(!out.contains(&format!("&amp;{name};")), "&{name};: {out}");
+            let text = crate::dom::unescape(&out);
+            let expected = crate::dom::unescape(&format!("&{name};"));
+            assert!(
+                text.contains(&format!("Left{expected}right")) || *name == "nbsp",
+                "&{name}; became {out}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
 mod page_link_tests {
     use crate::ConvertOptions;
 

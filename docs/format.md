@@ -417,7 +417,7 @@ paragraph keeps its original bytes, styling and all.
 | `<span style="color:…">`, fonts, highlights | dropped; the text is kept | no Markdown spelling, and too common to force every styled paragraph into a fence |
 | `<b>`, `<i>`, `<s>` | normalized to `<strong>`, `<em>`, `<del>` | Markdown has one spelling |
 | `&nbsp;` | becomes a plain space | invisible in Markdown, and it breaks every diff and hash |
-| other named entities | expanded to the character (`&mdash;` → —) | unknown ones are left literal rather than dropped |
+| other named entities | expanded to the character (`&mdash;` → —), invisible ones too (`&zwnj;`, `&shy;`, `&lrm;`): every HTML 4 entity and the HTML5 spacing ones | unknown ones are left literal rather than dropped |
 | `info` vs `note`, and `panel` | all render `> [!NOTE]`; an edited one comes back as `info` | GitHub alerts have no second informational keyword, and a panel has no severity |
 | table styling, column widths, `<colgroup>` | dropped | not expressible in GFM |
 | the table header row | the first row always becomes the GFM header | GFM requires one |
