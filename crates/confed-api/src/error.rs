@@ -226,6 +226,30 @@ fn truncate(body: &str) -> String {
     if trimmed.is_empty() {
         return "(the server sent no body)".to_string();
     }
+    // A web page — a site's own 404, a login page, a proxy's error — is
+    // never put in a message whole: its title says what it is. Often it
+    // means the address is not Confluence's (on Cloud, the `/wiki` left off).
+    let head = trimmed.get(..trimmed.len().min(200)).unwrap_or(trimmed).to_ascii_lowercase();
+    if head.starts_with("<!doctype html") || head.starts_with("<html") {
+        let lower = trimmed.to_ascii_lowercase();
+        let title = lower
+            .find("<title")
+            .and_then(|at| Some(at + lower[at..].find('>')? + 1))
+            .and_then(|start| Some((start, start + lower[start..].find("</title>")?)))
+            .map(|(start, end)| {
+                trimmed[start..end].split_whitespace().collect::<Vec<_>>().join(" ")
+            })
+            .filter(|t| !t.is_empty());
+        return match title {
+            Some(title) => format!(
+                "a web page (\"{title}\"), not a Confluence answer: check the base URL — on \
+                 Cloud it ends in /wiki"
+            ),
+            None => "a web page, not a Confluence answer: check the base URL — on Cloud it \
+                     ends in /wiki"
+                .to_string(),
+        };
+    }
     if trimmed.len() <= MAX {
         return trimmed.to_string();
     }
@@ -239,6 +263,17 @@ fn truncate(body: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A web page in an answer is named by its title, never quoted whole.
+    #[test]
+    fn a_web_page_is_named_by_its_title() {
+        let page = "<!DOCTYPE html><html><head><title>Page not\n found | Atlassian</title>\
+                    <script>var x = 1;</script></head><body>…</body></html>";
+        let err = ApiError::from_status(404, page.into(), "GET rest/api/user/current");
+        let said = err.to_string();
+        assert!(said.contains("\"Page not found | Atlassian\""), "{said}");
+        assert!(said.contains("/wiki") && !said.contains("<script>"), "{said}");
+    }
 
     /// Cloud's 400s for an account id nobody has are a person not found.
     #[test]
