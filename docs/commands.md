@@ -1301,7 +1301,9 @@ granting anything twice.
 
 ### confed instance add / remove
 
-`add KEY [DIR]` registers an existing workspace (default `DIR`: the key). `remove KEY`
+`add KEY [DIR]` registers an existing workspace (default `DIR`: the key). A space
+already registered in another directory is refused (exit 7); `--force` points it at the
+new one. `remove KEY`
 unregisters a space and leaves its files. With `--delete-files` it deletes them too, but
 refuses (exit 7) while the workspace has local changes, conflicts or unsent comments.
 

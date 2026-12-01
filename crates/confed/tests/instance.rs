@@ -1062,6 +1062,26 @@ async fn a_dry_run_move_with_push_first_is_refused_before_any_write() {
     assert!(confluence.world().writes.is_empty(), "{:?}", confluence.world().writes);
 }
 
+/// A space already registered is not quietly pointed at another directory:
+/// `instance add` refuses (exit 7), and `--force` does it.
+#[tokio::test]
+async fn adding_a_registered_space_elsewhere_needs_force() {
+    let (server, _) = server().await;
+    let root = instance_root(&server);
+    let other = root.path().join("copies");
+    std::fs::create_dir_all(&other).unwrap();
+    clone_alone(&other, &server, "DOCS");
+
+    let out = run(root.path(), &["instance", "add", "DOCS", "copies/DOCS", "--json"]);
+    assert_eq!(code(&out), 7, "{}", stderr(&out));
+    let env = envelope(&out, "instance");
+    assert!(env.to_string().contains("already registered"), "{env}");
+
+    let out = run(root.path(), &["instance", "add", "DOCS", "copies/DOCS", "--force", "--json"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert_eq!(envelope(&out, "instance")["result"]["dir"], json!("copies/DOCS"));
+}
+
 /// `--push-first` pushes the page and whatever is under it — a page with
 /// nothing under it included: there is no folder of children to push then.
 #[tokio::test]

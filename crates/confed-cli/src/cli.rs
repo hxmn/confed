@@ -1399,6 +1399,10 @@ pub struct InstanceAddArgs {
     /// id for a personal space).
     #[arg(value_name = "DIR")]
     pub dir: Option<PathBuf>,
+
+    /// Point a space already registered at another directory.
+    #[arg(long)]
+    pub force: bool,
 }
 
 #[derive(Args, Debug)]

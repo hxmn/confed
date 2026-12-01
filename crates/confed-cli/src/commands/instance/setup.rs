@@ -1217,6 +1217,16 @@ pub fn add(ctx: &mut Context, args: &InstanceAddArgs) -> Result<Output> {
             )));
         }
     }
+    // A space already registered elsewhere is not quietly pointed at another
+    // directory: the one it has may be the copy that holds the work.
+    if let Some(existing) = instance.member(&bound)? {
+        if existing.dir != rel && !args.force {
+            return Err(ConfedError::state_with_hint(
+                format!("space {bound} is already registered in {}", existing.dir),
+                format!("`confed instance add {bound} {rel} --force` points it at {rel} instead"),
+            ));
+        }
+    }
     let member = instance.add_member(&bound, ws.space_numeric_id()?.as_deref(), &rel)?;
     agent_docs::refresh_member(&ws)?;
     refresh_root_docs(&instance)?;
