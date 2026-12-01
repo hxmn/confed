@@ -182,7 +182,7 @@ write a link as `<https://…>` or `[label](https://…)`. The full mapping in b
 | `ac:task-list` | `- [ ]` / `- [x]` |
 | simple tables | GFM tables (the first row becomes the header). An edited row keeps its cells' kinds — a first row of data stays data, a row header stays one — and a Cloud table's row numbers are not a column: each row gets its number cell back |
 | `code` / `noformat` macros | fenced code blocks with a language |
-| `info`, `note`, `panel` | `> [!NOTE]`; `tip` → `> [!TIP]`; `warning` → `> [!WARNING]` |
+| `info`, `note`, `panel` | `> [!NOTE]`; `tip` → `> [!TIP]`; `warning` → `> [!WARNING]` — also a panel made in the Cloud editor, whose `containerLevel` parameter an edit keeps |
 | `expand` | `<details><summary>…</summary>…</details>` |
 | `toc` | `<!-- confed:toc -->` |
 | `status` | its block kept as a ` ```confluence ` fence (the colour has no Markdown form) |

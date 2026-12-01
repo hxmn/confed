@@ -910,7 +910,8 @@ pub fn patch(
         if let Some((old_index, old_len)) = replaced {
             let generated = out.split_off(start);
             let base = base_of(old_index, old_len);
-            out.push_str(&restore_cards(base, &restore_emoticons(base, &generated)));
+            let restored = restore_cards(base, &restore_emoticons(base, &generated));
+            out.push_str(&restore_container_level(base, &restored));
         }
     }
 
@@ -1290,6 +1291,30 @@ fn self_generate(
         out.push('\n');
     }
     Ok(())
+}
+
+/// Put back on a regenerated panel the `containerLevel` parameter its base
+/// had: the Cloud editor puts it on every panel, Markdown has no spelling for
+/// it, and the panel is shown as an alert without it.
+fn restore_container_level(base: &str, generated: &str) -> String {
+    const OPEN: &str = r#"<ac:parameter ac:name="containerLevel">"#;
+    if !base.contains(OPEN) || generated.contains(OPEN) {
+        return generated.to_string();
+    }
+    let trimmed = base.trim_start();
+    if !trimmed.starts_with("<ac:structured-macro") {
+        return generated.to_string();
+    }
+    let Some(start) = base.find(OPEN) else { return generated.to_string() };
+    let Some(len) = base[start..].find("</ac:parameter>") else { return generated.to_string() };
+    let param = &base[start..start + len + "</ac:parameter>".len()];
+    let lead = generated.len() - generated.trim_start().len();
+    let body = &generated[lead..];
+    if !body.starts_with("<ac:structured-macro") {
+        return generated.to_string();
+    }
+    let Some(open_end) = body.find('>') else { return generated.to_string() };
+    format!("{}{}{param}{}", &generated[..lead], &body[..=open_end], &body[open_end + 1..])
 }
 
 /// Put back into a regenerated block the smart-link look its base's links
@@ -2001,6 +2026,35 @@ mod numbered_rows_tests {
         assert!(out.contains("Dana</p></td></tr>") || out.contains("Dana</td></tr>"), "{out}");
         let (_, out) = edit(row_headers, "Docs", "Eng");
         assert!(out.contains(r#"<tr><td class="numberingColumn">2</td><th"#), "{out}");
+    }
+}
+
+#[cfg(test)]
+mod panel_tests {
+    use crate::ConvertOptions;
+
+    /// A panel made in the Cloud editor carries `containerLevel`: it reads
+    /// as an alert, and an edit keeps the parameter.
+    #[test]
+    fn an_editor_panel_is_an_alert_and_keeps_its_container_level() {
+        let storage = r#"<ac:structured-macro ac:name="info" ac:schema-version="1" ac:macro-id="a1"><ac:parameter ac:name="containerLevel">1</ac:parameter><ac:rich-text-body><p>Read this first.</p></ac:rich-text-body></ac:structured-macro><p>Other.</p>"#;
+        let opts = ConvertOptions::default();
+        let base = crate::storage_to_markdown(storage, &opts).unwrap();
+        assert!(base.markdown.starts_with("> [!NOTE]"), "{}", base.markdown);
+        let edited = base.markdown.replace("Read this first.", "Read this second.");
+        let out = crate::markdown_to_storage_patched(
+            storage,
+            &base.block_map,
+            &base.markdown,
+            &edited,
+            &opts,
+        )
+        .unwrap();
+        assert!(out.contains("Read this second."), "{out}");
+        assert!(
+            out.contains(r#"<ac:parameter ac:name="containerLevel">1</ac:parameter>"#),
+            "{out}"
+        );
     }
 }
 

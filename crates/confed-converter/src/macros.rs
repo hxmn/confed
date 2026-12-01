@@ -242,7 +242,11 @@ pub fn macro_is_renderable(el: &Element, name: &str) -> bool {
         // sets one goes to a preserved block rather than losing it.
         "code" | "noformat" => params.iter().all(|(k, v)| k == "language" || param_is_inert(v)),
         // Admonitions carry an optional title, rendered as a bold first line.
-        n if is_admonition(n) => params.iter().all(|(k, v)| k == "title" || param_is_inert(v)),
+        // `containerLevel`, which the Cloud editor puts on every panel it
+        // makes, is layout: kept on patch, not shown.
+        n if is_admonition(n) => {
+            params.iter().all(|(k, v)| k == "title" || k == "containerLevel" || param_is_inert(v))
+        }
         "expand" => params.iter().all(|(k, v)| k == "title" || param_is_inert(v)),
         "status" => params
             .iter()
