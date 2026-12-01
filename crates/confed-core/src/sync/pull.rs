@@ -525,6 +525,34 @@ impl SyncEngine {
         if !outcome.interrupted {
             self.warn_missing_comment_attachments(ws, opts, &view, &mut outcome)?;
         }
+        // A page an earlier pull left conflicted is still conflicted: listed,
+        // so this pull does not read as up to date (exit 4).
+        if !opts.reset {
+            for status in view.status_by_id.values().filter(|s| s.state == PageState::Conflicted) {
+                let Some(page_id) = status.page_id.as_deref() else { continue };
+                let listed = outcome.conflicted.iter().any(|c| c.page_id == page_id)
+                    || outcome.merged.iter().chain(&outcome.updated).any(|c| c.page_id == page_id);
+                if listed || !self.in_scope(&opts.scope, view.placements, page_id) {
+                    continue;
+                }
+                let still = ws
+                    .state()
+                    .get_page(page_id)?
+                    .is_some_and(|b| b.sync_state == SyncState::Conflicted);
+                if still {
+                    outcome.conflicted.push(PageChange {
+                        page_id: page_id.to_string(),
+                        path: status.path.clone(),
+                        title: status.title.clone(),
+                        from_version: status.base_version,
+                        to_version: status.base_version,
+                        ops: vec!["unresolved".to_string()],
+                        parent: None,
+                    });
+                }
+            }
+            outcome.conflicted.sort_by(|a, b| a.path.cmp(&b.path));
+        }
         outcome.warnings.extend(self.take_notes());
 
         self.progress.finish();

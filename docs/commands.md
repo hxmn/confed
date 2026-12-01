@@ -139,8 +139,10 @@ quietly rather than failing.
 Two behaviours are worth knowing because they are not obvious from the table:
 
 - **`status` and `pull` exit 4 whenever a page is conflicted**, with or without
-  `--exit-code`. A conflict is not a difference to be reported, it is a state that blocks
-  pushing.
+  `--exit-code` — `pull` for every page in its scope still conflicted, not only the ones
+  it just merged (those left from before are listed in `result.conflicted` with `"ops":
+  ["unresolved"]`). A conflict is not a difference to be reported, it is a state that
+  blocks pushing.
 - **A refused permission is 7, not 3.** 3 means the credential itself was rejected and
   `confed init` would fix it; `no_permission` from `space create` means it was accepted
   and lacks a permission, which a new token would not change.

@@ -5280,3 +5280,21 @@ both_flavors!(comment_bodies_are_converted_with_the_pages_context, |mut h: Harne
     assert!(sidecar.contains("Glossary.md"), "{sidecar}");
     assert!(sidecar.contains("Dana"), "{sidecar}");
 });
+
+// A page left conflicted by one pull is still conflicted at the next, and
+// that pull says so (exit 4 from the CLI) rather than reading as up to date.
+both_flavors!(a_pull_lists_a_page_still_conflicted, |mut h: Harness| async move {
+    h.mock.seed_page("1001", "Doc", None, "<p>Shared.</p>");
+    h.mock.seed_page("1002", "Other", None, "<p>Other.</p>");
+    h.pull().await;
+    h.write("Doc.md", &h.read("Doc.md").replace("Shared.", "Ours."));
+    h.mock.remote_edit("1001", "<p>Theirs.</p>");
+    assert_eq!(h.pull().await.conflicted.len(), 1);
+
+    let again = h.pull().await;
+    let still: Vec<&str> = again.conflicted.iter().map(|c| c.path.as_str()).collect();
+    assert_eq!(still, ["Doc.md"], "{again:?}");
+    let other = PullOptions { scope: vec!["Other.md".into()], ..PullOptions::everything() };
+    let scoped = h.engine.pull(&mut h.ws, &other).await.expect("pull");
+    assert!(scoped.conflicted.is_empty(), "out of scope: {scoped:?}");
+});
