@@ -5739,4 +5739,15 @@ async fn what_a_push_creates_on_cloud_names_its_author() {
     let notes = h.read("Notes.md");
     assert!(notes.contains("Test User: A remark."), "{notes}");
     assert!(!fresh.contains("acc-1") && !notes.contains("acc-1"), "no account id shown");
+
+    // Read back by a pull, or by `comment list --refresh`, they stay named.
+    h.pull().await;
+    let notes = h.read("Notes.md");
+    assert!(notes.contains("Test User: A remark.") && !notes.contains("acc-1"), "pulled: {notes}");
+    h.engine.refresh_comments(&mut h.ws, "1001").await.unwrap();
+    let notes = h.read("Notes.md");
+    assert!(
+        notes.contains("Test User: A remark.") && !notes.contains("acc-1"),
+        "refreshed: {notes}"
+    );
 }

@@ -244,7 +244,7 @@ impl SyncEngine {
             .find(|m| m.id.is_new() && m.start == draft.start && m.end == draft.end)
         {
             m.id = MarkId::Comment(posted.comment_id.clone());
-            m.note = mark_preview(posted, &[], marks_mode(ws));
+            m.note = mark_preview(ws, posted, &[], marks_mode(ws));
         }
         rewrite_body(abs, content, &file.marked_body())
     }

@@ -83,14 +83,17 @@ fn marks_in_mode(
                 marker_ref,
                 InlineMark {
                     id: record.comment_id.clone(),
-                    preview: mark_preview(record, &records, mode),
+                    preview: mark_preview(ws, record, &records, mode),
                 },
             ))
         })
         .collect())
 }
 
+/// A mark's preview: its author — by name where the workspace knows the
+/// account id Cloud gave — and the start of its text.
 pub(super) fn mark_preview(
+    ws: &Workspace,
     record: &CommentRecord,
     all: &[CommentRecord],
     mode: MarksMode,
@@ -102,7 +105,8 @@ pub(super) fn mark_preview(
         .iter()
         .filter(|c| c.parent_comment_id.as_deref() == Some(record.comment_id.as_str()))
         .count();
-    marks::preview(record.author.as_deref(), &record.body_markdown, replies)
+    let author = super::fetch::author_name(ws, record.author.clone());
+    marks::preview(author.as_deref(), &record.body_markdown, replies)
 }
 
 /// Root inline comments that are still open, with their anchors.
@@ -211,7 +215,7 @@ pub fn sync_marks(ws: &mut Workspace, page_id: &str, page_path: &str) -> Result<
 
     for (record, anchor) in live_inline(&records) {
         let id = MarkId::Comment(record.comment_id.clone());
-        let note = mark_preview(record, &records, mode);
+        let note = mark_preview(ws, record, &records, mode);
         let in_file: Vec<&Mark> =
             file.marks.iter().filter(|m| m.id == id && m.end.is_some()).collect();
 
