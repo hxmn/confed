@@ -3144,6 +3144,28 @@ async fn status_counts_attachments_waiting_to_be_pushed() {
     assert!(stdout(&short).contains("+1 attachment"), "{}", stdout(&short));
 }
 
+/// `confed new` writes the workspace, so it waits its turn like every
+/// command that does: with another confed holding the lock, it refuses.
+#[tokio::test]
+async fn new_takes_the_workspace_lock() {
+    let server = dc_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(exit_code(&init(dir.path(), &server)), 0);
+    let held = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.path().join(".confed.lock"))
+        .unwrap();
+    held.lock().unwrap();
+    let output = run(confed(dir.path(), &["new", "Draft", "--json"]));
+    assert_eq!(exit_code(&output), 7, "{}", stderr(&output));
+    assert!(!dir.path().join("Draft.md").exists());
+    held.unlock().unwrap();
+    let output = run(confed(dir.path(), &["new", "Draft", "--json"]));
+    assert_eq!(exit_code(&output), 0, "{}", stderr(&output));
+}
+
 /// `mv <page> <dir>/` moves the page into the folder under the name it has,
 /// as mv(1) moves a file; it does not rename the page after the folder.
 #[tokio::test]

@@ -12,6 +12,9 @@ use serde_json::json;
 pub fn run(ctx: &mut Context, args: &NewArgs) -> Result<Output> {
     let (path, file) = scaffold(ctx, args)?;
     let ws = ctx.workspace()?;
+    // One writer at a time, as every command that writes the workspace: a
+    // pull running now must not find a page file half there.
+    let _lock = ws.lock()?;
     let absolute = ws.absolute(&path);
 
     if absolute.exists() {
