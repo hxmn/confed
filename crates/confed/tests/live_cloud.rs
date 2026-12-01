@@ -193,6 +193,13 @@ fn confed(site: &Site, dir: &Path, args: &[&str]) -> Output {
     cmd.output().expect("running the confed binary")
 }
 
+/// confed with only the environment given: no credentials unless passed.
+fn confed_bare(dir: &Path, env: &[(&str, &str)], args: &[&str]) -> Output {
+    let mut cmd: Command = env::confed_command();
+    cmd.envs(env.iter().copied()).current_dir(dir).args(args).stdin(Stdio::null());
+    cmd.output().expect("running the confed binary")
+}
+
 fn code(output: &Output) -> i32 {
     output.status.code().unwrap_or(-1)
 }
@@ -277,6 +284,123 @@ async fn a_failing_test_leaves_no_space_behind() {
     let key = made.into_inner().unwrap();
     assert!(key.starts_with(PREFIX), "{key}");
     assert!(Raw::new(&site).space_gone(&key).await, "{key} is still there");
+    report();
+}
+
+/// `init` takes the token from `--token` or from `CONFED_TOKEN`, never prints
+/// it, and stores it with the `api_token` method: later commands run with
+/// nothing in the environment. A lower-case key binds the space's own key.
+#[tokio::test]
+#[ignore = "live: needs CONFED_LIVE_CLOUD_*; run with `make test-live-cloud`"]
+async fn init_stores_the_token_from_a_flag_or_the_environment() {
+    let Some(site) = site() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let space = TestSpace::create(&site, dir.path());
+    let lower = space.key.to_lowercase();
+
+    for (name, from_env, key) in
+        [("flag", false, space.key.as_str()), ("env", true, lower.as_str())]
+    {
+        let ws = dir.path().join(name);
+        std::fs::create_dir(&ws).unwrap();
+        let mut args = vec![
+            "init",
+            "--base-url",
+            &site.base_url,
+            "--user",
+            &site.user,
+            "--space",
+            key,
+            "--credential-store",
+            "sqlite",
+            "--json",
+        ];
+        let env: &[(&str, &str)] = if from_env { &[("CONFED_TOKEN", &site.token)] } else { &[] };
+        if !from_env {
+            args.extend(["--token", &site.token]);
+        }
+        let out = confed_bare(&ws, env, &args);
+        assert_eq!(code(&out), 0, "init ({name}): {}", stderr(&out));
+        let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), stderr(&out));
+        assert!(!said.contains(&site.token), "init ({name}) printed the token");
+        let init = result(&out);
+        assert_eq!(init["flavor"], json!("cloud"), "{init}");
+        assert_eq!(init["credential_store"], json!("sqlite"), "{init}");
+        assert_eq!(init["space"]["key"], json!(space.key), "the space's own key: {init}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(ws.join(".session.db")).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, ".session.db is the owner's only");
+        }
+
+        // Stored: nothing in the environment from here on.
+        let out = confed_bare(&ws, &[], &["whoami", "--json"]);
+        assert_eq!(code(&out), 0, "whoami from the stored token ({name}): {}", stderr(&out));
+        let out = confed_bare(&ws, &[], &["doctor", "--json"]);
+        let checks = result(&out)["checks"].as_array().cloned().unwrap_or_default();
+        let credentials = checks.iter().find(|c| c["name"] == "credentials").cloned();
+        let credentials = credentials.unwrap_or_else(|| panic!("no credentials check: {checks:?}"));
+        assert_eq!(credentials["status"], json!("pass"), "{credentials}");
+        assert!(
+            credentials["detail"].as_str().is_some_and(|d| d.starts_with("api_token auth")),
+            "the method stored: {credentials}"
+        );
+    }
+    drop(space);
+    report();
+}
+
+/// Each way of getting connected wrong is refused with its documented exit
+/// code (`docs/troubleshooting.md`), and leaves the directory as it was.
+#[tokio::test]
+#[ignore = "live: needs CONFED_LIVE_CLOUD_*; run with `make test-live-cloud`"]
+async fn init_refusals_exit_as_documented() {
+    let Some(site) = site() else { return };
+    let root = site.base_url.trim_end_matches("/wiki").to_string();
+    let http = site.base_url.replacen("https://", "http://", 1);
+    let wiki = site.base_url.as_str();
+    let (user, token) = (site.user.as_str(), site.token.as_str());
+    // (what, base URL, user, token, space, exit code, said in the error)
+    let cases = [
+        ("no /wiki", root.as_str(), user, token, "DOCS", 2, "/wiki"),
+        ("http", http.as_str(), user, token, "DOCS", 2, "https://"),
+        (
+            "no such site",
+            "https://confed-no-such-site-4711.atlassian.net/wiki",
+            user,
+            token,
+            "DOCS",
+            6,
+            "check the base URL",
+        ),
+        (
+            "the token of another e-mail",
+            wiki,
+            "nobody@example.com",
+            token,
+            "DOCS",
+            3,
+            "authentication",
+        ),
+        ("a revoked token", wiki, user, "not-a-token", "DOCS", 3, "authentication"),
+        ("no such space", wiki, user, token, "CFTNOSUCH", 6, "CFTNOSUCH"),
+    ];
+    for (what, base_url, user, token, space, exit, says) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let out = confed_bare(
+            dir.path(),
+            &[("CONFED_TOKEN", token)],
+            &["init", "--base-url", base_url, "--user", user, "--space", space, "--json"],
+        );
+        let err = stderr(&out);
+        let said = format!("{}{err}", String::from_utf8_lossy(&out.stdout));
+        assert_eq!(code(&out), exit, "{what}: {said}");
+        assert!(said.contains(says), "{what}: says {says:?}: {said}");
+        assert!(!said.contains(&site.token), "{what}: printed the token");
+        let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().collect();
+        assert!(left.is_empty(), "{what}: wrote {left:?}");
+    }
     report();
 }
 
