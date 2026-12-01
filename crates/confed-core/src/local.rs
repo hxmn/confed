@@ -46,8 +46,11 @@ pub fn move_page(
     };
     let old_dir = old_path.rsplit_once('/').map(|(d, _)| d.to_string());
     let parent_changed = dir != old_dir;
-    // Renaming the file renames the page unless told otherwise.
-    let title_changed = rename_title || name != record.title;
+    // Renaming the file renames the page; moving it under the name it has
+    // does not — that name is the title's slug, which need not be the title.
+    let old_name =
+        old_path.rsplit('/').next().and_then(|f| f.strip_suffix(".md")).unwrap_or(&old_path);
+    let title_changed = rename_title || (name != old_name && name != record.title);
 
     let absolute_new = ws.absolute(&new_path);
     if absolute_new.exists() && new_path != old_path {
@@ -249,6 +252,33 @@ mod tests {
         remove_pages(&ws, &ids, false).unwrap();
         assert!(!dir.path().join("Onboarding.md").exists());
         assert!(!dir.path().join("Onboarding/Week One.md").exists());
+    }
+
+    /// Moving a file to another folder under the name it has keeps the page's
+    /// title, though the name is the title's slug, not the title.
+    #[test]
+    fn a_move_to_another_folder_keeps_the_title() {
+        let (dir, ws) =
+            workspace_with(&[("1001", "Archive.md", None), ("1002", "Q- what -x-.md", None)]);
+        let title = "Q: what *x*?";
+        let path = dir.path().join("Q- what -x-.md");
+        std::fs::write(&path, format!("---\ntitle: '{title}'\nlabels: []\n---\n\nФраза 1.\n"))
+            .unwrap();
+        let mut record = ws.state().get_page("1002").unwrap().unwrap();
+        record.title = title.into();
+        ws.state().upsert_page(&record).unwrap();
+
+        let moved = move_page(&ws, "1002", "Archive/Q- what -x-.md", false).unwrap();
+        assert!(!moved.title_changed, "{moved:?}");
+        assert!(moved.parent_changed);
+        let file = std::fs::read_to_string(dir.path().join("Archive/Q- what -x-.md")).unwrap();
+        assert!(file.contains(title), "{file}");
+
+        // A new name is a new title.
+        let moved = move_page(&ws, "1002", "Archive/Questions.md", false).unwrap();
+        assert!(moved.title_changed);
+        let file = std::fs::read_to_string(dir.path().join("Archive/Questions.md")).unwrap();
+        assert!(file.contains("title: Questions"), "{file}");
     }
 
     /// A sidecar that cannot follow its page puts the page back.
