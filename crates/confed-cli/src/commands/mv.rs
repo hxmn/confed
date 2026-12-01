@@ -122,7 +122,17 @@ pub async fn run_and_push(ctx: &mut Context, args: &MvArgs) -> Result<Output> {
     }
     let pushed = !outcome.pushed.is_empty() || !outcome.created.is_empty();
     let mut reordered = false;
-    if let Some(Some(target)) = &planned.sibling {
+    // `--position` counts from the server's order as it is now.
+    let sibling = match (args.position, &planned.sibling) {
+        (Some(index), Some(_)) => {
+            let ws = ctx.workspace()?;
+            let space =
+                confed_api::SpaceId { key: ws.space_key()?, numeric: ws.space_numeric_id()? };
+            Some(position_target_now(&client, &space, &page_id, index).await?)
+        }
+        (_, planned) => planned.clone(),
+    };
+    if let Some(Some(target)) = &sibling {
         client
             .move_page(&confed_api::PageId::new(&page_id), &target.parent, target.position)
             .await?;
@@ -148,6 +158,7 @@ pub async fn run_and_push(ctx: &mut Context, args: &MvArgs) -> Result<Output> {
 /// Where a reorder puts the page: before or after a sibling, as the server
 /// takes it. `None` when `--position` is past the last sibling and the page
 /// is already last, or it has no siblings.
+#[derive(Clone)]
 struct ReorderTarget {
     parent: confed_api::PageId,
     position: confed_api::Position,
@@ -185,12 +196,49 @@ fn reorder_target(ctx: &Context, page_id: &str, args: &MvArgs) -> Result<Option<
     // At the top of the space, a page in a folder is no sibling: it shows no
     // parent page, but before or after it is inside its folder.
     let contained = confed_core::sync::contained_pages(ws)?;
-    let mut siblings: Vec<_> = ws
+    let listed: Vec<Listed> = ws
         .state()
         .all_remote()?
         .into_iter()
-        .filter(|r| !r.deleted && r.parent_id == own_parent && r.page_id != page_id)
-        .filter(|r| own_parent.is_some() || !contained.contains(&r.page_id))
+        .filter(|r| !r.deleted)
+        .map(|r| Listed {
+            contained: contained.contains(&r.page_id),
+            page_id: r.page_id,
+            parent_id: r.parent_id,
+            position: r.position,
+            title: r.title,
+        })
+        .collect();
+    position_target(page_id, own_parent.as_deref(), &listed, index)
+}
+
+/// One page of a listing, as `--position` reads it.
+struct Listed {
+    page_id: String,
+    parent_id: Option<String>,
+    position: Option<i64>,
+    title: String,
+    /// In a folder (or whiteboard, database) rather than under a page.
+    contained: bool,
+}
+
+/// Where `--position index` puts a page among its siblings in `listed`:
+/// before the one at that index, after the last, or nowhere when it has none.
+fn position_target(
+    page_id: &str,
+    own_parent: Option<&str>,
+    listed: &[Listed],
+    index: i64,
+) -> Result<Option<ReorderTarget>> {
+    let numeric = |id: &str| {
+        id.parse::<u64>().map_err(|_| {
+            ConfedError::usage(format!("page id {id} is not a number the server takes"))
+        })
+    };
+    let mut siblings: Vec<&Listed> = listed
+        .iter()
+        .filter(|r| r.parent_id.as_deref() == own_parent && r.page_id != page_id)
+        .filter(|r| own_parent.is_some() || !r.contained)
         .collect();
     siblings.sort_by(|a, b| a.position.cmp(&b.position).then_with(|| a.title.cmp(&b.title)));
     let index = usize::try_from(index.max(0)).unwrap_or(0);
@@ -206,6 +254,32 @@ fn reorder_target(ctx: &Context, page_id: &str, args: &MvArgs) -> Result<Option<
         }),
         (None, None) => None,
     })
+}
+
+/// `--position` against the order the server has now — what a fetch saw may
+/// be out of date — among the pages it lists as current.
+async fn position_target_now(
+    client: &std::sync::Arc<dyn confed_api::ConfluenceClient>,
+    space: &confed_api::SpaceId,
+    page_id: &str,
+    index: i64,
+) -> Result<Option<ReorderTarget>> {
+    let summaries = client.list_pages(space).await?;
+    let own_parent = summaries
+        .iter()
+        .find(|s| s.id.as_str() == page_id)
+        .and_then(|s| s.parent_id.as_ref().map(|p| p.0.clone()));
+    let listed: Vec<Listed> = summaries
+        .into_iter()
+        .map(|s| Listed {
+            contained: s.container_parent.is_some(),
+            page_id: s.id.0,
+            parent_id: s.parent_id.map(|p| p.0),
+            position: s.position,
+            title: s.title,
+        })
+        .collect();
+    position_target(page_id, own_parent.as_deref(), &listed, index)
 }
 
 /// A destination inside another workspace of the same instance root is a
@@ -265,4 +339,38 @@ fn refuse_other_space(ctx: &Context, source: &str, destination: &str) -> Result<
             instance.root().display()
         ),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page(id: &str, parent: Option<&str>, position: Option<i64>, title: &str) -> Listed {
+        Listed {
+            page_id: id.into(),
+            parent_id: parent.map(str::to_string),
+            position,
+            title: title.into(),
+            contained: false,
+        }
+    }
+
+    /// The order is the positions the listing gives, not the titles; at the
+    /// top, a page in a folder is no sibling.
+    #[test]
+    fn a_position_counts_in_the_listings_order() {
+        let mut folder = page("9", None, Some(0), "Aardvark");
+        folder.contained = true;
+        let listed = vec![
+            page("1", None, Some(2), "Alpha"),
+            page("2", None, Some(1), "Zulu"),
+            page("3", None, Some(3), "Mike"),
+            page("4", None, Some(4), "Me"),
+            folder,
+        ];
+        let at = |index| position_target("4", None, &listed, index).unwrap().unwrap().position;
+        assert_eq!(at(0), confed_api::Position::Before(2), "Zulu comes first");
+        assert_eq!(at(1), confed_api::Position::Before(1));
+        assert_eq!(at(9), confed_api::Position::After(3));
+    }
 }
