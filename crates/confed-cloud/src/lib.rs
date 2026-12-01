@@ -316,13 +316,25 @@ impl ConfluenceClient for CloudClient {
         } else {
             space.key.clone()
         };
-        let raw: Vec<v2::Page> = collect_cursor(
+        let raw: Vec<v2::Page> = match collect_cursor(
             &self.http,
             &format!("api/v2/spaces/{numeric}/pages"),
             &[("limit", PAGE_SIZE.to_string()), ("status", "current".to_string())],
             None,
         )
-        .await?;
+        .await
+        {
+            Ok(raw) => raw,
+            // A v2 route answers a wrong or revoked token with 404, as if the
+            // space were not there: ask who we are, and say so if nobody.
+            Err(ApiError::NotFound(missing)) => {
+                return Err(match self.whoami().await {
+                    Err(auth @ ApiError::Auth(_)) => auth,
+                    _ => ApiError::NotFound(missing),
+                })
+            }
+            Err(e) => return Err(e),
+        };
         Ok(raw.iter().map(|p| p.summary(&key)).collect())
     }
 

@@ -722,6 +722,50 @@ async fn a_401_maps_to_an_auth_error() {
     assert!(matches!(err, ApiError::Auth(_)), "got {err:?}");
 }
 
+/// Cloud answers a wrong or revoked token with 403 on v1 ("Request rejected
+/// because caller cannot access Confluence") and 404 on v2: both are an
+/// authentication failure, not a missing permission or page.
+#[tokio::test]
+async fn a_bad_token_is_an_auth_error_on_cloud() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/wiki/rest/api/user/current"))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({
+            "statusCode": 403,
+            "message": "Request rejected because caller cannot access Confluence"
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/wiki/api/v2/spaces/1001/pages"))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({ "errors": [{
+            "status": 404, "code": "NOT_FOUND", "title": "Not Found"
+        }]})))
+        .mount(&server)
+        .await;
+
+    let c = client(&server);
+    let err = c.whoami().await.unwrap_err();
+    assert!(matches!(err, ApiError::Auth(_)), "got {err:?}");
+    let space = SpaceId { key: "DOCS".into(), numeric: Some("1001".into()) };
+    let err = c.list_pages(&space).await.unwrap_err();
+    assert!(matches!(err, ApiError::Auth(_)), "got {err:?}");
+}
+
+/// A real 403 — the signed-in user lacks a permission — stays one.
+#[tokio::test]
+async fn a_permission_403_stays_forbidden() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/wiki/api/v2/pages/1001"))
+        .respond_with(ResponseTemplate::new(403).set_body_string("not permitted to view"))
+        .mount(&server)
+        .await;
+    let err =
+        client(&server).get_page(&PageId::new("1001"), BodyFormat::Storage).await.unwrap_err();
+    assert!(matches!(err, ApiError::Forbidden(_)), "got {err:?}");
+}
+
 #[tokio::test]
 async fn a_404_maps_to_not_found() {
     let server = MockServer::start().await;

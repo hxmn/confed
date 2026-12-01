@@ -74,6 +74,14 @@ impl ApiError {
     pub fn from_status(status: u16, body: String, context: &str) -> Self {
         match status {
             401 => ApiError::Auth(format!("{context}: HTTP {status}: {}", truncate(&body))),
+            // Cloud answers a wrong or revoked API token with a 403 that says
+            // the caller cannot use Confluence at all: the credential, not a
+            // permission.
+            403 if body.contains("caller cannot access Confluence")
+                || body.contains("not permitted to use Confluence") =>
+            {
+                ApiError::Auth(format!("{context}: HTTP {status}: {}", truncate(&body)))
+            }
             403 => ApiError::Forbidden(format!("{context}: HTTP {status}: {}", truncate(&body))),
             404 => ApiError::NotFound(format!("{context}: {}", truncate(&body))),
             // Confluence answers some writes to deleted content with a 400 that

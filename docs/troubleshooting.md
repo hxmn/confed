@@ -69,6 +69,12 @@ resolved and from where.
 belongs to an account without access to the space. On Cloud it is also what you get if the
 e-mail address does not match the token.
 
+Cloud does not answer a bad token with 401: the v1 routes say 403 `Request rejected because
+caller cannot access Confluence` (or `Current user not permitted to use Confluence`), and
+the v2 routes say 404, as if the space were not there. confed reads the first as an
+authentication failure, and on a 404 for the space's page listing asks who it is signed in
+as before saying "not found" — so a bad token is exit 3 there too.
+
 **Fix.**
 
 1. `confed whoami` — the cheapest possible check.
