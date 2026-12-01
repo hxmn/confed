@@ -102,6 +102,9 @@ does not document; tested on 9.x.
 ² Users and groups from Data Center 8.4, space permissions from 9.1.
 ³ Cloud accounts belong to the Atlassian organization: admin.atlassian.com manages them.
 
+Confluence Cloud last verified against a live site: **2026-12-01** (`make test-live-cloud`,
+[docs/testing-live.md](https://github.com/hxmn/confed/blob/main/docs/testing-live.md)).
+
 ## 🤖 Built for AI agents
 
 confed was designed to be driven by coding agents as much as by people.

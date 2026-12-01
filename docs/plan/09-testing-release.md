@@ -12,7 +12,7 @@ Milestone: v0.1.0 tagged with CI matrix green, e2e suite, packaged binaries.
   - **Accept:** 10k-case run green in CI (reduced case count on PRs, full nightly).
 - [ ] Converter nightly fuzz (from 03) + corpus growth process documented (how to add a failing real-world page as a fixture, sanitized).
   - **Accept:** nightly workflow exists; corpus doc in `confed-convert/README`.
-- [ ] Optional live-instance smoke suite (feature-gated, `CONFED_E2E_URL/TOKEN` env): init/pull/edit/push/rollback against a real Cloud sandbox and DC-in-Docker; manual/scheduled trigger only.
+- [x] Optional live-instance smoke suite (feature-gated, `CONFED_E2E_URL/TOKEN` env): init/pull/edit/push/rollback against a real Cloud sandbox and DC-in-Docker; manual/scheduled trigger only. — Cloud: `make test-live-cloud` (#110, run by hand, locally; `docs/testing-live.md`). DC-in-Docker not done.
   - **Accept:** documented runbook; suite passes against both at least once, logged in PR.
 
 ## Quality gates & CI matrix

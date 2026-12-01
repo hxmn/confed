@@ -226,6 +226,14 @@ async fn whoami_space_clone_and_teardown() {
     let dir = tempfile::tempdir().unwrap();
 
     let out = confed(&site, dir.path(), &["whoami", "--json"]);
+    // An expired or revoked token says so, rather than failing every test on.
+    assert_ne!(
+        code(&out),
+        3,
+        "the token was refused (expired or revoked?): rotate it, as docs/testing-live.md \
+         says\n{}",
+        stderr(&out)
+    );
     assert_eq!(code(&out), 0, "whoami: {}", stderr(&out));
     assert_eq!(result(&out)["flavor"], json!("cloud"), "{}", result(&out));
 

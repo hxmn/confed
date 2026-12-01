@@ -64,7 +64,8 @@ else is pushed.
 `make test-live-cloud` runs confed against a throwaway Confluence Cloud site named in
 `CONFED_LIVE_CLOUD_*` (`docs/testing-live.md`); without the variables every live test
 skips. Run it by hand before a release that changes `confed-cloud`, `confed-api` or the
-converter. The rules above hold twice over there: the site's hostname, ids and tokens,
+converter (`make live-sweep`, `make test-live-cloud`, `make live-sweep`), say in the
+release commit that it passed, and update the "last verified" date in the README. The rules above hold twice over there: the site's hostname, ids and tokens,
 and any `--log` trace from it, stay off the repository and the issues.
 
 ## Security fixes
