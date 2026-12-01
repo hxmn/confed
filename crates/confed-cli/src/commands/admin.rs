@@ -691,7 +691,12 @@ async fn perms(ctx: &mut Context, action: &str, command: &AdminPermsCommand) -> 
                     }
                     return Ok(planned(action, vec![sentence]));
                 }
-                admin(&client)?.set_space_role(&space, &who, Some(&found.id)).await?;
+                admin(&client)?.set_space_role(&space, &who, Some(&found.id)).await.map_err(
+                    |e| match e {
+                        confed_api::ApiError::NotFound(_) => no_such_subject(&who, e),
+                        e => e.into(),
+                    },
+                )?;
                 return Ok(done(
                     action,
                     json!({ "space": space, "subject": subject, "role": found.name, "role_id": found.id }),
@@ -704,7 +709,14 @@ async fn perms(ctx: &mut Context, action: &str, command: &AdminPermsCommand) -> 
             if *dry_run {
                 return Ok(planned(action, vec![format!("grant {who} {listed} in {space}")]));
             }
-            admin(&client)?.grant_space_permissions(&space, &who, &operations).await?;
+            // A subject the server cannot find is named, with its kind, as
+            // `perms copy --as` names it.
+            admin(&client)?.grant_space_permissions(&space, &who, &operations).await.map_err(
+                |e| match e {
+                    confed_api::ApiError::NotFound(_) => no_such_subject(&who, e),
+                    e => e.into(),
+                },
+            )?;
             let held = held_now(&client, &space, &who).await?;
             Ok(done(
                 action,
