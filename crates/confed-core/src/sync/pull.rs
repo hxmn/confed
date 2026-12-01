@@ -185,6 +185,27 @@ pub(super) enum PullAction {
     Blocked(String),
 }
 
+/// `scope` with the id of every tracked page whose file a pattern matches
+/// where it is now, though the page is placed elsewhere; `None` when that adds
+/// nothing.
+fn by_current_paths(
+    scope: &[String],
+    base: &[PageRecord],
+    placements: &HashMap<String, Placement>,
+) -> Option<Vec<String>> {
+    let mut out = scope.to_vec();
+    for record in base {
+        let moving = placements.get(&record.page_id).is_some_and(|p| p.path != record.local_path);
+        if moving
+            && !out.contains(&record.page_id)
+            && scope.iter().any(|pattern| path_matches(pattern, &record.local_path))
+        {
+            out.push(record.page_id.clone());
+        }
+    }
+    (out.len() > scope.len()).then_some(out)
+}
+
 pub(super) fn decide_pull(
     remote: &RemotePage,
     status: Option<&PageStatus>,
@@ -339,6 +360,17 @@ impl SyncEngine {
         let base = ws.state().all_pages()?;
         let mut remote = ws.state().all_remote()?;
         let placements = self.plan_placements(&remote, &base);
+        // A page is in scope by the path its file has now as well as by the
+        // one the server's changes give it: `pull <old path>` after a rename
+        // on the server pulls the page, and the file moves.
+        let followed;
+        let opts = match by_current_paths(&opts.scope, &base, &placements) {
+            Some(scope) => {
+                followed = PullOptions { scope, ..opts.clone() };
+                &followed
+            }
+            None => opts,
+        };
         // Labels change on the server without a new version, so no listing
         // shows it: a page named in the scope, and every page under `--force`
         // or `--reset`, has its labels read again.

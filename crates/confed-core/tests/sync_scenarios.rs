@@ -5181,3 +5181,19 @@ both_flavors!(a_label_changed_on_the_server_reaches_the_file, |mut h: Harness| a
     assert!(h.read("Doc.md").contains("- later"));
     assert_eq!(h.status("1001"), PageState::Unchanged);
 });
+
+// A page renamed on the server can be pulled by the path its file has now:
+// the file moves to its new name and takes the change.
+both_flavors!(a_page_renamed_on_the_server_pulls_by_its_old_path, |mut h: Harness| async move {
+    h.mock.seed_page("1001", "Home", None, "<p>Home.</p>");
+    h.mock.seed_page("1002", "Delta", Some("1001"), "<p>Delta.</p>");
+    h.pull().await;
+    h.mock.rename_page("1002", "Delta Renamed");
+
+    let named = PullOptions { scope: vec!["Home/Delta.md".into()], ..PullOptions::everything() };
+    let outcome = h.engine.pull(&mut h.ws, &named).await.expect("pull");
+    assert_eq!(outcome.updated.len(), 1, "{outcome:?}");
+    assert!(h.path("Home/Delta Renamed.md").exists());
+    assert!(!h.path("Home/Delta.md").exists());
+    assert_eq!(h.status("1002"), PageState::Unchanged);
+});
