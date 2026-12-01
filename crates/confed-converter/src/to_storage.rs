@@ -617,7 +617,7 @@ impl<'a> Generator<'a> {
                 for r in inner.iter().rev() {
                     emit_marker_close(&mut label, r);
                 }
-                out.push_str(&self.link(&l.url, &label));
+                out.push_str(&self.titled_link(&l.url, &l.title, &label));
                 for r in &inner {
                     out.push_str(&marker_open(r));
                 }
@@ -628,7 +628,7 @@ impl<'a> Generator<'a> {
                 let mut alt = String::new();
                 self.inlines(node, &mut alt)?;
                 *self.open_marks.borrow_mut() = saved;
-                out.push_str(&self.image(&l.url, &alt));
+                out.push_str(&self.image(&l.url, &alt, &l.title));
             }
             NodeValue::Escaped => self.inlines(node, out)?,
             NodeValue::Paragraph => self.inlines(node, out)?,
@@ -743,13 +743,31 @@ impl<'a> Generator<'a> {
         format!(r#"<a href="{}">{}</a>"#, dom::escape_attr(&url), label)
     }
 
-    fn image(&self, url: &str, alt: &str) -> String {
+    /// A link with a Markdown title: a plain `<a>` takes it as `title`;
+    /// page and attachment links have nowhere to keep it.
+    fn titled_link(&self, url: &str, title: &str, label: &str) -> String {
+        let link = self.link(url, label);
+        if title.trim().is_empty() || !link.starts_with("<a href=\"") {
+            return link;
+        }
+        match link.find('>') {
+            Some(end) => {
+                format!(r#"{} title="{}"{}"#, &link[..end], dom::escape_attr(title), &link[end..])
+            }
+            None => link,
+        }
+    }
+
+    fn image(&self, url: &str, alt: &str, title: &str) -> String {
         let url = unwrap_destination(url);
-        let alt_attr = if alt.trim().is_empty() {
+        let mut alt_attr = if alt.trim().is_empty() {
             String::new()
         } else {
             format!(r#" ac:alt="{}""#, dom::escape_attr(&strip_tags(alt)))
         };
+        if !title.trim().is_empty() {
+            alt_attr.push_str(&format!(r#" ac:title="{}""#, dom::escape_attr(title)));
+        }
         match self.attachment_filename(&url).map(|f| percent_decoded(&f).unwrap_or(f)) {
             Some(file) => format!(
                 r#"<ac:image{alt_attr}><ri:attachment ri:filename="{}" /></ac:image>"#,
@@ -2026,6 +2044,30 @@ mod numbered_rows_tests {
         assert!(out.contains("Dana</p></td></tr>") || out.contains("Dana</td></tr>"), "{out}");
         let (_, out) = edit(row_headers, "Docs", "Eng");
         assert!(out.contains(r#"<tr><td class="numberingColumn">2</td><th"#), "{out}");
+    }
+}
+
+#[cfg(test)]
+mod title_tests {
+    use crate::ConvertOptions;
+
+    /// A link's and an image's title read as Markdown titles and go back
+    /// as `title` and `ac:title`.
+    #[test]
+    fn link_and_image_titles_round_trip() {
+        let opts = ConvertOptions { attachment_dir: ".Page".into(), ..Default::default() };
+        let storage = r#"<p>See <a href="https://example.com/a" title="The A page">a</a> and <ac:image ac:alt="Chart" ac:title="Q3 \"draft\""><ri:attachment ri:filename="chart.png" /></ac:image>.</p>"#;
+        let md =
+            crate::storage_to_markdown(&storage.replace("\\\"", "&quot;"), &opts).unwrap().markdown;
+        assert!(md.contains(r#"[a](https://example.com/a "The A page")"#), "{md}");
+        assert!(md.contains(r#"![Chart](.Page/chart.png "Q3 \"draft\"")"#), "{md}");
+        let back = crate::markdown_to_storage(&md, &opts).unwrap();
+        assert!(
+            back.contains(r#"<a href="https://example.com/a" title="The A page">a</a>"#),
+            "{back}"
+        );
+        assert!(back.contains(r#"ac:title="Q3 &quot;draft&quot;""#), "{back}");
+        assert!(back.contains(r#"ac:alt="Chart""#), "{back}");
     }
 }
 

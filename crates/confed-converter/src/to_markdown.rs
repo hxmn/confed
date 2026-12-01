@@ -539,7 +539,8 @@ impl Renderer<'_> {
                 let label = self.inline(&el.children);
                 let href = el.attr("href").unwrap_or_default().to_string();
                 let label = if label.trim().is_empty() { escape_md(&href) } else { label };
-                out.push_str(&md_link(label.trim(), &href));
+                let title = el.attr("title").map(dom::unescape).unwrap_or_default();
+                out.push_str(&with_title(md_link(label.trim(), &href), &title));
             }
             "img" => {
                 let alt = el.attr("alt").unwrap_or_default().to_string();
@@ -656,6 +657,7 @@ impl Renderer<'_> {
 
     fn render_image(&mut self, el: &Element) -> String {
         let alt = el.attr_local("alt").or_else(|| el.attr_local("title")).unwrap_or("").to_string();
+        let title = el.attr_local("title").map(dom::unescape).unwrap_or_default();
         self.keep_if_elsewhere(el);
         let src = el
             .child_elements()
@@ -665,7 +667,7 @@ impl Renderer<'_> {
                 _ => None,
             })
             .unwrap_or_default();
-        md_image(&alt, &src)
+        with_title(md_image(&alt, &src), &title)
     }
 
     /// A file attached to another page — an `ri:attachment` with the page
@@ -1115,6 +1117,15 @@ fn trim_hard_breaks(text: &str) -> String {
 
 fn md_link(label: &str, href: &str) -> String {
     format!("[{}]({})", label, wrap_destination(href))
+}
+
+/// A link or image with its title: `[label](dest "title")`.
+fn with_title(link: String, title: &str) -> String {
+    if title.trim().is_empty() {
+        return link;
+    }
+    let escaped = title.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("{} \"{escaped}\")", link.strip_suffix(')').unwrap_or(&link))
 }
 
 fn md_image(alt: &str, src: &str) -> String {
