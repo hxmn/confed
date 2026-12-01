@@ -1154,6 +1154,15 @@ pub(crate) async fn copy_permissions(
         });
     }
 
+    // A role is said by its name, as the browser shows it; its id is what
+    // the request carries.
+    let roles = match items.iter().any(|i| i.role.is_some()) {
+        true => api.space_roles(from).await.unwrap_or_default(),
+        false => Vec::new(),
+    };
+    let role_name = |id: &str| {
+        roles.iter().find(|r| r.id == id).map_or_else(|| id.to_string(), |r| r.name.clone())
+    };
     let mut planned = Vec::new();
     for item in &mut items {
         if !item.missing.is_empty() {
@@ -1166,7 +1175,7 @@ pub(crate) async fn copy_permissions(
             }
         }
         if let Some((role, true)) = &item.role {
-            planned.push(format!("give {} the role {role} in {to}", item.to));
+            planned.push(format!("give {} the role {} in {to}", item.to, role_name(role)));
             if !request.dry_run {
                 if let Err(e) = api.set_space_role(to, &item.to, Some(role)).await {
                     item.error = Some(no_such_subject(&item.to, e));
