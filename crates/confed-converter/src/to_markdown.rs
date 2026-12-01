@@ -19,7 +19,8 @@ use crate::{ConvertOptions, Converted, InlineMark};
 
 pub fn render(doc: &StorageDoc, storage: &str, opts: &ConvertOptions) -> ConvertResult<Converted> {
     let nodes = dom::parse_fragment(storage)?;
-    let by_start: HashMap<usize, &Node> = nodes.iter().map(|n| (n.span().0, n)).collect();
+    let by_start: HashMap<usize, &Node> =
+        crate::storage_parse::block_nodes(&nodes).into_iter().map(|n| (n.span().0, n)).collect();
 
     let mut r = Renderer {
         opts,

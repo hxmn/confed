@@ -26,7 +26,7 @@ pub struct StorageBlock {
 pub fn parse(storage: &str) -> ConvertResult<StorageDoc> {
     let nodes = dom::parse_fragment(storage)?;
     let mut blocks = Vec::new();
-    for node in &nodes {
+    for node in block_nodes(&nodes) {
         // Whitespace between blocks belongs to no block. It is recovered by the
         // patcher as the gap between consecutive spans, so it is never lost.
         if node.is_blank() {
@@ -42,6 +42,43 @@ pub fn parse(storage: &str) -> ConvertResult<StorageDoc> {
         blocks.push(StorageBlock { span: node.span(), kind });
     }
     Ok(StorageDoc { blocks })
+}
+
+/// The nodes that are blocks: the top-level ones, except that a page layout
+/// is looked into. Cloud wraps the whole body of any page with a layout
+/// section in `ac:layout`; each section of one column gives its cell's
+/// contents as blocks of their own, and a section of several columns is one
+/// block, kept as it is. The layout's tags are left between blocks, where
+/// the patcher copies them as they are.
+pub fn block_nodes(nodes: &[Node]) -> Vec<&Node> {
+    let mut out = Vec::new();
+    for node in nodes {
+        let Node::Element(el) = node else {
+            out.push(node);
+            continue;
+        };
+        if el.name != "ac:layout" || dom::contains_deep(el) {
+            out.push(node);
+            continue;
+        }
+        for section in &el.children {
+            let Node::Element(section_el) = section else {
+                out.push(section);
+                continue;
+            };
+            let cells: Vec<&Element> = section_el.child_elements().collect();
+            let one_cell = section_el.name == "ac:layout-section"
+                && cells.len() == 1
+                && cells[0].name == "ac:layout-cell"
+                && section_el.children.iter().all(|c| c.is_blank() || c.as_element().is_some());
+            if one_cell {
+                out.extend(cells[0].children.iter());
+            } else {
+                out.push(section);
+            }
+        }
+    }
+    out
 }
 
 /// Decide what a top-level element becomes.

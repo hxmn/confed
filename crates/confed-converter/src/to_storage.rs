@@ -910,7 +910,14 @@ fn patch_recording(
                     out.push_str(verbatim_with_gap(base_storage, base_map, i));
                 }
             }
-            DiffOp::Delete { old_index, old_len, .. } => deleted = Some((old_index, old_len)),
+            DiffOp::Delete { old_index, old_len, .. } => {
+                deleted = Some((old_index, old_len));
+                // The tags between a deleted block and the next — a layout
+                // section ending — still close what they close.
+                for i in old_index..old_index + old_len {
+                    out.push_str(structural_gap(base_storage, base_map, i));
+                }
+            }
             DiffOp::Insert { new_index, new_len, .. } => {
                 self_generate(&new_texts, &new_ranges, new_index, new_len, opts, &mut out)?;
             }
@@ -948,6 +955,9 @@ fn patch_recording(
                     }
                     None => {
                         self_generate(&new_texts, &new_ranges, new_index, new_len, opts, &mut out)?;
+                        for i in old_index..old_index + old_len {
+                            out.push_str(structural_gap(base_storage, base_map, i));
+                        }
                     }
                 }
             }
@@ -1493,6 +1503,20 @@ fn restore_emoticons(base: &str, generated: &str) -> String {
         }
     }
     out
+}
+
+/// The gap after a block when it holds markup — the tags of a layout between
+/// two of its blocks, or around the last — which must stay when the block is
+/// deleted or regenerated. Whitespace alone is not kept.
+fn structural_gap<'s>(storage: &'s str, map: &BlockMap, index: usize) -> &'s str {
+    let (_, end) = map.blocks[index].storage_span;
+    let gap_end = map.blocks.get(index + 1).map(|b| b.storage_span.0).unwrap_or(storage.len());
+    let gap = &storage[end..gap_end.max(end)];
+    if gap.contains('<') {
+        gap
+    } else {
+        ""
+    }
 }
 
 /// A block's original bytes *plus* the whitespace that followed it, so copying
@@ -2078,6 +2102,57 @@ mod numbered_rows_tests {
         assert!(out.contains("Dana</p></td></tr>") || out.contains("Dana</td></tr>"), "{out}");
         let (_, out) = edit(row_headers, "Docs", "Eng");
         assert!(out.contains(r#"<tr><td class="numberingColumn">2</td><th"#), "{out}");
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use crate::ConvertOptions;
+
+    const PAGE: &str = r#"<ac:layout><ac:layout-section ac:type="fixed-width" ac:breakout-mode="default"><ac:layout-cell><p>First.</p><p>Second.</p></ac:layout-cell></ac:layout-section><ac:layout-section ac:type="two_equal" ac:breakout-mode="default"><ac:layout-cell><p>Left.</p></ac:layout-cell><ac:layout-cell><p>Right.</p></ac:layout-cell></ac:layout-section><ac:layout-section ac:type="fixed-width" ac:breakout-mode="default"><ac:layout-cell><p>Last.</p></ac:layout-cell></ac:layout-section></ac:layout>"#;
+
+    fn edit(from: &str, to: &str) -> (String, String) {
+        let opts = ConvertOptions::default();
+        let base = crate::storage_to_markdown(PAGE, &opts).unwrap();
+        assert!(base.markdown.contains(from), "{}", base.markdown);
+        let out = crate::markdown_to_storage_patched(
+            PAGE,
+            &base.block_map,
+            &base.markdown,
+            &base.markdown.replace(from, to),
+            &opts,
+        )
+        .unwrap();
+        (base.markdown, out)
+    }
+
+    /// A page Cloud wraps in a layout reads as Markdown, section by single-
+    /// column section; a section of several columns stays a fence. Edits,
+    /// deletions and additions keep the layout around them.
+    #[test]
+    fn single_column_layout_sections_read_as_markdown() {
+        let (markdown, out) = edit("Second.", "Changed.");
+        assert!(markdown.starts_with("First.\n\nSecond."), "{markdown}");
+        assert!(markdown.contains("```confluence"), "the two columns: {markdown}");
+        assert!(markdown.contains("Last."), "{markdown}");
+        // A regenerated block is followed by a newline, as anywhere.
+        assert_eq!(out.replace('\n', ""), PAGE.replace("Second.", "Changed."));
+
+        let (_, out) = edit("Second.\n\n", "");
+        assert_eq!(out.replace('\n', ""), PAGE.replace("<p>Second.</p>", ""));
+        let (_, out) = edit("Last.", "");
+        assert!(
+            out.replace('\n', "")
+                .ends_with("<ac:layout-cell></ac:layout-cell></ac:layout-section></ac:layout>"),
+            "{out}"
+        );
+        let (_, out) = edit("Last.", "Last.\n\nAdded.");
+        assert!(
+            out.contains("<p>Last.</p><p>Added.</p>\n</ac:layout-cell>")
+                || out.contains("<p>Added.</p>"),
+            "{out}"
+        );
+        crate::dom::check_well_formed(&out).unwrap();
     }
 }
 

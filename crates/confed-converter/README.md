@@ -91,7 +91,8 @@ anything inside it — cannot be said in Markdown without losing information:
 - any macro that is not `code`, `noformat`, `info`, `note`, `warning`, `tip`,
   `panel`, `expand`, `toc` (jira, drawio, children, page-properties,
   third-party macros…) — and `status`, whose colour has no Markdown form
-- `ac:layout` and its sections and cells
+- an `ac:layout-section` of several columns (a single-column section's
+  contents are read as top-level blocks, the layout's tags kept between them)
 - a `code` macro with a parameter other than `language` (`collapse`,
   `linenumbers`, `theme`) — the parameter would otherwise vanish
 - an admonition or `expand` with a parameter other than `title` (`bgColor`,

@@ -27,8 +27,8 @@ fixture corpus round-trips under Cloud's normalisation (it adds `ac:macro-id`,
 saves no version. It drops the id of a page link written by id (`ri:content-id`), so
 links go by title. Editor-authored content needed work: emoji (`ac:name="blue-star"` with
 `ac:emoji-fallback`), numbered table rows, inline smart links, task ids, editor panels
-(`containerLevel`), and invisible characters as named entities; a page with any layout
-section, whose whole body Cloud wraps in `ac:layout`, is still one preserved block.
+(`containerLevel`), invisible characters as named entities, and page layouts (Cloud wraps
+the whole body of a page with any layout section in `ac:layout`).
 
 **Q4 — Admonition mapping: GitHub alerts (`> [!NOTE]`) — recommended — vs preserved
 `confluence` fences.** Alerts are readable/editable everywhere but GitHub-specific;

@@ -213,7 +213,7 @@ would be a rendered space:
 ````
 
 That covers third-party and unmodelled macros (jira, drawio, children, page-properties),
-`ac:layout` and its sections, a `code` macro with a parameter other than `language`, an
+a layout section of several columns (a single-column section's contents are ordinary blocks), a `code` macro with a parameter other than `language`, an
 admonition or `expand` with a parameter other than `title`, an `ac:image` with sizing or
 alignment attributes, an emoticon with no Unicode mapping, tables with `colspan`/`rowspan`
 or block content in a cell, and top-level XML comments. The taint propagates upward: a
@@ -410,7 +410,7 @@ editor carries elements Markdown has no spelling for; how confed treats them:
 | inline smart links (`data-card-appearance`) | plain links; an edited paragraph keeps a card whose address is unchanged |
 | task ids (`ac:task-id`, `ac:task-uuid`) | kept when a task is ticked or edited |
 | editor panels (`containerLevel`) | alerts; the parameter is kept |
-| a page with any layout section (whole body in `ac:layout`) | one preserved block |
+| a page with any layout section (whole body in `ac:layout`) | each single-column section's contents as ordinary Markdown blocks, edited block by block with the layout kept around them; a section of several columns is a ` ```confluence ` fence |
 
 Two guarantees bound all of this, and both are enforced by tests rather than by
 convention:
