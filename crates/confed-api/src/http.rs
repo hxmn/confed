@@ -533,10 +533,16 @@ impl Http {
                         (_, Some(pause)) => pause,
                         _ => self.policy.delay_for(attempt),
                     };
+                    // The log says how long the retry really waits: for a 429,
+                    // the pause the pacer holds every request for.
+                    let waits = match (code, retry_after) {
+                        (429, Some(pause)) => pause,
+                        _ => delay,
+                    };
                     warn!(
                         target: "confed::http",
                         context, status = code, attempt = attempt + 1,
-                        delay_ms = delay.as_millis() as u64, "retrying"
+                        delay_ms = waits.as_millis() as u64, "retrying"
                     );
                     tokio::time::sleep(delay).await;
                     attempt += 1;
