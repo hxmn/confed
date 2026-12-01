@@ -1287,6 +1287,10 @@ async fn an_interrupted_move_is_reported_and_resumed_to_the_same_end() {
     // Every command keeps working, and doctor says what is unfinished.
     let out = run(&root.path().join("DOCS"), &["status", "--json"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
+    // …and at the root, instance status says what is unfinished too.
+    let out = run(root.path(), &["instance", "status", "--json"]);
+    let env = envelope(&out, "instance");
+    assert!(env["warnings"].to_string().contains("unfinished move"), "{env}");
     let out = run(root.path(), &["instance", "doctor", "--json"]);
     let env = envelope(&out, "instance");
     let journal = env["result"]["instance"]["checks"]

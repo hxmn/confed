@@ -150,6 +150,28 @@ fn run(cli: Cli, views: Views) -> Result<Output> {
 /// the middle of it: `status`, `pull` and `push` there say so, and how to
 /// finish it, since running them meanwhile is what could strand the move.
 fn unfinished_move_warning(ctx: &Context, command: &Command) -> Option<String> {
+    // At the root, `instance status`, `pull` and `push` touch every space a
+    // move may be in the middle of.
+    if let Command::Instance(command) = command {
+        if !matches!(
+            command,
+            crate::cli::InstanceCommand::Status(_)
+                | crate::cli::InstanceCommand::Pull(_)
+                | crate::cli::InstanceCommand::Push(_)
+        ) {
+            return None;
+        }
+        let entry = ctx.instance().ok()?.journal_unfinished().ok()?.into_iter().next()?;
+        return Some(format!(
+            "an unfinished move between spaces ({}, at `{}`): finish it with `confed instance \
+             resume {}`, or undo it with `confed instance abort {}` if the server has not moved \
+             anything yet",
+            entry.id,
+            entry.state.as_str(),
+            entry.id,
+            entry.id
+        ));
+    }
     if !matches!(command, Command::Status(_) | Command::Pull(_) | Command::Push(_)) {
         return None;
     }
