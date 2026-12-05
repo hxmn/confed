@@ -1,6 +1,7 @@
 # 06 — Inline comments in the page body
 
-Status: implemented (plan 10); `mkdocs`/TUI highlighting and open question 1 remain.
+Status: implemented (plan 10); all open questions answered (§11). `mkdocs`/`export`
+and TUI highlighting of marks (§7) are not built yet.
 Supersedes the "sidecar only" half of design 03 §4; the sidecar itself, the
 `confed comment` commands and the re-anchoring engine all stay.
 
@@ -62,7 +63,7 @@ perfectly or leak them into the page. All four fall to one rule:
 > what gets hashed, diffed, merged, patched and uploaded. Marks are re-applied from the
 > database on the way back out.
 
-Concretely, `confed-core` gains one module, `marks`, with two functions:
+Concretely, `confed-converter` has one module, `marks`, with two functions:
 
 ```rust
 /// Split a body into its content and the marks that were in it.
@@ -80,7 +81,7 @@ pub struct Mark {
 }
 ```
 
-`strip` is called in exactly one place, `frontmatter::PageFile::parse`, so the body that
+`strip` is called in exactly one place, `frontmatter::MarkdownFile::parse`, so the body that
 `worktree`, `status`, `diff`, `merge` and `push` see is always clean. That single choke
 point is what answers (a) and (d): the block differ compares clean text against clean
 text, so a mark never turns an untouched paragraph into a regenerated one; and the
@@ -244,7 +245,7 @@ in the database and is re-placed on the next pull.
 
 Data Center's public API has no inline create, so DC goes through the plugin API the
 page view uses (`rest/inlinecomments/1.0`, undocumented; captures of 9.5.4 in
-`crates/confed-api/tests/fixtures/dc-inline`). Three things differ from Cloud:
+`crates/confed-dc/tests/fixtures/dc-inline`). Three things differ from Cloud:
 
 - **The selection is the server's.** `originalSelection`, `matchIndex` and `numMatches`
   are checked against the server's own text extraction (HTTP 412 on a mismatch). confed
@@ -267,15 +268,15 @@ page view uses (`rest/inlinecomments/1.0`, undocumented; captures of 9.5.4 in
 | Command | Change |
 |---|---|
 | `pull` | renders marks; refreshes the layer on unrewritten pages; `--no-comments` also skips marks |
-| `push` | §6; `--json` `comments_added[]` gains `anchor` and `line` |
+| `push` | §6; `--json` `comments_added[]` lists the new comments' ids (it did not gain `anchor` and `line`) |
 | `status` | per page: `comment_drafts` (body + sidecar) and `orphaned_comments`; human output shows `+1 comment draft` beside the state — closes the open item in plan 07 |
 | `diff` | unaffected: both sides are stripped |
 | `comment list` | entries gain `placed: bool` and `line`; `--inline` shows `L12` beside the anchor |
-| `comment add --anchor TEXT` | writes a body mark instead of a sidecar draft; on several occurrences lists them with line numbers (exit 7) and accepts `--occurrence N`; `--sidecar` keeps the old behavior |
+| `comment add --anchor TEXT` | writes a body mark instead of a sidecar draft; on several occurrences lists them with line numbers (exit 2) and accepts `--occurrence N`; `--sidecar` keeps the old behavior |
 | `comment resolve` | unchanged; the mark leaves the body on the next pull |
 | `resolve` | re-applies the layer to the resolved file |
-| `mkdocs` / `export` | optional `--comments highlight`: render spans as `<mark title="preview">` so the rendered site shows threads too |
-| `tui` | highlight marked spans in the page view; jump between them — what plan 06 promised |
+| `mkdocs` / `export` | *(not built yet)* optional `--comments highlight`: render spans as `<mark title="preview">` so the rendered site shows threads too |
+| `tui` | *(not built yet)* highlight marked spans in the page view; jump between them — what plan 06 promised |
 
 Configuration: `comments.marks = full | ids | off` in the workspace config (`full` is the
 default; `ids` renders `<!--c 77120-->…<!--/c 77120-->` with no preview for people who
@@ -359,7 +360,9 @@ when raw, nestable inside any inline construct, and cheap to recognize with cert
    **Not on Cloud** (2026-12-01): the storage gains the marker at the same version,
    whether the comment comes from confed, the REST API or the browser. Data Center
    9.5.4 wraps it in place too.
-3. **Default `full` vs `ids`.** `full` is proposed because the preview is what makes an
-   agent able to act without opening the sidecar; the objection is prose noise.
-4. **Should removing a mark mean anything?** Proposed: no, ever. An editor that strips
-   HTML comments must not resolve anyone's thread. Resolution stays explicit.
+3. ~~**Default `full` vs `ids`.**~~ **`full`**, as proposed: the preview is what makes an
+   agent able to act without opening the sidecar. `ids` and `off` are there for whoever
+   finds it prose noise.
+4. ~~**Should removing a mark mean anything?**~~ **No**, as proposed: a removed mark is
+   put back on the next pull, and a push keeps the marker on the server. An editor that
+   strips HTML comments must not resolve anyone's thread. Resolution stays explicit.
