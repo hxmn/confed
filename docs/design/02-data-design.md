@@ -1,6 +1,8 @@
 # 02 — Data Design
 
 Status: design of record — where the implementation differs, the user documentation in `docs/` and the code are what is current · Schema version: 1
+(state schema 2 since; the tables below are abridged — `crates/confed-core/src/state.rs` is
+authoritative, and [format.md](../format.md) documents the files as shipped)
 
 ## 1. On-disk layout of a confed directory
 
@@ -8,12 +10,14 @@ Status: design of record — where the implementation differs, the user document
 docs-space/                        # bound to one Confluence space
 ├── .session.db                    # credentials fallback (0600, git-ignored)
 ├── .state.db                      # sync state (git-ignored, see §4)
+├── .pages.db                      # cache of downloaded versions (git-ignored, rebuildable)
 ├── .gitignore                     # generated/extended by init
 ├── CLAUDE.md · AGENTS.md          # generated agent contracts (see 08-agent-docs plan)
 ├── Team Handbook.md               # top-level page
 ├── Team Handbook/                 # its children live in a dir named after it
 │   ├── Onboarding.md
 │   ├── .Onboarding/               # hidden sidecar dir for "Onboarding.md"
+│   │   ├── storage.xml            # the page's storage-format copy
 │   │   ├── diagram.png            # attachments
 │   │   └── comments.md            # footer + inline comment sidecar
 │   └── Onboarding/…               # grandchildren
@@ -23,17 +27,21 @@ Rules:
 
 - A page maps to `<slug>.md`; its children map into a sibling directory `<slug>/`.
 - The hidden sidecar `.<slug>/` (same name, leading dot) sits next to the `.md` file and
-  holds attachments plus `comments.md`. It exists only when the page has either.
+  holds the page's `storage.xml` copy, attachments and `comments.md`, so every page has
+  one.
 - Page **position** among siblings is stored in state (and frontmatter), not encoded in
   filenames — directory listings are alphabetical; `status`/`pull` order by position.
 
 ### Slugs, collisions, renames
 
-- Slug = title, NFC-normalized, with `/ \ : * ? " < > |`, control chars, and leading dots
-  replaced by `-`; runs of whitespace collapsed to a single space; trimmed; truncated to
+- Slug = title, NFC-normalized, with `/ \ : * ? " < > |` and control chars replaced by
+  `-`; leading dots and trailing dots or spaces stripped; an empty result is `untitled`, and
+  a Windows device name (`CON`, `NUL`…) gets `-page`; runs of whitespace collapsed to a single space; trimmed; truncated to
   **120 bytes** (UTF-8 boundary safe) so full paths stay under conservative OS limits.
-- Collision (two sibling pages produce the same slug): the later-fetched page gets
-  `<slug>~<last-6-of-page-id>.md`. Deterministic, stable across pulls.
+- Collision (two sibling pages produce the same slug, compared case-insensitively): in
+  server position order, then title, then id, the first keeps the plain slug and the others
+  get `<slug>~<last-6-of-page-id>.md`; a name already on disk stays reserved for its page.
+  Deterministic, stable across pulls.
 - **The filename is never the identity.** `page_id` in frontmatter is the stable key. If
   the user renames a file, confed re-associates by `page_id` and treats it as a local
   slug preference (kept, not pushed). Title changes come from frontmatter `title`;
@@ -79,8 +87,8 @@ Contract (also emitted into `CLAUDE.md`/`AGENTS.md`):
   rewritten to this form; on push they are rewritten back to storage-format references.
 - A file placed in `.<slug>/` and referenced from the body (or added via `confed attach`)
   is uploaded on push; a changed sha256 uploads a new attachment version; removing the
-  file *and* its references deletes the attachment on push (with confirmation unless
-  `--yes`/non-interactive plan approval).
+  file *and* its references deletes the attachment on push only with
+  `push --allow-delete`; without it the push lists the attachment as blocked.
 
 ## 3. `.session.db` (SQLite, mode 0600)
 
@@ -110,8 +118,8 @@ CREATE TABLE session (
 **Git-ignored — decision & rationale**: `.state.db` contains full storage-format bodies
 (bulky, binary-ish, merge-hostile) and is a *derived cache of server state* that any
 clone can rebuild with `confed init && confed fetch`. Committing it would cause guaranteed
-git merge conflicts on every sync and bloat history. So `init` writes both `.session.db`
-and `.state.db` (plus `.confed.lock`) into `.gitignore`. The tradeoff — a fresh git clone
+git merge conflicts on every sync and bloat history. So `init` writes `.session.db`,
+`.state.db` and `.pages.db` (plus `.confed.lock`) into `.gitignore`. The tradeoff — a fresh git clone
 must re-fetch before it can push — is acceptable and documented; `confed doctor` detects
 the "files without state" situation and says exactly that.
 
@@ -206,12 +214,16 @@ CREATE TABLE sync_log (             -- audit trail; `confed log --local`
 Why `markdown_hash` matters: local-dirty detection is `sha256(canonicalize(file)) ≠
 pages.markdown_hash` — no storage-format re-conversion needed for `status`, so `status`
 is fast and offline. Canonicalization = frontmatter re-serialized in fixed key order +
-body byte-exact, so YAML formatting noise doesn't produce false "modified".
+body with line endings and table padding normalized (otherwise byte-exact), so YAML
+formatting noise, CRLF and realigned tables don't produce false "modified".
 
 ## 5. Comment sidecar file — `.<slug>/comments.md`
 
-Human- and agent-editable; the **only** write path besides `confed comment` (which edits
-this same file, then optionally pushes). Format is Markdown with one HTML metadata
+Human- and agent-editable. *As shipped:* threads, replies and resolves go through it, but
+new inline comments are written as marks in the page body by default
+([design 06](06-inline-comment-marks.md)), `comment edit`/`rm` act on the server at once,
+and resolving is a `<!-- confed:resolve id=… -->` line rather than `resolved=true` (see
+[format.md](../format.md) for the format as shipped). Format is Markdown with one HTML metadata
 comment per entry (machine-parseable, invisible in rendered view):
 
 ```markdown
@@ -235,7 +247,8 @@ with its real id.
 ```
 
 - Replies are indented under their parent (nesting mirrors `parent_comment_id`).
-- Users edit **only**: text under a `confed:new` marker, `resolved=true` markers
-  (Cloud), and their own unpushed drafts. Editing existing comment bodies is ignored on
+- Users edit **only**: text under a `confed:new` marker (which also takes `anchor=` and
+  `occurrence=`), `confed:resolve` lines (both flavors; on Data Center inline threads
+  only), and their own unpushed drafts. Editing existing comment bodies is ignored on
   push (server API has no general "edit others' comments"; confed doesn't try).
 - Inline entries carry the anchor text + context for re-anchoring (see 03-conversion §4).
