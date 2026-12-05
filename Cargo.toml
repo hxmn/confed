@@ -75,8 +75,13 @@ percent-encoding = "2"
 quick-xml = "0.42"
 # Only the crossterm backend; the others would only grow the lockfile.
 ratatui = { version = "0.30", default-features = false, features = ["crossterm", "layout-cache", "underline-color"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "multipart", "rustls-tls", "rustls-tls-native-roots", "gzip"] }
+# TLS is set up by confed-api itself (`http::tls_config`): rustls on ring, with
+# the bundled Mozilla roots and the system store. reqwest's own `rustls`
+# feature would bring aws-lc-rs and verify through the platform only.
+reqwest = { version = "0.13", default-features = false, features = ["json", "query", "form", "stream", "multipart", "rustls-no-provider", "gzip"] }
 rusqlite = { version = "0.43", features = ["bundled", "blob"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # serde_yaml was deprecated; this maintained fork keeps its API and its output
@@ -97,6 +102,7 @@ uuid = { version = "1", features = ["v4"] }
 # Wipes credentials from memory when they are dropped.
 zeroize = "1"
 walkdir = "2"
+webpki-roots = "1"
 zstd = "0.14"
 
 insta = { version = "1", features = ["json", "yaml", "filters"] }

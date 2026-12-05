@@ -16,6 +16,33 @@ use tokio::sync::Semaphore;
 use tracing::{debug, warn};
 use url::Url;
 
+/// The TLS setup of every client confed makes: rustls on ring.
+///
+/// Certificates are checked against the operating system's store as well as
+/// the bundled Mozilla roots, so a Data Center behind a company's own
+/// authority is reachable once that authority is installed — or named with
+/// SSL_CERT_FILE or SSL_CERT_DIR, on every platform. A store that cannot be
+/// read leaves the bundled roots.
+// rustls 0.23.48 deprecates its ring provider, which has no post-quantum key
+// exchange. ring stays until the move to aws-lc-rs, a backend that changes the
+// release builds and the licences shipped, is made as a change of its own.
+#[allow(deprecated)]
+pub fn tls_config() -> rustls::ClientConfig {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let native = rustls_native_certs::load_native_certs();
+    for e in &native.errors {
+        debug!("system certificate store: {e}");
+    }
+    let (added, ignored) = roots.add_parsable_certificates(native.certs);
+    debug!("system certificate store: {added} roots added, {ignored} unreadable");
+    rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .expect("ring supports rustls's default protocol versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth()
+}
+
 #[derive(Clone, Debug)]
 pub enum Auth {
     /// Cloud: email + API token. DC: username + password.
@@ -334,12 +361,8 @@ impl Http {
         // No client-wide deadline: it would cover a whole attachment transfer,
         // and a large file on a slow line would always run out of it. Each
         // request is bounded by what it waits for instead — see [`Wait`].
-        //
-        // Certificates are checked against the operating system's store as
-        // well as the bundled roots, so a Data Center behind a company's own
-        // authority is reachable once that authority is installed — or named
-        // with SSL_CERT_FILE or SSL_CERT_DIR.
         let client = reqwest::Client::builder()
+            .tls_backend_preconfigured(tls_config())
             .user_agent(concat!("confed/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(15))
             .tcp_keepalive(Duration::from_secs(60))

@@ -65,7 +65,11 @@ pub struct Raw {
 
 impl Raw {
     pub fn new(site: &Site) -> Self {
-        Self { site: site.clone(), http: reqwest::Client::new() }
+        let http = reqwest::Client::builder()
+            .tls_backend_preconfigured(confed_api::http::tls_config())
+            .build()
+            .expect("an HTTP client");
+        Self { site: site.clone(), http }
     }
 
     pub async fn send(

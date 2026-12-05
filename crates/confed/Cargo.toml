@@ -22,6 +22,7 @@ confed-tui.workspace = true
 
 [dev-dependencies]
 chrono.workspace = true
+confed-api.workspace = true
 reqwest.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
