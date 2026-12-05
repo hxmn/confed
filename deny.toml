@@ -11,13 +11,13 @@ unmaintained = "all"
 unsound = "all"
 yanked = "deny"
 ignore = [
-    # zbus 4 and its parts, merged into zbus 6: reached through keyring 3's
-    # Secret Service backend. keyring 4 moves to the new zbus, but it is a new
-    # API and stores credentials under its own layout; that migration is its
-    # own change.
-    { id = "RUSTSEC-2026-0370", reason = "zvariant 4, via keyring 3; drop with the keyring 4 migration" },
-    { id = "RUSTSEC-2026-0371", reason = "zbus_names 3, via keyring 3; drop with the keyring 4 migration" },
-    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive 4, via keyring 3; drop with the keyring 4 migration" },
+    # zvariant, zvariant_derive and zbus_names are unmaintained, merged into
+    # zbus 6. They come in through keyring 4's Secret Service store
+    # (zbus-secret-service-keyring-store → secret-service → zbus 5); they go
+    # when that store moves to zbus 6.
+    { id = "RUSTSEC-2026-0370", reason = "zvariant 5, via keyring 4's Secret Service store (zbus 5)" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names 4, via keyring 4's Secret Service store (zbus 5)" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive 5, via keyring 4's Secret Service store (zbus 5)" },
     # chrono is unmaintained, with jiff or time recommended instead. It is a
     # direct dependency of confed-api (timestamps on the wire); the move is its
     # own change.
