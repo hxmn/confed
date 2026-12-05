@@ -1,6 +1,9 @@
 # Phase 10 — Inline comment marks in the page body
 
-Depends on: 07 (sidecar, comment snapshots, re-anchoring). Design: [design 06](../design/06-inline-comment-marks.md).
+> **Archived 2026-12-05 — history, not a to-do list.** Done. `marks` lives in `confed-converter`, `PageFile` is `MarkdownFile`; Data Center posts `new` marks too, and markers others add without a new version are taken in (CM-4, 0.25.0). Still open: `mkdocs`/`export --comments highlight` and TUI highlighting.
+> Open work lives in [the plan's backlog](../README.md#open-work).
+
+Depends on: 07 (sidecar, comment snapshots, re-anchoring). Design: [design 06](../../design/06-inline-comment-marks.md).
 Milestone: open inline threads visible at their span in every pulled page; a `new` mark
 pushes as an inline comment; no page ever shows `Modified` because of a mark.
 

@@ -1,5 +1,8 @@
 # Phase 02 — API Clients
 
+> **Archived 2026-12-05 — history, not a to-do list.** Done, though the boxes were never ticked: the trait, the HTTP stack (retry, `Retry-After`, adaptive pacing), `init`, `whoami`/`spaces`/`search`/`open` and `doctor` all shipped. The clients live in `confed-cloud` and `confed-dc`; admin calls moved to `AdminClient` (0.20.0). Obsolete: Data Center inline comments are no longer list-only — since 0.5.0 DC creates, replies to and resolves them through `rest/inlinecomments/1.0`.
+> Open work lives in [the plan's backlog](../README.md#open-work).
+
 Depends on: 01. Parallel with: 03. Enables: 04.
 Milestone: `whoami`, `spaces`, `search`, `doctor`, `init` (auth part), `open` work
 against wiremock mocks of *both* flavors and at least one real instance of each.

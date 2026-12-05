@@ -1,5 +1,8 @@
 # Phase 11 — Fixes from the first live Confluence Cloud run
 
+> **Archived 2026-12-05 — history, not a to-do list.** Done in 0.25.0, which also carries seven fixes the live Cloud suite found after the Status section below was written (8258b0c, 003fd60, a5eec14, f459b99, 6d1e70a, 2d2d039, 68dc0c6). Correction to that section: the L3 fix (`push -m` on a page create) was reverted in 77f70c0 before the release — Cloud's v2 create accepts the message and drops it — so L3 is open on both flavors. The WP13 docs items are all done. The live suite passed on 2026-12-01 (#119), though it does not re-run every repro here. What is left is in the backlog.
+> Open work lives in [the plan's backlog](../README.md#open-work).
+
 Depends on: everything shipped up to 0.24.4. Tracking: #119 (#111–#117).
 Milestone: every finding below has a fix, an offline test that failed before it, and,
 where the bug is Cloud behaviour the mock did not model, a `MockClient` change that makes

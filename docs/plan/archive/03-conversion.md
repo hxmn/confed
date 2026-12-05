@@ -1,5 +1,8 @@
 # Phase 03 — Conversion (storage ⇄ Markdown)
 
+> **Archived 2026-12-05 — history, not a to-do list.** Done: the frontmatter module (in `confed-core`), the fixture corpus (`crates/confed-converter/fixtures/`, 39 synthetic documents) and fuzz targets (`crates/confed-converter/fuzz`, `make fuzz`). Dropped: the hidden `confed convert` command (doctor's converter self-test runs in-process) and the nightly fuzz job (removed in 30636c2). `status` became a preserved `confluence` fence, not bold text.
+> Open work lives in [the plan's backlog](../README.md#open-work).
+
 Depends on: 01. Parallel with: 02. Enables: 04.
 Milestone: corpus round-trips with byte-identical unchanged blocks; golden fixture suite
 for every mapped element; fuzz/property tests green.

@@ -1,5 +1,8 @@
 # Phase 09 — Testing Hardening & Release
 
+> **Archived 2026-12-05 — history, not a to-do list.** Partly done, partly superseded. `MockClient` replaced the `MockConfluence` crate; `.github/workflows/release.yml` replaced cargo-dist (7 targets, musl included, SHA-256 sums); v0.1.0 shipped on 2026-08-30; cargo-deny and cargo-audit run in CI; the sync state machine has a proptest; the Cloud live suite exists (`docs/testing-live.md`). What is still wanted is in the backlog: coverage, benchmarks, a Data Center live suite, crates.io publishing.
+> Open work lives in [the plan's backlog](../README.md#open-work).
+
 Depends on: all previous phases (earlier phases carry their own tests; this phase is the
 cross-cutting harness + shipping).
 Milestone: v0.1.0 tagged with CI matrix green, e2e suite, packaged binaries.

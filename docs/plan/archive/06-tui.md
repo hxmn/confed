@@ -1,5 +1,8 @@
 # Phase 06 — TUI
 
+> **Archived 2026-12-05 — history, not a to-do list.** Done. Not built and dropped: the asciinema recording and a file watcher (`R` refreshes). Only the page picker is reused outside the TUI (`config --set rules_page_id`); `init`, `push --interactive` and `pull` use line prompts.
+> Open work lives in [the plan's backlog](../README.md#open-work).
+
 Depends on: 05. Parallelizable with 07/08.
 Milestone: `confed tui` browses the space, shows diffs, resolves conflicts, and drives
 pull/push — all reusing headless command implementations.

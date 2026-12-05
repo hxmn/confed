@@ -1,5 +1,8 @@
 # Phase 01 — Foundation
 
+> **Archived 2026-12-05 — history, not a to-do list.** Done. Names have moved on since: `confed-convert` is `confed-converter`, `--stream` is `--progress jsonl`, and `ci.yml` runs only from the release workflow. Not done and dropped: `trycmd` help goldens; a mockable keyring backend trait.
+> Open work lives in [the plan's backlog](../README.md#open-work).
+
 Depends on: nothing. Enables: all other phases.
 Milestone: workspace builds & is clippy-clean; `confed --help`, `confed config --list
 --json`, and the config-resolution/exit-code/DB layers all work with tests.

@@ -1,5 +1,8 @@
 # Phase 08 — Agent Contracts & Documentation
 
+> **Archived 2026-12-05 — history, not a to-do list.** Done. The four defects under "Reported, not fixed" are all fixed. Agent-doc staleness compares a version stamp, not a content hash; there are 33 JSON schemas, not 13; paths are now under `confed-core`/`confed-cli`. Still open (see the backlog): running the cheat-sheet examples from the template, a drift check of `docs/commands.md` (`confed commands --json` can be its source), the docs-only fresh-eyes run.
+> Open work lives in [the plan's backlog](../README.md#open-work).
+
 Depends on: 05 (commands stable enough to document). Parallelizable with 06/07.
 Milestone: `init` generates CLAUDE.md/AGENTS.md; JSON schemas published & validated in
 CI; `docs/` user documentation complete.

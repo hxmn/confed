@@ -1,5 +1,8 @@
 # Phase 07 — Comments
 
+> **Archived 2026-12-05 — history, not a to-do list.** Done; most of it was carried further by phase 10 and design 06. Stale here: Data Center does inline create, reply and resolve since 0.5.0 (only resolving a footer comment exits 9); `comment add --inline` became `--anchor`, and an ambiguous anchor exits 2. `block_hash` was replaced by placing comments by marker ref. Still open (see the backlog): `comment add --editor`, a warning when a sidecar body is hand-edited, a doctor check for orphaned comments, the perturbed-corpus re-anchoring property test.
+> Open work lives in [the plan's backlog](../README.md#open-work).
+
 Depends on: 05 (comment snapshots already land in `.state.db` during 04's fetch).
 Parallelizable with 06/08.
 Milestone: sidecar round-trip + `confed comment` command set; inline read + re-anchoring
