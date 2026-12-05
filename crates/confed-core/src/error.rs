@@ -12,7 +12,7 @@ pub type Result<T> = std::result::Result<T, ConfedError>;
 
 const NOT_INITIALIZED: &str = "this directory is not a confed workspace (.state.db not found)";
 
-/// Process exit codes. Documented in docs/design/04-command-reference.md.
+/// Process exit codes. Documented in docs/commands.md ("Exit codes").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(i32)]
 pub enum ExitCode {

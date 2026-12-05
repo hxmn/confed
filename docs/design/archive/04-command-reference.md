@@ -1,6 +1,13 @@
 # 04 — Command Reference (draft)
 
-Status: design of record — where the implementation differs, the user documentation in `docs/` and the code are what is current · JSON output schema version: 1
+> **Archived 2026-12-05 — superseded by [`docs/commands.md`](../../commands.md)**, the
+> reference for every command, flag and exit code as shipped (and its "Known gaps"
+> section for what this draft promised and confed does not do). This draft predates
+> most of the command set: it lacks `restore`, `tree`, `mkdocs`, `version`, `space`,
+> `user`, `admin` and most `instance` subcommands, and describes flags that were never
+> built (`push --force-version`, `--json --stream`, `diff --versions`). Kept as history.
+
+Status (when written): design of record · JSON output schema version: 1 (now 2)
 
 ## Global behavior
 
@@ -346,7 +353,7 @@ JSON: `{ "version", "global_flags": [flag…], "commands": [{"name","path","abou
 One workspace per space of one instance, under an instance root
 (`.confed-instance.db`): `init`, `adopt`, `spaces`, `clone`, `add`, `remove`, the
 fan-out `status`/`fetch`/`pull`/`push`/`doctor`, `search`, and moves between spaces with
-`mv`, `resume` and `abort`. See [07-instance-roots.md](07-instance-roots.md).
+`mv`, `resume` and `abort`. See [07-instance-roots.md](../07-instance-roots.md).
 
 ### `confed tui`
 

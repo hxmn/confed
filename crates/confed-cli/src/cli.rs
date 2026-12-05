@@ -1,4 +1,4 @@
-//! Command-line surface. Flags here mirror docs/design/04-command-reference.md.
+//! Command-line surface. Flags here are documented in docs/commands.md.
 
 use clap::builder::BoolishValueParser;
 use clap::{Args, Parser, Subcommand};

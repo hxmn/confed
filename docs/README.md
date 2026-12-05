@@ -66,14 +66,16 @@ can put rules of its own at the top of both files by naming a Confluence page:
 
 ## Design documents
 
-The [`design/`](design/) directory holds the original design notes:
+The [`design/`](design/) directory holds the design notes:
 [architecture](design/01-architecture.md), [data design](design/02-data-design.md),
 [conversion and conflicts](design/03-conversion-and-conflicts.md),
-[command reference](design/04-command-reference.md),
-[open questions](design/05-open-questions.md), and
-[inline comment marks](design/06-inline-comment-marks.md). They describe intent, which is not always
+[decisions and risks](design/05-open-questions.md),
+[inline comment marks](design/06-inline-comment-marks.md) and
+[instance roots](design/07-instance-roots.md). They describe intent, which is not always
 what shipped. Where the two disagree, the documents in this directory describe the
-implementation and say so explicitly.
+implementation and say so explicitly. The first command reference draft is in
+[`design/archive/`](design/archive/04-command-reference.md); [commands.md](commands.md)
+replaced it. What is still to build is the backlog in [`plan/`](plan/README.md).
 
 ## Reading the space as a website
 

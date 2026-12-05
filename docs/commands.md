@@ -1126,7 +1126,7 @@ a second:
 ## Known gaps
 
 Places where the accepted command line is ahead of the behaviour, or where
-[design 04](design/04-command-reference.md) describes something that has not shipped:
+[design 04](design/archive/04-command-reference.md), the archived draft of this page, describes something that has not shipped:
 
 - **`confed doctor --fix`** repairs `.gitignore` and the agent contract files. It cannot
   repair `.session.db` permissions: it opens the session file itself, so a too-permissive
