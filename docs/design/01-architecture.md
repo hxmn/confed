@@ -35,7 +35,8 @@ Why a workspace and not one crate:
 
   ```
   confed ──▶ confed-tui ──▶ confed-cli ──▶ confed-core ──▶ confed-converter
-     │                          │               └────────▶ confed-api
+     │            │             │               └────────▶ confed-api
+     │            └─▶ confed-core, confed-api   ├──▶ confed-converter
      └──────────▶ confed-cli    └──▶ confed-dc, confed-cloud ──▶ confed-api
   ```
 
@@ -50,13 +51,13 @@ Why a workspace and not one crate:
 | Crate | Modules | Responsibility |
 |---|---|---|
 | `confed` | `main` | The binary; wires the CLI and the TUI together |
-| `confed-cli` | `cli`, `commands/*`, `context`, `output` (human+JSON envelope), `prompt`, `progress`, `changelog` | Commands and their output; no business logic |
-| `confed-tui` | `app`, `tree`, `pane`, `conflict`, `ui`, `term` | Interactive views over the same engine calls |
-| `confed-core` | `config`, `session`, `state`, `worktree`, `sync`, `merge`, `resolve`, `local`, `lock`, `interrupt`, `agent_docs`, `slug`, `comments`, `attachments` | State machine, DBs, filesystem mapping; every change to files and state, local ones (`mv`, `rm`, `resolve`, the agent contract) included, under the workspace lock |
-| `confed-converter` | `storage_parse`, `to_markdown`, `to_storage`, `macros`, `blockmap`, `marks`, `selection` | Content conversion, macro preservation, block map |
-| `confed-api` | `client` (trait), `types`, `error`, `http`, `paginate`, `secret`, `wire::v1`, `mock` | The client contract and what both clients share |
-| `confed-dc` | `lib` (`DcClient`), `inline` | Data Center: REST v1 and the inline-comment API |
-| `confed-cloud` | `lib` (`CloudClient`), `v2` | Cloud: REST v2 (and v1 where v2 has no equivalent) |
+| `confed-cli` | `cli`, `commands/*` (including `instance/*`, `admin`, `space`, `user`, `mkdocs`, `restore`, `tree`), `context`, `output` (human+JSON envelope), `pageref`, `prompt`, `progress`, `changelog` | Commands and their output; no business logic |
+| `confed-tui` | `app`, `tree`, `pane`, `conflict`, `picker`, `ui`, `term` | Interactive views over the same engine calls |
+| `confed-core` | `config`, `session`, `state`, `pagestore`, `workspace`, `worktree`, `frontmatter`, `paths`, `sync/*`, `merge`, `resolve`, `reanchor`, `local`, `lock`, `interrupt`, `agent_docs`, `slug`, `comments`, `attachments`, `people`, `instance`, `crossmove` | State machine, DBs, filesystem mapping; every change to files and state, local ones (`mv`, `rm`, `resolve`, the agent contract) included, under the workspace lock |
+| `confed-converter` | `storage_parse`, `dom`, `to_markdown`, `to_storage`, `mdblock`, `macros`, `blockmap`, `marks`, `selection`, `pretty` | Content conversion, macro preservation, block map |
+| `confed-api` | `client` (trait), `admin` (`AdminClient`), `types`, `error`, `http`, `paginate`, `secret`, `wire::v1`, `mock` | The client contract and what both clients share |
+| `confed-dc` | `lib` (`DcClient`), `inline`, `admin`, `space` | Data Center: REST v1, the inline-comment API, users/groups/permissions, space creation |
+| `confed-cloud` | `lib` (`CloudClient`), `v2`, `admin`, `space` | Cloud: REST v2 (and v1 where v2 has no equivalent), users/groups/permissions, space creation |
 
 ## 2. Client abstraction: Cloud vs Data Center
 
@@ -108,8 +109,8 @@ Both implementations share one HTTP stack (`reqwest` + retry middleware) and dif
 | Auth | Basic: email + API token | Bearer PAT (preferred) or Basic user+password |
 | Pagination | Cursor (`Link` header / `_links.next`) | `start`/`limit` |
 | Body formats | `storage`, `atlas_doc_format` (ADF) | `storage` only |
-| Inline comments | Full API (list/create/resolve) | List via v1 comment expansion; **no create/resolve API** |
-| Page properties | v2 content-properties API | v1 content properties |
+| Inline comments | Full API (list/create/resolve) | List via v1 comment expansion; create, reply and resolve through the undocumented `rest/inlinecomments/1.0` plugin API (0.5.0) |
+| Page properties | v2 content-properties API (not used) | v1 content properties (not used) |
 | Space id | Numeric `space.id` required by v2 endpoints | Space key used directly |
 | Flavor detection | `*.atlassian.net` host, or probe `GET /wiki/api/v2/spaces` | Probe `GET /rest/api/space` |
 
@@ -172,7 +173,7 @@ plus:  LocalNew (file without page_id) · RemoteNew (fetch found unknown page)
 ### Data flow per command
 
 **init** — resolve base URL/credentials (precedence: flag → `CONFED_*` env → stored
-session → TTY prompt) → detect flavor → `whoami()` to verify → store credentials
+session → the instance root's shared session → TTY prompt) → detect flavor → `whoami()` to verify → store credentials
 (keyring preferred, `.session.db` 0600 fallback) → select space → create `.state.db`,
 `.gitignore`, `CLAUDE.md`, `AGENTS.md`. Touches no page content.
 
@@ -249,9 +250,11 @@ The TUI is a thin optional layer (all functionality exists headless):
 
 - `confed tui` — space browser: tree of pages, status badges, preview pane; actions
   mapped to the same command implementations (pull/push/diff on selection).
-- Merge assist: side-by-side 3-way conflict resolver invoked from `pull`/`resolve`.
-- Interactive prompts (init space picker, `push --interactive` confirmations) use small
-  ratatui widgets when TTY, plain line prompts as fallback.
+- Merge assist: side-by-side 3-way conflict resolver inside `confed tui` (`pull` and
+  `resolve` do not open it).
+- Interactive prompts (init space picker, `push --interactive` confirmations) are plain
+  line prompts; the only ratatui widget used outside `confed tui` is the page picker of
+  `config --set rules_page_id`.
 
 
 ## 6. Where the implementation diverged from this design
@@ -265,6 +268,14 @@ hold: page *summaries* for a 10k-page space are a few megabytes, while the
 genuinely large payloads — bodies and attachments — are still fetched one page
 at a time by the bounded worker pool, and downloads stream straight to disk.
 Pagination is handled inside the clients by two shared helpers, one per style.
+
+**The trait grew, and some of it changed shape.** Comments come from one
+`list_comments` rather than separate footer and inline lists, and labels are
+plain strings. About fifteen methods were added as features needed them —
+moves between spaces and their probe, finding a page by title, editing and
+deleting comments, inline replies, user search, recent activity, folder parents,
+space creation — and administration moved to its own `AdminClient`.
+`crates/confed-api/src/client.rs` is the contract; the sketch above is not.
 
 **Fetch concurrency is fetch-parallel, write-serial.** Page fetches run
 concurrently through a `FuturesUnordered` sized by `--concurrency`, but results
