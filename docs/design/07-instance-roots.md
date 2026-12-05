@@ -1,7 +1,10 @@
 # 07 — Instance roots and moves between spaces
 
 Status: implemented in 0.11.0 (`confed instance`, alias `confed i`); the move API
-findings in §5.1 corrected in 0.12.0. `confed instance cp` is not implemented yet (§8).
+findings in §5.1 corrected in 0.12.0; moves verified on a live Data Center in 0.14.1.
+`confed instance cp` is not implemented yet (§8). Subcommands added later (`instance
+create`, `locate`, `tree`, `journal`) are documented in [commands.md](../commands.md)
+rather than here.
 
 ## 1. Problem
 
@@ -246,14 +249,15 @@ Results:
 Atlassian's documentation and a probe of a 9.x server. The fallback was built against
 the browser's endpoint and tested against a stateful fake of these routes
 (`crates/confed/tests/instance.rs`) and wire-format tests (`crates/confed-dc/tests/dc.rs`).
-**It has not yet moved a page on a live Data Center.** On one 9.5.4 server, the form
-without a token was refused with the 403 "Session Expired" page. Whether no-check or a
-session token passes the check there is the open question. The form field names are those of
-the move dialog and are not a published contract, which is why every move is read back.
-A first real move should be a test page in a test space.
+When this was written it had not yet moved a page on a live Data Center: on one 9.5.4
+server the form without a token was refused with the 403 "Session Expired" page. **Since
+0.14.1 it has** — on a live 9.5.4, in both directions, with resume after a `kill -9`
+(CHANGELOG 0.14.1; §6.1 describes those moves). The form field names are those of the
+move dialog and are not a published contract, which is why every move is read back.
 
-**Within one space.** `confed mv --before/--after --push` on Data Center uses the same
-REST route for sibling ordering, so it probably fails on a server without it. Moving
+**Within one space.** `confed mv --before/--after --push` needs a move endpoint for
+sibling ordering: the REST route where there is one, else — Data Center — the same web
+move action as a move between spaces. Moving
 under another parent within a space uses the update with `ancestors`, which Data Center
 supports.
 
@@ -295,8 +299,8 @@ Both spaces are fetched first, under both locks. Then:
    `rules_page_id`, the move needs `--yes`, and the source's setting is cleared afterwards.
 6. **Restrictions** on any page in the subtree are listed. They move with the pages.
 7. **Links.** The stored body of every page in every registered workspace is scanned
-   (§6). With `--rewrite-links` (the default), a page that needs a fix must not have
-   local changes.
+   (§6). Links are rewritten unless `--no-rewrite-links` is given, and a page that
+   needs a fix must not have local changes.
 8. **Placement.** Each page's path in the destination is worked out by the
    destination's own rules (the same `plan_from_records` pull uses), and nothing may be
    in the way on disk.
