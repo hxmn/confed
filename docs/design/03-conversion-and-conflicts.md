@@ -15,14 +15,15 @@ Status: design of record — where the implementation differs, the user document
 ## 2. Storage → Markdown (pull)
 
 Pipeline: `quick-xml` parse (storage is XML-ish XHTML with `ac:`/`ri:` namespaces; parser
-runs in lenient mode) → intermediate block tree → render CommonMark+GFM via `comrak`.
+runs in lenient mode) → intermediate block tree → CommonMark+GFM from confed's own
+renderer (`comrak` only *parses* Markdown, on the way back and to re-split blocks).
 
 | Storage element | Markdown |
 |---|---|
 | `p, h1–h6, strong, em, u, del, sub/sup, br, hr` | direct equivalents (`u`,`sub`,`sup` kept as inline HTML) |
 | `ul / ol / li`, task lists (`ac:task-list`) | `- ` / `1. ` / `- [ ]` `- [x]` |
 | `ac:structured-macro name=code` | fenced code block with language |
-| `ac:structured-macro info/note/warning/tip/panel` | GitHub alert blockquote `> [!NOTE]` etc.; title kept as bold first line |
+| `ac:structured-macro info/note/warning/tip/panel` | GitHub alert blockquote `> [!NOTE]` etc.; title on the alert line, `> [!NOTE] Title` |
 | `table` (simple: no rowspan/colspan/nested block content) | GFM table |
 | `table` (complex) | preserved block (below) |
 | `ac:image` → attachment | `![alt](.<slug>/file.png)` (width/other attrs → preserved-block if present) |
@@ -42,8 +43,9 @@ runs in lenient mode) → intermediate block tree → render CommonMark+GFM via 
 ```
 ````
 
-The fence body is the **exact original bytes** of that storage subtree. On push it is
-re-emitted verbatim (after XML well-formedness validation — a corrupted edit fails the
+The fence body is that storage subtree, laid out across lines for reading (an untouched
+block still goes back to the server byte for byte, from the stored original). On push an
+edited fence is re-emitted as written (after XML well-formedness validation — a corrupted edit fails the
 push with a pointer to the block, exit 7). Agents/users may edit inside if they know
 storage format; may delete the whole block to delete the element; must not edit the
 `ac:macro-id`.
@@ -91,19 +93,24 @@ The sidecar costs "you don't see comments while reading the page body" — mitig
 `confed comment list <page>` showing anchors with context, and the TUI highlighting them.
 
 Anchor record (in `comments.anchor` and the sidecar):
-`{ text, context_before (32 chars), context_after (32 chars), marker_ref, block_hash }`
+`{ text, context_before (32 chars), context_after (32 chars), marker_ref }` (the planned
+`block_hash` was dropped: a comment is placed by its marker ref, design 06 §4)
 where `marker_ref` is Confluence's own inline-marker reference (Cloud provides it; DC v1
 exposes the marker inside the stored body).
 
 Re-anchoring after local edits (best-effort, in order): exact `context+text` match →
-unique `text` match → fuzzy match (`similar` ratio ≥ 0.75) within the same mapped block.
+unique `text` match → among several occurrences, the one whose context clearly matches
+best → fuzzy window match (`similar` ratio ≥ 0.75, winning by a margin). When an
+occurrence of the text was deleted, a remaining one counts as the comment's own only if
+its context still resembles the recorded one — a comment never moves to another
+occurrence of its text.
 Failing all: the comment is marked `orphaned=true` in sidecar and DB — never silently
 dropped, and **never deleted server-side by confed**; Confluence itself orphans inline
 comments whose anchor text disappears after a body push, which matches our model.
 
 Creating, replying to and resolving inline comments uses the v2 API on Cloud and, on DC,
 the undocumented `rest/inlinecomments/1.0` plugin API the page view uses (captures in
-`crates/confed-api/tests/fixtures/dc-inline`). DC saves a page version for every new
+`crates/confed-dc/tests/fixtures/dc-inline`). DC saves a page version for every new
 inline comment; confed adopts it when the marker is the only change. Resolving a footer
 comment on DC exits `9 UNSUPPORTED`.
 
@@ -116,7 +123,8 @@ Markdown by the same converter. All three are the same representation, so a line
 
 - Engine: `diffy` (3-way merge with conflict markers); `similar` renders display diffs.
 - Frontmatter merges field-wise: `labels` = three-way set merge (union of additions minus
-  deletions); `title`/`parent_id` = take whichever side changed, conflict if both did.
+  deletions); `title`/`parent_id` = take whichever side changed; if both did, the local value wins
+  and `pull` says so (pushing it renames or moves the page).
 - Body: line-level 3-way merge. Clean → merged file written, base advanced to remote
   version, page stays `Modified` (local edits still pending push). Conflict → git-style
   markers written:
@@ -134,8 +142,9 @@ Markdown by the same converter. All three are the same representation, so a line
   page marked `Conflicted` (exit 4). `push` refuses conflicted pages. Resolution:
   edit the file and run `confed resolve <page>` (verifies no markers remain, advances
   base to the remote version) — or `confed resolve --ours|--theirs <page>`, or the TUI
-  side-by-side resolver. A preserved `confluence` fence that conflicts is never
-  auto-merged — always a conflict, because merging raw XML lines can corrupt it.
+  side-by-side resolver. A preserved `confluence` fence goes through the same line merge
+  as any text: edits that overlap conflict, and a merged fence must still be well-formed
+  XML to push (exit 7 otherwise). The planned "fences always conflict" rule was not built.
 
 ## 6. Round-trip testing strategy (summary; details in plan 03/09)
 
@@ -161,13 +170,13 @@ of preservation has to be the whole block.
 character are a single list, which would fuse two storage blocks and invalidate
 the block map. Sibling lists therefore alternate `-`/`*` and `1.`/`1)`.
 
-**`status` renders as escaped `**[X]**`.** The design proposed `**[STATUS]**`,
-but that is not a fixed point: the next pull escapes the brackets, and the file
-looks edited when nothing changed.
+**`status` is a preserved `confluence` fence.** The design proposed `**[STATUS]**`;
+an escaped `**[X]**` came next, but no Markdown spelling carries the lozenge's colour
+back, and an edit beside it must not turn it into bold text.
 
-**`info`, `note` and `panel` all render as `> [!NOTE]`.** GitHub alerts have no
-second informational keyword, so an edited admonition returns to the server as
-`info`.
+**`info` and `panel` render as `> [!NOTE]`, `note` as `> [!IMPORTANT]`** (0.25.0).
+Each of the four macros a writer picks has its own keyword, so an edited note panel goes
+back as a note panel; an edited `panel` returns as `info`.
 
 **One genuine limitation.** Deleting a block that sat between two lists of the
 same type makes those lists adjacent, so Markdown fuses them and both are
