@@ -23,7 +23,7 @@ Both are enforced by tests, not by convention:
 | `tests/patching.rs` | identity patch reproduces the base byte-for-byte; editing / deleting / inserting any block leaves every other block's bytes untouched |
 | `tests/property.rs` | the same, for random *subsets* of edited blocks (proptest, shrinking) |
 | `tests/roundtrip.rs` | `confluence` fences survive md → storage byte-identically; rendering is a fixed point; a corrupted fence is refused |
-| `tests/golden.rs` | insta snapshots of Markdown + block map for all 35 corpus fixtures |
+| `tests/golden.rs` | insta snapshots of Markdown + block map for all 39 corpus fixtures |
 
 ## Mapped elements
 
@@ -160,7 +160,7 @@ cannot turn into syntax.
 
 ## Fixture corpus
 
-35 storage documents in [`fixtures/`](https://github.com/hxmn/confed/blob/main/crates/confed-converter/fixtures/README.md), covering every row of
+39 storage documents in [`fixtures/`](https://github.com/hxmn/confed/blob/main/crates/confed-converter/fixtures/README.md), covering every row of
 the mapping table plus nested macros, `ac:layout`, CDATA containing `]]`,
 colspan tables, images with attributes, every link flavour, emoticons, task
 lists, unknown third-party macros (jira, drawio), pretty-printed whitespace,
