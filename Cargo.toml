@@ -101,7 +101,7 @@ url = "2"
 uuid = { version = "1", features = ["v4"] }
 # Wipes credentials from memory when they are dropped.
 zeroize = "1"
-walkdir = "2"
+walkdir = "3"
 webpki-roots = "1"
 zstd = "0.14"
 
