@@ -79,7 +79,7 @@ ratatui = { version = "0.30", default-features = false, features = ["crossterm",
 # the bundled Mozilla roots and the system store. reqwest's own `rustls`
 # feature would bring aws-lc-rs and verify through the platform only.
 reqwest = { version = "0.13", default-features = false, features = ["json", "query", "form", "stream", "multipart", "rustls-no-provider", "gzip"] }
-rusqlite = { version = "0.43", features = ["bundled", "blob"] }
+rusqlite = { version = "0.44", features = ["bundled", "blob"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8"
 serde = { version = "1", features = ["derive"] }
