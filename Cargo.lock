@@ -79,7 +79,7 @@ version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "76a5cf9d05ffa9c878c447b33b069605e890ebcd36d2761f86367873c2ecaa7f"
 dependencies = [
- "windows-sys 0.101.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -90,7 +90,7 @@ checksum = "2c2d00c1b2d84cef823d89d4da02ad8ff1e76c969e029da990b40f16dc834221"
 dependencies = [
  "anstyle",
  "once_cell_polyfill",
- "windows-sys 0.101.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -719,7 +719,7 @@ dependencies = [
  "futures",
  "serde",
  "serde_json",
- "similar 3.2.1",
+ "similar 3.3.0",
  "tempfile",
  "tokio",
  "tracing-subscriber",
@@ -753,7 +753,7 @@ dependencies = [
  "quick-xml",
  "serde",
  "sha2 0.11.3",
- "similar 3.2.1",
+ "similar 3.3.0",
  "thiserror 2.0.21",
  "unicode-width",
 ]
@@ -776,7 +776,7 @@ dependencies = [
  "serde_json",
  "serde_norway",
  "sha2 0.11.3",
- "similar 3.2.1",
+ "similar 3.3.0",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -784,7 +784,7 @@ dependencies = [
  "unicode-normalization",
  "url",
  "uuid",
- "walkdir 3.1.0",
+ "walkdir 3.1.1",
  "zstd",
 ]
 
@@ -815,7 +815,7 @@ dependencies = [
  "crossterm",
  "ratatui",
  "serde_json",
- "similar 3.2.1",
+ "similar 3.3.0",
  "tempfile",
  "tokio",
  "tracing",
@@ -3331,9 +3331,9 @@ checksum = "bbbb5d9659141646ae647b42fe094daf6c6192d1620870b449d9557f748b2daa"
 
 [[package]]
 name = "similar"
-version = "3.2.1"
+version = "3.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d2f8bec09ae8fae0f4f265a4559a9334be3929d8504e9b536df0a41302bd1733"
+checksum = "2bfe70f49889649adf3570fc2c89c7c8a858f05539d5b5befe3707c66483f24e"
 dependencies = [
  "bstr",
 ]
@@ -3503,7 +3503,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.4",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -3519,7 +3519,7 @@ dependencies = [
  "parking_lot",
  "rustix",
  "signal-hook",
- "windows-sys 0.101.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3814,9 +3814,9 @@ checksum = "8df9b6e13f2d32c91b9bd719c00d1958837bc7dec474d94952798cc8e69eeec3"
 
 [[package]]
 name = "tracing"
-version = "0.1.44"
+version = "0.1.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "63e71662fa4b2a2c3a26f570f037eb95bb1f85397f3cd8076caed2f026a6d100"
+checksum = "9261c4c33832b1ab2d4467efefbcb48b616461db0bc85dbbb398ef8058d71e77"
 dependencies = [
  "pin-project-lite",
  "tracing-attributes",
@@ -3856,9 +3856,9 @@ dependencies = [
 
 [[package]]
 name = "tracing-subscriber"
-version = "0.3.23"
+version = "0.3.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb7f578e5945fb242538965c2d0b04418d38ec25c79d160cd279bf0731c8d319"
+checksum = "9e98ad6ef3fc67ef03a0d0907ced80cb96de58862a9bcca4cb7b97405178c213"
 dependencies = [
  "matchers",
  "nu-ansi-term",
@@ -4071,14 +4071,14 @@ dependencies = [
 
 [[package]]
 name = "walkdir"
-version = "3.1.0"
+version = "3.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6897e18abc193f58aec41069822e567ed64bd0a906f9fcf8165cc6e64c0f4ed7"
+checksum = "d99cfc326f8bdfc7d9b8db9c2f02873a493eb56853f75a568893b4a9eaa843c2"
 dependencies = [
  "cc",
  "libc",
  "same-file",
- "windows-sys 0.101.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
