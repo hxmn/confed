@@ -84,7 +84,7 @@ pub mod fetch {
         }
 
         let failures = outcome.failed.len();
-        let mut output = Output::from_data(&outcome, human);
+        let mut output = Output::from_result(&outcome, human);
         for failure in &outcome.failed {
             output = output.warn(format!("{}: {}", failure.page_id, failure.error));
         }
@@ -124,7 +124,7 @@ pub mod pull {
             let outcome =
                 confed_core::sync::PullOutcome { dry_run: args.dry_run, ..Default::default() };
             let human = format!("{}\n", ctx.style.yellow("No page matches; nothing was pulled."));
-            return Ok(Output::from_data(&outcome, human)
+            return Ok(Output::from_result(&outcome, human)
                 .warn("no page matches the --label or --cql filter; nothing was pulled"));
         }
 
@@ -209,7 +209,7 @@ pub mod pull {
 
         let skipped: Vec<String> =
             outcome.skipped_dirty.iter().map(|b| format!("{}: {}", b.path, b.reason)).collect();
-        let mut output = Output::from_data(&outcome, human)
+        let mut output = Output::from_result(&outcome, human)
             .warn_all(skipped)
             .warn_all(outcome.warnings.iter().cloned())
             .warn_all(truncated.iter().map(|filter| {
@@ -407,7 +407,7 @@ pub mod push {
             let _ = writeln!(human, "\n{} pushed{}.", plural(total, "page", "pages"), attachments);
         }
 
-        let mut output = Output::from_data(&outcome, human).warn_all(outcome.warnings.clone());
+        let mut output = Output::from_result(&outcome, human).warn_all(outcome.warnings.clone());
         if !args.dry_run {
             output = output.warn_all(agent_docs::sync_rules_after(ctx.workspace()?));
         }

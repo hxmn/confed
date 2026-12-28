@@ -804,7 +804,7 @@ impl ConfluenceClient for CloudClient {
             .collect())
     }
 
-    async fn get_page_versions(&self, id: &PageId, limit: usize) -> ApiResult<Vec<VersionInfo>> {
+    async fn get_page_versions(&self, id: &PageId, limit: usize) -> ApiResult<Vec<PageVersion>> {
         let limit = limit.max(1);
         let raw: Vec<v2::PageVersion> = collect_cursor(
             &self.http,

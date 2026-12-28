@@ -1093,7 +1093,7 @@ impl ConfluenceClient for DcClient {
     /// tried next, and failing that each version is read through the content
     /// endpoint every release has. A 404 means a missing page only when the
     /// page itself is missing.
-    async fn get_page_versions(&self, id: &PageId, limit: usize) -> ApiResult<Vec<VersionInfo>> {
+    async fn get_page_versions(&self, id: &PageId, limit: usize) -> ApiResult<Vec<PageVersion>> {
         let limit = limit.max(1);
         for endpoint in ["rest/api/content", "rest/experimental/content"] {
             let listed: ApiResult<Vec<v1::Version>> = collect_offset(
@@ -1132,7 +1132,7 @@ impl ConfluenceClient for DcClient {
             match old {
                 Ok(content) => {
                     if let Some(v) = content.version.map(v1::Version::into_domain) {
-                        versions.push(VersionInfo { number, ..v });
+                        versions.push(PageVersion { number, ..v });
                     }
                 }
                 Err(ApiError::NotFound(_)) => break,

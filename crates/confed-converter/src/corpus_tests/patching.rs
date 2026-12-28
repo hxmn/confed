@@ -52,7 +52,7 @@ fn perturb(c: &Converted, perturbed: &[usize]) -> String {
 
 /// Assert that the original storage bytes of every block *not* in `changed`
 /// appear in `patched`, in order, without overlapping.
-fn assert_untouched_blocks_are_byte_identical(
+fn assert_untouched_identical(
     fixture: &str,
     storage: &str,
     map: &BlockMap,
@@ -108,13 +108,7 @@ fn editing_one_block_leaves_every_other_block_untouched() {
             .unwrap_or_else(|e| panic!("{} block {i}: {e}", f.name));
             assert!(out.contains(MARK), "{}: the edit did not reach the output", f.name);
             assert_eq!(out.matches(MARK).count(), 1, "{}: edit leaked", f.name);
-            assert_untouched_blocks_are_byte_identical(
-                &f.name,
-                &f.storage,
-                &c.block_map,
-                &[i],
-                &out,
-            );
+            assert_untouched_identical(&f.name, &f.storage, &c.block_map, &[i], &out);
             checked += 1;
         }
     }
@@ -156,13 +150,7 @@ fn editing_a_random_subset_leaves_the_rest_untouched() {
                 "{}: edited {chosen:?} but the output carries a different count",
                 f.name
             );
-            assert_untouched_blocks_are_byte_identical(
-                &f.name,
-                &f.storage,
-                &c.block_map,
-                &chosen,
-                &out,
-            );
+            assert_untouched_identical(&f.name, &f.storage, &c.block_map, &chosen, &out);
         }
     }
 }
@@ -185,7 +173,7 @@ fn editing_every_block_still_produces_well_formed_storage() {
         )
         .unwrap_or_else(|e| panic!("{}: {e}", f.name));
         assert_eq!(out.matches(MARK).count(), all.len(), "{}", f.name);
-        assert_untouched_blocks_are_byte_identical(&f.name, &f.storage, &c.block_map, &all, &out);
+        assert_untouched_identical(&f.name, &f.storage, &c.block_map, &all, &out);
     }
 }
 
@@ -226,13 +214,7 @@ fn deleting_a_block_removes_only_that_block() {
                     changed.push(victim + 1);
                 }
             }
-            assert_untouched_blocks_are_byte_identical(
-                &f.name,
-                &f.storage,
-                &c.block_map,
-                &changed,
-                &out,
-            );
+            assert_untouched_identical(&f.name, &f.storage, &c.block_map, &changed, &out);
         }
     }
 }
@@ -264,13 +246,7 @@ fn inserting_a_block_does_not_disturb_its_neighbours() {
             )
             .unwrap_or_else(|e| panic!("{} insert at {at}: {e}", f.name));
             assert!(out.contains("ZZQINSERT"), "{}: insertion missing", f.name);
-            assert_untouched_blocks_are_byte_identical(
-                &f.name,
-                &f.storage,
-                &c.block_map,
-                &[],
-                &out,
-            );
+            assert_untouched_identical(&f.name, &f.storage, &c.block_map, &[], &out);
         }
     }
 }

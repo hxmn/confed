@@ -69,7 +69,7 @@ pub fn strip_highlight_markers(s: &str) -> String {
 
 /// Pull a space key out of a search result's container URL: `/spaces/DOCS` on Cloud,
 /// `/display/DOCS` on Data Center.
-pub fn space_key_from_display_url(url: &str) -> Option<String> {
+pub fn display_url_space(url: &str) -> Option<String> {
     let mut segments = url.split('/').filter(|s| !s.is_empty());
     let first = segments.next()?;
     if !matches!(first, "spaces" | "display") {
@@ -155,10 +155,10 @@ mod tests {
 
     #[test]
     fn space_keys_come_from_container_urls_of_either_flavor() {
-        assert_eq!(space_key_from_display_url("/spaces/DOCS"), Some("DOCS".into()));
-        assert_eq!(space_key_from_display_url("/display/OPS"), Some("OPS".into()));
-        assert_eq!(space_key_from_display_url("/pages/1"), None);
-        assert_eq!(space_key_from_display_url(""), None);
+        assert_eq!(display_url_space("/spaces/DOCS"), Some("DOCS".into()));
+        assert_eq!(display_url_space("/display/OPS"), Some("OPS".into()));
+        assert_eq!(display_url_space("/pages/1"), None);
+        assert_eq!(display_url_space(""), None);
     }
 }
 

@@ -19,7 +19,7 @@ use std::time::{Duration, SystemTime};
 struct MockPage {
     summary: PageSummary,
     body: String,
-    history: Vec<VersionInfo>,
+    history: Vec<PageVersion>,
     bodies: HashMap<u32, String>,
     deleted: bool,
 }
@@ -194,7 +194,7 @@ impl MockClient {
             && self.inline_bumps_version.load(Ordering::SeqCst)
         {
             p.summary.version += 1;
-            p.history.push(VersionInfo {
+            p.history.push(PageVersion {
                 number: p.summary.version,
                 author: Some("Alice Ng".into()),
                 when: Some("2026-08-16T00:00:00Z".into()),
@@ -489,7 +489,7 @@ impl MockClient {
         let page = MockPage {
             summary,
             body: body_storage.to_string(),
-            history: vec![VersionInfo {
+            history: vec![PageVersion {
                 number: 1,
                 author: Some("Test User".into()),
                 when: Some("2026-01-01T00:00:00Z".into()),
@@ -510,7 +510,7 @@ impl MockClient {
         page.body = new_body.to_string();
         page.bodies.insert(page.summary.version, new_body.to_string());
         page.summary.updated_at = Some("2026-08-14T12:00:00Z".into());
-        page.history.push(VersionInfo {
+        page.history.push(PageVersion {
             number: page.summary.version,
             author: Some("Alice Ng".into()),
             when: Some("2026-08-14T12:00:00Z".into()),
@@ -811,7 +811,7 @@ impl MockClient {
         let page = state.pages.get_mut(id).expect("page seeded");
         page.summary.version += 1;
         page.summary.title = title.to_string();
-        page.history.push(VersionInfo {
+        page.history.push(PageVersion {
             number: page.summary.version,
             author: Some("Alice Ng".into()),
             when: Some("2026-08-14T12:00:00Z".into()),
@@ -945,7 +945,7 @@ fn refactor_links(
             page.summary.version += 1;
             page.body = body.clone();
             page.bodies.insert(page.summary.version, body);
-            page.history.push(VersionInfo {
+            page.history.push(PageVersion {
                 number: page.summary.version,
                 author: Some("Confluence".into()),
                 when: Some("2026-08-16T00:00:00Z".into()),
@@ -1139,7 +1139,7 @@ impl ConfluenceClient for MockClient {
         let page = MockPage {
             summary: summary.clone(),
             body: stored.clone(),
-            history: vec![VersionInfo {
+            history: vec![PageVersion {
                 number: 1,
                 author: Some(self.writer()),
                 when: Some("2026-08-16T00:00:00Z".into()),
@@ -1200,7 +1200,7 @@ impl ConfluenceClient for MockClient {
         }
         page.bodies.insert(page.summary.version, page.body.clone());
         page.summary.updated_at = Some("2026-08-16T00:00:00Z".into());
-        page.history.push(VersionInfo {
+        page.history.push(PageVersion {
             number: page.summary.version,
             author: Some(self.writer()),
             when: Some("2026-08-16T00:00:00Z".into()),
@@ -1577,7 +1577,7 @@ impl ConfluenceClient for MockClient {
                 p.body.replace_range(pos..pos + anchor.text.len(), &wrapped);
                 if bump {
                     p.summary.version += 1;
-                    p.history.push(VersionInfo {
+                    p.history.push(PageVersion {
                         number: p.summary.version,
                         author: Some(self.writer()),
                         when: Some("2026-08-16T00:00:00Z".into()),
@@ -1722,7 +1722,7 @@ impl ConfluenceClient for MockClient {
             .collect())
     }
 
-    async fn get_page_versions(&self, id: &PageId, limit: usize) -> ApiResult<Vec<VersionInfo>> {
+    async fn get_page_versions(&self, id: &PageId, limit: usize) -> ApiResult<Vec<PageVersion>> {
         let state = self.state.lock().expect("mock poisoned");
         let page =
             state.pages.get(id.as_str()).ok_or_else(|| ApiError::NotFound(format!("page {id}")))?;

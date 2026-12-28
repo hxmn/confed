@@ -93,8 +93,8 @@ impl Output {
     }
 
     /// Serialize a command result struct into the envelope's `result`.
-    pub fn from_data<T: Serialize>(data: &T, human: impl Into<String>) -> Self {
-        Self::new(serde_json::to_value(data).unwrap_or_else(|_| json!({})), human)
+    pub fn from_result<T: Serialize>(result: &T, human: impl Into<String>) -> Self {
+        Self::new(serde_json::to_value(result).unwrap_or_else(|_| json!({})), human)
     }
 }
 

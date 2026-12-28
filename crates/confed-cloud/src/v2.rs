@@ -260,8 +260,8 @@ pub struct PageVersion {
 }
 
 impl PageVersion {
-    pub fn into_domain(self) -> VersionInfo {
-        VersionInfo {
+    pub fn into_domain(self) -> confed_api::PageVersion {
+        confed_api::PageVersion {
             number: self.number.unwrap_or(1),
             author: self.author_id,
             when: self.created_at,

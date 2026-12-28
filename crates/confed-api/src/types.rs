@@ -406,7 +406,7 @@ pub enum ContentActivity {
 pub type CommentActivity = ContentActivity;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct VersionInfo {
+pub struct PageVersion {
     pub number: u32,
     pub author: Option<String>,
     pub when: Option<String>,

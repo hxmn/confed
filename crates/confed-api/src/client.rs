@@ -244,7 +244,7 @@ pub trait ConfluenceClient: Send + Sync {
 
     async fn search_cql(&self, cql: &str, limit: usize) -> ApiResult<Vec<SearchResult>>;
 
-    async fn get_page_versions(&self, id: &PageId, limit: usize) -> ApiResult<Vec<VersionInfo>>;
+    async fn get_page_versions(&self, id: &PageId, limit: usize) -> ApiResult<Vec<PageVersion>>;
     async fn get_page_at_version(&self, id: &PageId, version: u32) -> ApiResult<Page>;
 
     /// The administration half of the API, where this client has one: users,

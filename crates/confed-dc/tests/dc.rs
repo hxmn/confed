@@ -1521,7 +1521,7 @@ async fn the_move_probe_names_no_real_page_in_a_write() {
 #[tokio::test]
 async fn a_web_action_that_refuses_even_the_sessions_token_is_exit_9() {
     use confed_api::{ApiError, MovePosition};
-    let server = server_without_the_move_endpoint().await;
+    let server = server_without_move().await;
     mount_page_view(&server).await;
     Mock::given(method("POST"))
         .and(path("/confluence/pages/movepage.action"))
@@ -1543,7 +1543,7 @@ async fn a_web_action_that_refuses_even_the_sessions_token_is_exit_9() {
 
 /// The REST move endpoint is missing, as on Data Center: the target is read
 /// for its space and title, and the move goes to the web UI's action.
-async fn server_without_the_move_endpoint() -> MockServer {
+async fn server_without_move() -> MockServer {
     let server = MockServer::start().await;
     Mock::given(method("PUT"))
         .and(path("/confluence/rest/api/content/1002/move/append/2002"))
@@ -1584,7 +1584,7 @@ async fn mount_page_view(server: &MockServer) {
 async fn without_the_rest_endpoint_data_center_moves_through_the_web_action() {
     use confed_api::MovePosition;
     use wiremock::matchers::body_string_contains;
-    let server = server_without_the_move_endpoint().await;
+    let server = server_without_move().await;
     mount_page_view(&server).await;
     Mock::given(method("POST"))
         .and(path("/confluence/pages/movepage.action"))
@@ -1630,7 +1630,7 @@ async fn without_the_rest_endpoint_data_center_moves_through_the_web_action() {
 #[tokio::test]
 async fn a_move_task_that_fails_is_an_error_with_its_reason() {
     use confed_api::{ApiError, MovePosition};
-    let server = server_without_the_move_endpoint().await;
+    let server = server_without_move().await;
     mount_page_view(&server).await;
     Mock::given(method("POST"))
         .and(path("/confluence/pages/movepage.action"))
@@ -1660,7 +1660,7 @@ async fn a_move_task_that_fails_is_an_error_with_its_reason() {
 #[tokio::test]
 async fn a_web_action_that_lands_on_the_login_page_or_is_missing_is_said_plainly() {
     use confed_api::{ApiError, MovePosition};
-    let server = server_without_the_move_endpoint().await;
+    let server = server_without_move().await;
     Mock::given(method("POST"))
         .and(path("/confluence/pages/movepage.action"))
         .respond_with(
@@ -1680,7 +1680,7 @@ async fn a_web_action_that_lands_on_the_login_page_or_is_missing_is_said_plainly
         .unwrap_err();
     assert!(matches!(&err, ApiError::Auth(m) if m.contains("login page")), "{err:?}");
 
-    let missing = server_without_the_move_endpoint().await;
+    let missing = server_without_move().await;
     Mock::given(method("POST"))
         .and(path("/confluence/pages/movepage.action"))
         .respond_with(ResponseTemplate::new(404))

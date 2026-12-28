@@ -4,7 +4,7 @@
 //! writes, attachment upload, CQL search and page-at-version. One set of structs
 //! serves both.
 
-use super::{space_key_from_display_url, strip_highlight_markers, Id};
+use super::{display_url_space, strip_highlight_markers, Id};
 use crate::error::{ApiError, ApiResult};
 use crate::types::*;
 use serde::Deserialize;
@@ -123,8 +123,8 @@ pub struct Version {
 }
 
 impl Version {
-    pub fn into_domain(self) -> VersionInfo {
-        VersionInfo {
+    pub fn into_domain(self) -> PageVersion {
+        PageVersion {
             number: self.number.unwrap_or(1),
             author: self.by.and_then(|u| u.display_name.or(u.username)),
             when: self.when,
@@ -487,7 +487,7 @@ impl SearchResult {
             self.result_global_container
                 .as_ref()
                 .and_then(|c| c.display_url.as_deref())
-                .and_then(space_key_from_display_url)
+                .and_then(display_url_space)
         });
         let title = content
             .title
