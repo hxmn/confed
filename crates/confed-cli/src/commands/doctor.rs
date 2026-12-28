@@ -51,7 +51,6 @@ impl Check {
 pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
     let mut checks = Vec::new();
 
-    // --- local state ------------------------------------------------------
     if !ctx.has_workspace() {
         checks.push(Check::fail(
             "workspace",
@@ -73,7 +72,6 @@ pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
     let schema = ctx.workspace()?.state().get_meta("schema_version")?.unwrap_or_default();
     checks.push(Check::pass("state schema", format!("version {schema}")));
 
-    // --- .gitignore -------------------------------------------------------
     let gitignore = std::fs::read_to_string(root.join(".gitignore")).unwrap_or_default();
     let missing: Vec<&str> = workspace::IGNORED_FILES
         .iter()
@@ -92,7 +90,6 @@ pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
         });
     }
 
-    // --- credentials ------------------------------------------------------
     match ctx.session()? {
         None => checks.push(Check::fail("credentials", "no session stored; run `confed init`")),
         Some(session) => {
@@ -116,8 +113,6 @@ pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
                 }
             }
             if session.secret_backend == SecretBackend::Sqlite && keyring_available() {
-                // A keyring is here now, so the file store was a choice (or the
-                // keyring appeared later) — not something to warn about.
                 checks.push(Check::pass(
                     "credential store",
                     "the token is in .session.db (mode 0600), as chosen; \
@@ -140,10 +135,8 @@ pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
         checks.push(Check::warn("keyring", "no OS keyring on this machine"));
     }
 
-    // .session.db permissions are enforced on open; reaching here means they are fine.
     checks.push(Check::pass("session file permissions", "0600"));
 
-    // --- working tree -----------------------------------------------------
     let scan = worktree::scan(ctx.workspace()?)?;
     let tampered: Vec<&str> =
         scan.pages.iter().filter(|p| !p.tampering.is_empty()).map(|p| p.path.as_str()).collect();
@@ -190,7 +183,6 @@ pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
         None => checks.push(Check::warn("last fetch", "never fetched; run `confed fetch`")),
     }
 
-    // --- agent docs -------------------------------------------------------
     use crate::commands::agent_docs;
     let (missing_docs, stale_docs) = agent_docs::audit(&root);
     if missing_docs.is_empty() && stale_docs.is_empty() {
@@ -204,8 +196,6 @@ pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
             problems.push(format!("missing: {}", missing_docs.join(", ")));
         }
         for (name, stamped) in &stale_docs {
-            // The contract describes a confed that is no longer the one in the
-            // path, so an agent following it may be reading obsolete rules.
             problems.push(format!(
                 "{name} was written by {}, this is confed {}",
                 agent_docs::writer(stamped),
@@ -229,9 +219,6 @@ pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
         checks.push(check);
     }
 
-    // --- orphan inline markers --------------------------------------------
-    // Markers in a page that no comment claims, usually left behind when a
-    // comment was deleted. Harmless, but they pile up unseen.
     let mut orphaned: Vec<String> = Vec::new();
     for page in ctx.workspace()?.state().all_pages()? {
         let found = confed_core::sync::orphan_markers(ctx.workspace()?, &page.page_id)?;
@@ -252,10 +239,8 @@ pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
         ));
     }
 
-    // --- converter self-test ---------------------------------------------
     checks.push(converter_self_test());
 
-    // --- server -----------------------------------------------------------
     if args.offline {
         return Ok(report(ctx, checks));
     }
@@ -294,8 +279,6 @@ pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
     }
 
     let mut output = report(ctx, checks);
-    // When the server is all that failed, say why the way every other command
-    // does: 5 when it cannot be reached, 3 when it refuses the credential.
     let only_the_server = output.result["checks"]
         .as_array()
         .is_some_and(|c| c.iter().filter(|c| c["status"] == "fail").all(|c| c["name"] == "server"));
@@ -372,7 +355,6 @@ fn agent_rules_check(ws: &Workspace, fix: bool) -> Option<Check> {
         (None, _) if drift.is_empty() => return None,
         (None, _) => format!("rules are still in {}, and no rules page is set", drift.join(", ")),
         (Some(id), None) => {
-            // Nothing to copy yet, so nothing `--fix` could do about it.
             let fetched = ws.state().get_remote(id).ok().flatten().is_some_and(|r| !r.deleted);
             return Some(Check::warn(
                 NAME,

@@ -22,8 +22,6 @@ use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 const TOKEN: &str = "pat-token";
 const PERSONAL: &str = "~ff8081817a1b2c3d4e5f6071";
 
-// ------------------------------------------------------------ the fixture ---
-
 #[derive(Clone)]
 struct Page {
     title: String,
@@ -112,7 +110,6 @@ impl Confluence {
         world.spaces.insert("DOCS".into(), (500, "Documentation".into(), Some("1001".into())));
         world.spaces.insert("ENG".into(), (501, "Engineering".into(), Some("2001".into())));
         world.spaces.insert("OPS".into(), (502, "Operations".into(), Some("3001".into())));
-        // A personal space on a newer Data Center: keyed by its owner's user key.
         world.spaces.insert(PERSONAL.into(), (503, "Alice Ng".into(), Some("4001".into())));
         let mut page = |id: &str, title: &str, space: &str, parent: Option<&str>, body: &str| {
             world.pages.insert(
@@ -271,7 +268,6 @@ impl Respond for Confluence {
             .headers
             .get("authorization")
             .and_then(|v| v.to_str().ok())
-            // A personal access token, or a username with it (Basic).
             .is_some_and(|v| v == format!("Bearer {TOKEN}") || v.starts_with("Basic "));
         if !authed {
             return error(401, "not authenticated");
@@ -284,7 +280,6 @@ impl Respond for Confluence {
         if path.contains("/move/") || path.ends_with("movepage.action") {
             world.move_requests += 1;
         }
-        // A probe names a page or target that cannot exist: it cannot write.
         let form = if method == "POST" { parse_form(&req.body) } else { BTreeMap::new() };
         let sent: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
         let probe = path.ends_with("/move/append/0")
@@ -320,7 +315,6 @@ impl Respond for Confluence {
                 true => ok(json!({ "type": "group", "name": group })),
                 false => error(404, &format!("No group with name : {group}")),
             },
-            // As a server does: a group that does not exist has no members.
             ("GET", ["rest", "api", "group", group, "member"]) => ok(listing(
                 world.groups.get(*group).into_iter().flatten().map(|u| world.user(u)).collect(),
             )),
@@ -349,7 +343,6 @@ impl Respond for Confluence {
                 let Some(grants) = world.grants.get(*key) else {
                     return error(404, &format!("No space with key : {key}"));
                 };
-                // As a 9.1 server lists them: a user by userkey alone.
                 let subject = |who: &str| match who.split_once('/') {
                     Some(("group", name)) => json!({ "type": "group", "name": name }),
                     Some((_, user_key)) => json!({ "type": "user", "userKey": user_key }),
@@ -409,7 +402,6 @@ impl Respond for Confluence {
                 true => ok(world.space(key)),
                 false => error(404, &format!("No space with key : {key}")),
             },
-            // As a 9.5 server checks a new space: permission, then key, then name.
             ("POST", ["rest", "api", "space"] | ["rest", "api", "space", "_private"]) => {
                 let refuse = |status: u16, authorized: bool, message: &str| {
                     ResponseTemplate::new(status).set_body_json(json!({
@@ -448,12 +440,10 @@ impl Respond for Confluence {
                     },
                 );
                 world.created.push((key.clone(), segments.len() == 4));
-                // What the site gives every new space.
                 world.grants.insert(
                     key.clone(),
                     vec![("group/confluence-users".into(), "space".into(), "read".into())],
                 );
-                // The answer names the home page only as a link to it.
                 ok(json!({ "id": numeric, "key": key, "name": name, "type": "global",
                            "status": "current", "_expandable": { "homepage": "/rest/api/content/x" } }))
             }
@@ -506,8 +496,6 @@ impl Respond for Confluence {
                 if form["pageId"] == "0" {
                     return ResponseTemplate::new(200).set_body_string("<html>Page not found</html>");
                 }
-                // As a 9.5 server does: the new parent by title, the move
-                // started in the background, answered before it is done.
                 let id = form["pageId"].clone();
                 let (space, title) = (&form["spaceKey"], &form["targetTitle"]);
                 let Some(target) = world
@@ -635,8 +623,6 @@ async fn server() -> (MockServer, Confluence) {
     (server, confluence)
 }
 
-// ------------------------------------------------------- running the tool ---
-
 fn confed(dir: &Path, args: &[&str]) -> Command {
     let mut cmd = env::confed_command();
     cmd.arg("-C").arg(dir);
@@ -723,8 +709,6 @@ fn read(root: &Path, relative: &str) -> String {
         .unwrap_or_else(|e| panic!("reading {relative}: {e}"))
 }
 
-// ------------------------------------------------------------------ tests ---
-
 /// Sharing one credential must not sign a workspace in as somebody else: when
 /// the members hold different accounts, nothing is moved.
 #[tokio::test]
@@ -779,12 +763,10 @@ async fn adopt_registers_existing_workspaces_and_shares_their_credential() {
     clone_alone(root.path(), &server, "DOCS");
     clone_alone(root.path(), &server, "ENG");
 
-    // A dry run says what it would do and does nothing.
     let out = run(root.path(), &["instance", "adopt", "--dry-run", "--json"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     assert!(!root.path().join(".confed-instance.db").exists());
 
-    // …and with --move-credentials, exactly what would happen to them.
     let out = run(
         root.path(),
         &[
@@ -825,7 +807,6 @@ async fn adopt_registers_existing_workspaces_and_shares_their_credential() {
     assert_eq!(registered, ["DOCS", "ENG"]);
     assert_eq!(env["result"]["credentials"]["moved_from"], json!(["DOCS", "ENG"]));
 
-    // One credential, in the root; none left in the workspaces.
     assert!(root.path().join(".confed-instance-session.db").exists());
     for key in ["DOCS", "ENG"] {
         assert!(!root.path().join(key).join(".session.db").exists(), "{key} keeps no credential");
@@ -837,7 +818,6 @@ async fn adopt_registers_existing_workspaces_and_shares_their_credential() {
     }
     assert!(read(root.path(), "CLAUDE.md").contains("confed instance root"));
 
-    // Every workspace still works on its own, through the root's credential.
     let out = run(&root.path().join("ENG"), &["status", "--json"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let out = run(&root.path().join("ENG"), &["fetch", "--json"]);
@@ -882,7 +862,6 @@ async fn clone_takes_only_the_missing_spaces_and_a_second_run_does_nothing() {
     );
     assert_eq!(code(&out), 0, "{}", stderr(&out));
 
-    // A comma list excludes each key in it; one that names no space is said.
     let out = run(root.path(), &["instance", "clone", "--all", "--exclude", "OPS,NOPE", "--json"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let env = envelope(&out, "instance");
@@ -922,11 +901,9 @@ async fn status_reports_every_space_and_one_failing_space_is_exit_8() {
         assert_eq!(space["dir"], key);
         assert_eq!(space["ok"], true);
         assert_eq!(space["exit_code"], 0);
-        // The single-space result, as it is.
         assert!(space["result"]["pages"].is_array(), "{space}");
     }
 
-    // ENG's content now refuses this token; DOCS is unaffected.
     confluence.world().locked_out.push("ENG".into());
     let out = run(root.path(), &["instance", "status", "--fetch", "--json"]);
     assert_eq!(code(&out), 8, "{}", stderr(&out));
@@ -938,7 +915,6 @@ async fn status_reports_every_space_and_one_failing_space_is_exit_8() {
     assert_eq!(spaces[1]["exit_code"], 3);
     assert!(env["errors"][0]["message"].as_str().unwrap().starts_with("ENG: "));
 
-    // --space narrows it.
     let out = run(root.path(), &["instance", "status", "--space", "DOCS", "--fetch", "--json"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
 }
@@ -989,7 +965,6 @@ async fn a_dry_run_move_of_an_unpushed_file_moves_nothing() {
     assert!(draft.exists(), "a dry run moves nothing");
     assert!(!root.path().join("ENG/Draft.md").exists());
 
-    // A real run asks; unattended, only --yes answers.
     let out = run(root.path(), &["instance", "mv", src, "ENG:", "--json"]);
     assert_eq!(code(&out), 2, "{}", stderr(&out));
     assert!(draft.exists());
@@ -1126,7 +1101,6 @@ async fn a_page_tree_moves_to_another_space_and_both_end_clean() {
     );
     assert!(confluence.world().writes.is_empty(), "a dry run writes nothing");
 
-    // Without --yes, a run that cannot ask refuses.
     let out = run(root.path(), &["instance", "mv", src, dst, "--json"]);
     assert_eq!(code(&out), 2, "{}", stderr(&out));
 
@@ -1185,7 +1159,6 @@ async fn moves_that_cannot_be_made_are_refused_before_any_write() {
     let (server, confluence) = server().await;
     let root = instance_root(&server);
 
-    // The home page.
     let out = run(root.path(), &["instance", "mv", "1001", "ENG:", "--dry-run", "--json"]);
     assert_eq!(code(&out), 7, "{}", stderr(&out));
     assert!(envelope(&out, "instance")["errors"][0]["message"]
@@ -1193,7 +1166,6 @@ async fn moves_that_cannot_be_made_are_refused_before_any_write() {
         .unwrap()
         .contains("home page"));
 
-    // A dirty page in the subtree and a title the destination has, together.
     let week = root.path().join("DOCS/Team Handbook/Onboarding/Week One.md");
     let mut text = std::fs::read_to_string(&week).unwrap();
     text.push_str("\nUnpushed.\n");
@@ -1218,7 +1190,6 @@ async fn moves_that_cannot_be_made_are_refused_before_any_write() {
     assert!(message.contains("Week One.md: has local changes"), "{message}");
     assert!(message.contains(r#"title "Onboarding""#), "{message}");
 
-    // A lock held by a live process: this one, through the operating system.
     let held = std::fs::File::create(root.path().join("ENG/.confed.lock")).unwrap();
     held.lock().unwrap();
     let out = run(
@@ -1228,7 +1199,6 @@ async fn moves_that_cannot_be_made_are_refused_before_any_write() {
     assert_eq!(code(&out), 7, "{}", stderr(&out));
     drop(held);
 
-    // Bad arguments are exit 2.
     let out =
         run(root.path(), &["instance", "mv", "DOCS:Team Handbook/Policies.md", "DOCS:", "--json"]);
     assert_eq!(code(&out), 2, "{}", stderr(&out));
@@ -1244,7 +1214,6 @@ async fn single_space_commands_point_at_instance_mv_for_another_space() {
     let root = instance_root(&server);
     let docs = root.path().join("DOCS");
 
-    // `confed mv` into another workspace: exit 2, with the command to use.
     let out =
         run(&docs, &["mv", "Team Handbook/Policies.md", "../ENG/Engineering Home/Policies.md"]);
     assert_eq!(code(&out), 2, "{}", stderr(&out));
@@ -1252,7 +1221,6 @@ async fn single_space_commands_point_at_instance_mv_for_another_space() {
     assert!(err.contains("confed instance mv \"DOCS:Team Handbook/Policies.md\" \"ENG:Engineering Home/Policies.md\""), "{err}");
     assert!(docs.join("Team Handbook/Policies.md").exists());
 
-    // A parent_id in another space: push refuses the page, exit 7.
     let path = docs.join("Team Handbook/Policies.md");
     let text =
         std::fs::read_to_string(&path).unwrap().replace("parent_id: '1001'", "parent_id: '2001'");
@@ -1272,22 +1240,18 @@ async fn single_space_commands_point_at_instance_mv_for_another_space() {
 async fn an_interrupted_move_is_reported_and_resumed_to_the_same_end() {
     let (server, confluence) = server().await;
     let root = instance_root(&server);
-    // The move itself succeeds; rewriting one page's links afterwards does not.
     confluence.world().broken_updates.push("1004".into());
 
     let src = "DOCS:Team Handbook/Onboarding.md";
     let out = run(root.path(), &["instance", "mv", src, "ENG:", "-y", "-m", "move", "--json"]);
-    // Stopped part-way: a local state to finish, said with the way to finish it.
     assert_eq!(code(&out), 7, "{}", stderr(&out));
     let env = envelope(&out, "instance");
     let hint = env["errors"][0]["hint"].as_str().unwrap_or_default().to_string();
     assert!(hint.contains("confed instance resume mv-"), "{env}");
     assert_eq!(confluence.world().pages["1002"].space, "ENG", "the server moved");
 
-    // Every command keeps working, and doctor says what is unfinished.
     let out = run(&root.path().join("DOCS"), &["status", "--json"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
-    // …and at the root, instance status says what is unfinished too.
     let out = run(root.path(), &["instance", "status", "--json"]);
     let env = envelope(&out, "instance");
     assert!(env["warnings"].to_string().contains("unfinished move"), "{env}");
@@ -1303,7 +1267,6 @@ async fn an_interrupted_move_is_reported_and_resumed_to_the_same_end() {
     assert_eq!(journal["status"], "fail");
     assert!(journal["detail"].as_str().unwrap().contains("after `local_src_removed`"), "{journal}");
 
-    // Abort is too late now.
     let out = run(root.path(), &["instance", "abort", "--json"]);
     assert_eq!(code(&out), 7, "{}", stderr(&out));
 
@@ -1340,7 +1303,6 @@ async fn a_refused_move_changes_nothing_and_can_be_aborted() {
 
     let src = "DOCS:Team Handbook/Onboarding.md";
     let out = run(root.path(), &["instance", "mv", src, "ENG:", "-y", "--json"]);
-    // A permission, not the credential: 7, as every `no_permission`.
     assert_eq!(code(&out), 7, "{}", stderr(&out));
     let env = envelope(&out, "instance");
     assert_eq!(env["errors"][0]["kind"], json!("no_permission"), "{env}");
@@ -1349,7 +1311,6 @@ async fn a_refused_move_changes_nothing_and_can_be_aborted() {
     assert_eq!(confluence.world().pages["1002"].space, "DOCS");
     assert!(root.path().join("DOCS/Team Handbook/Onboarding.md").exists());
 
-    // A single-space command in either workspace says the move is unfinished.
     for key in ["DOCS", "ENG"] {
         let out = run(&root.path().join(key), &["status", "--json"]);
         let warnings = envelope(&out, "status")["warnings"].to_string();
@@ -1359,8 +1320,6 @@ async fn a_refused_move_changes_nothing_and_can_be_aborted() {
         );
     }
 
-    // The journal lists it; a newer confed's plan is refused; it can be
-    // discarded, with --yes as it is unfinished.
     let out = run(root.path(), &["instance", "journal", "--json"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let entries = envelope(&out, "instance")["result"]["entries"].clone();
@@ -1441,7 +1400,6 @@ async fn a_dry_run_on_a_server_that_cannot_move_is_exit_9() {
     assert!(message.contains("cannot move pages between spaces"), "{message}");
     assert!(confluence.world().writes.is_empty(), "{:?}", confluence.world().writes);
 
-    // whoami says the same when asked, without moving anything.
     let out = run(&root.path().join("DOCS"), &["whoami", "--probe-move", "--json"]);
     let env = envelope(&out, "whoami");
     assert_eq!(env["result"]["capabilities"]["move_between_spaces"], "unavailable");
@@ -1474,7 +1432,6 @@ async fn a_personal_space_is_cloned_under_its_owners_name_and_tables_line_up() {
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let table = String::from_utf8_lossy(&out.stdout).into_owned();
     let lines: Vec<&str> = table.lines().filter(|l| !l.trim().is_empty()).collect();
-    // Every row's second column starts where the heading's does.
     let name_at = lines[0].find("NAME").unwrap();
     for line in &lines[1..] {
         let key_end = line.find(' ').unwrap();
@@ -1523,11 +1480,9 @@ async fn a_server_whose_web_action_refuses_scripts_still_shows_the_whole_plan() 
     assert_eq!(error["code"], "UNSUPPORTED");
     assert!(error["hint"].as_str().unwrap().contains("confed instance pull"));
 
-    // Without --dry-run and without -y: still the server's answer, and the plan.
     let out = run(root.path(), &["instance", "mv", src, "ENG:", "--json"]);
     assert_eq!(code(&out), 9, "{}", stderr(&out));
 
-    // Other problems are not hidden behind it: they come first, with it.
     let out = run(root.path(), &["instance", "mv", "1001", "ENG:", "--dry-run", "--json"]);
     assert_eq!(code(&out), 7, "{}", stderr(&out));
     let message = envelope(&out, "instance")["errors"][0]["message"].as_str().unwrap().to_string();
@@ -1621,7 +1576,6 @@ async fn reordering_happens_on_the_server_or_not_at_all() {
         .iter()
         .any(|w| w == "PUT /rest/api/content/1004/move/before/1002"));
 
-    // Data Center without the REST route: the web action, as for a move.
     confluence.world().no_rest_move = true;
     let out = run(&docs, &with_push);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
@@ -1648,16 +1602,12 @@ async fn a_space_cloned_into_a_root_without_a_shared_credential_gets_its_own() {
 async fn doctor_says_unreachable_the_way_other_commands_do() {
     let (server, _) = server().await;
     let root = instance_root(&server);
-    // Nothing listens on the discard port. Another server than the session's
-    // is only used with a token of its own.
     let elsewhere = ["--base-url", "http://127.0.0.1:9", "--token", "t", "--json"];
     let out = run(&root.path().join("DOCS"), &[&["doctor"][..], &elsewhere].concat());
     assert_eq!(code(&out), 5, "{}", stderr(&out));
     let out = run(&root.path().join("DOCS"), &[&["status", "--fetch"][..], &elsewhere].concat());
     assert_eq!(code(&out), 5, "{}", stderr(&out));
 }
-
-// ------------------------------------------- several pages, URLs, locating ---
 
 /// A page added on the server after the clone: no workspace has it.
 fn add_page(confluence: &Confluence, id: &str, title: &str, space: &str, parent: &str) {
@@ -1741,13 +1691,11 @@ async fn several_sources_move_together_and_a_nested_one_is_refused() {
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     assert_eq!(envelope(&out, "instance")["result"]["roots"], json!(["1004", "1002"]), "as named");
 
-    // Week One is under Onboarding: naming both is a mistake, shown in the plan.
     let out = run(root.path(), &["instance", "mv", "1002", "1003", "ENG:", "--dry-run", "--json"]);
     assert_eq!(code(&out), 7, "{}", stderr(&out));
     let env = envelope(&out, "instance");
     assert_eq!(env["result"]["blocking"][0]["kind"], "nested_source");
 
-    // Pages from two spaces are two moves.
     let out = run(root.path(), &["instance", "mv", "1002", "2002", "OPS:", "--json"]);
     assert_eq!(code(&out), 2, "{}", stderr(&out));
     assert!(confluence.world().writes.is_empty());
@@ -1811,7 +1759,6 @@ async fn a_destination_given_by_url_and_not_pulled_yet_is_pulled_alone() {
     assert!(!root.path().join("ENG/Engineering Home/Unrelated.md").exists(), "only what it needs");
     assert!(confluence.world().writes.is_empty());
 
-    // Another server's URL is not a page of this instance.
     let out = run(
         root.path(),
         &[
@@ -1841,7 +1788,6 @@ async fn locate_and_tree_name_pages_by_id_url_and_path() {
     assert_eq!(pages[0]["state"], "unchanged");
     assert_eq!(pages[1]["page_id"], "1003");
 
-    // Not pulled anywhere: offline, not found; with --remote, where it is.
     let out = run(root.path(), &["instance", "locate", "2003", "--json"]);
     assert_eq!(code(&out), 6, "{}", stderr(&out));
     let out = run(root.path(), &["instance", "locate", "2003", "--remote", "--json"]);
@@ -1896,7 +1842,6 @@ async fn status_summarizes_and_select_prints_just_what_is_asked() {
     let selected: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(selected, json!([true, true]));
 
-    // A filter keeps the elements that match; an object keeps its keys.
     let select = |path: &str| -> Value {
         let out = run(root.path(), &["instance", "status", "--summary", "--select", path]);
         assert_eq!(code(&out), 0, "{path}: {}", stderr(&out));
@@ -1905,7 +1850,6 @@ async fn status_summarizes_and_select_prints_just_what_is_asked() {
     assert_eq!(select("spaces[space_key=ENG].dir"), json!(["ENG"]));
     assert_eq!(select("spaces.0.result.counts_by_state.*"), json!({ "unchanged": 4 }));
 
-    // One that cannot be read is exit 2, in the envelope, before anything runs.
     let out = run(root.path(), &["instance", "status", "--select", "spaces[space_key=ENG"]);
     assert_eq!(code(&out), 2, "{}", stderr(&out));
     let env = envelope(&out, "instance");
@@ -1991,8 +1935,6 @@ async fn several_trees_move_one_after_the_other_through_the_web_action() {
     }
 }
 
-// -------------------------------------------------------- creating spaces ---
-
 /// The kinds in an envelope's `errors`, in order.
 fn kinds(env: &Value) -> Vec<String> {
     env["errors"]
@@ -2047,7 +1989,6 @@ async fn a_new_space_is_created_cloned_registered_and_listed_after_a_dry_run() {
     assert_eq!(notes["space_key"], "NOTES");
     assert_eq!(notes["result"]["clean"], true, "{notes}");
 
-    // A private space goes to `_private`; --no-clone leaves the root alone.
     let out = run(
         root.path(),
         &["instance", "create", "PRIV", "--name", "Private", "--private", "--no-clone", "--json"],
@@ -2096,7 +2037,6 @@ async fn a_taken_key_and_a_missing_permission_are_exit_7_each_with_its_kind() {
     assert_eq!(kinds(&envelope(&out, "instance")), ["key_taken", "no_permission"]);
     assert_eq!(confluence.world().writes.len(), writes, "dry runs write nothing");
 
-    // For real, the server's refusal is read the same way.
     let out = run(root.path(), &["instance", "create", "NEW", "--name", "X", "-y", "--json"]);
     assert_eq!(code(&out), 7, "{}", stderr(&out));
     let env = envelope(&out, "instance");
@@ -2104,7 +2044,6 @@ async fn a_taken_key_and_a_missing_permission_are_exit_7_each_with_its_kind() {
     assert!(env["errors"][0]["message"].as_str().unwrap().contains("Create Space"));
     assert!(!root.path().join("NEW").exists());
 
-    // A taken key is refused before anything is sent.
     confluence.world().no_create_permission = false;
     let out = run(root.path(), &["instance", "create", "OLD", "--name", "X", "-y", "--json"]);
     assert_eq!(code(&out), 7);
@@ -2132,7 +2071,6 @@ async fn a_bad_key_or_a_missing_name_is_exit_2_before_the_server_is_asked() {
         let text = format!("{} {}", env["errors"][0]["message"], env["errors"][0]["hint"]);
         assert!(text.contains(says), "{args:?}: {text}");
     }
-    // A long key is refused with the flavor's limit.
     let long = "A".repeat(256);
     let out = run(root.path(), &["instance", "create", &long, "--name", "X", "--json"]);
     assert_eq!(code(&out), 2);
@@ -2144,7 +2082,6 @@ async fn a_bad_key_or_a_missing_name_is_exit_2_before_the_server_is_asked() {
 async fn a_clone_that_fails_after_the_create_says_so_and_instance_clone_finishes_it() {
     let (server, confluence) = server().await;
     let root = instance_root(&server);
-    // The new space's content refuses this token, so the clone fails.
     confluence.world().locked_out.push("NOTES".into());
 
     let out = run(root.path(), &["instance", "create", "NOTES", "--name", "Notes", "-y", "--json"]);
@@ -2158,7 +2095,6 @@ async fn a_clone_that_fails_after_the_create_says_so_and_instance_clone_finishes
     assert!(error["hint"].as_str().unwrap().contains("confed instance clone NOTES"), "{error}");
     assert_eq!(confluence.world().created.len(), 1);
 
-    // Asked again, the create refuses: the key is now taken.
     let out = run(root.path(), &["instance", "create", "NOTES", "--name", "Notes", "--json"]);
     assert_eq!(code(&out), 7);
 
@@ -2204,8 +2140,6 @@ async fn space_create_only_creates_the_space() {
     assert_eq!(kinds(&envelope(&out, "space")), ["key_taken"]);
 }
 
-// --------------------------------------------------------- administration ---
-
 #[tokio::test]
 async fn admin_runs_at_the_root_with_the_shared_credential() {
     let (server, _) = server().await;
@@ -2247,14 +2181,12 @@ async fn perms_at_the_root_take_the_space_as_a_flag_or_a_target_and_say_when_non
         assert_eq!(value["result"]["permissions"].as_array().unwrap().len(), 6, "{args:?}");
     }
 
-    // A space that is not cloned here is a space all the same.
     let out = run(root.path(), &["admin", "perms", "list", "OPS:", "--json"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     assert_eq!(envelope(&out, "admin")["result"]["permissions"].as_array().unwrap().len(), 1);
     let out = run(root.path(), &["admin", "perms", "list", "NOSUCH:", "--json"]);
     assert_eq!(code(&out), 6, "{}", stderr(&out));
 
-    // No space named: said as such, before the server is asked anything.
     let before = server.received_requests().await.unwrap().len();
     for args in [
         &["admin", "perms", "list", "--json"][..],
@@ -2268,7 +2200,6 @@ async fn perms_at_the_root_take_the_space_as_a_flag_or_a_target_and_say_when_non
     }
     assert_eq!(server.received_requests().await.unwrap().len(), before);
 
-    // The subject and the space, in either order.
     for args in [
         &["admin", "perms", "grant", "group:docs-readers", "ENG:", "--op", "space:read"][..],
         &["admin", "perms", "grant", "ENG:", "group:docs-readers", "--op", "comment:create"],
@@ -2289,7 +2220,6 @@ async fn listings_are_narrowed_by_the_command_not_by_a_script() {
         envelope(&out, "admin")["result"].clone()
     };
 
-    // One subject's permissions.
     let team = result(&["admin", "perms", "list", "DOCS:", "--subject", "group:docs-team"]);
     assert_eq!(team["subject"], "group:docs-team");
     let operations: Vec<&str> = team["permissions"]
@@ -2301,7 +2231,6 @@ async fn listings_are_narrowed_by_the_command_not_by_a_script() {
         .collect();
     assert_eq!(operations, ["space:read", "page:create", "comment:create"]);
 
-    // One entry per subject, each named as a command takes it.
     let compact = result(&["admin", "perms", "list", "DOCS:", "--compact"]);
     assert!(compact.get("permissions").is_none(), "{compact}");
     let subjects = compact["subjects"].as_array().unwrap();
@@ -2316,7 +2245,6 @@ async fn listings_are_narrowed_by_the_command_not_by_a_script() {
     assert_eq!(subjects[2]["name"], "Alice Ng");
     assert_eq!(subjects[2]["id"], "ff80a1");
 
-    // A user is asked for by username, and both narrow together.
     let alice =
         result(&["admin", "perms", "list", "DOCS:", "--subject", "user:alice.ng", "--compact"]);
     assert_eq!(alice["subjects"].as_array().unwrap().len(), 1);
@@ -2324,7 +2252,6 @@ async fn listings_are_narrowed_by_the_command_not_by_a_script() {
     let nobody = result(&["admin", "perms", "list", "DOCS:", "--subject", "group:docs-readers"]);
     assert_eq!(nobody["permissions"], json!([]));
 
-    // …and --select reads the rest out of it.
     let out = run(
         root.path(),
         &[
@@ -2345,7 +2272,6 @@ async fn listings_are_narrowed_by_the_command_not_by_a_script() {
     assert!(human.contains("user:alice.ng (Alice Ng)"), "{human}");
     assert!(human.contains("space:read page:create comment:create"), "{human}");
 
-    // Groups by a part of their name, in any letter case.
     let groups = result(&["admin", "group", "list", "--match", "DOCS"]);
     assert_eq!(
         groups["groups"],
@@ -2412,7 +2338,6 @@ async fn a_change_reports_what_it_came_to() {
         envelope(&out, "admin")["result"].clone()
     };
 
-    // A grant and a revoke: everything the subject holds afterwards.
     let readers = "group:docs-readers";
     let granted =
         result(&["perms", "grant", readers, "DOCS:", "--op", "space:read,comment:create"]);
@@ -2426,8 +2351,6 @@ async fn a_change_reports_what_it_came_to() {
     let alice = result(&["perms", "grant", "user:alice.ng", "DOCS:", "--op", "page:delete"]);
     assert_eq!(alice["held"], json!(["space:administer", "page:delete"]));
 
-    // Members: who was added, who was in already, who nobody knows, and who
-    // is in the group now. The unknown one stops nobody else.
     let out = admin(&["group", "add", "docs-readers", "alice.ng", "carol", "nobody"]);
     assert_eq!(code(&out), 8, "{}", stderr(&out));
     let env = envelope(&out, "admin");
@@ -2450,8 +2373,6 @@ async fn a_change_reports_what_it_came_to() {
     assert_eq!(env["result"]["unknown_users"], json!(["nobody"]));
     assert_eq!(env["result"]["members"], json!([]));
 
-    // Alone, an unknown user or group is the command's own failure, and a
-    // group that does not exist is found out before anything is sent.
     let out = admin(&["group", "add", "docs-readers", "nobody"]);
     assert_eq!(code(&out), 6, "{}", stderr(&out));
     assert_eq!(kinds(&envelope(&out, "admin")), ["unknown_user"]);
@@ -2468,7 +2389,6 @@ async fn a_group_is_created_with_the_members_of_another() {
     let admin =
         |args: &[&str]| run(root.path(), &[&["admin", "group"], args, &["--json"]].concat());
 
-    // A dry run reads who would be added and sends nothing.
     let out = admin(&["create", "notes-team", "--members-from", "docs-team", "--dry-run"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let plan = envelope(&out, "admin")["result"].clone();
@@ -2488,8 +2408,6 @@ async fn a_group_is_created_with_the_members_of_another() {
     assert_eq!(usernames(&made["members"]), ["alice.ng", "bob.lee"], "read back from the server");
     assert_eq!(confluence.world().groups["notes-team"], ["alice.ng", "bob.lee"]);
 
-    // A source that is not there stops it before the group is made, and a
-    // group that is there already says how to add to it instead.
     let out = admin(&["create", "other-team", "--members-from", "nosuch"]);
     assert_eq!(code(&out), 6, "{}", stderr(&out));
     assert!(!confluence.world().groups.contains_key("other-team"));
@@ -2507,7 +2425,6 @@ async fn a_group_is_created_with_the_members_of_another() {
     assert_eq!(added["users"], json!(["carol"]));
     assert_eq!(usernames(&added["members"]), ["alice.ng", "bob.lee", "carol"]);
 
-    // Run again, it has nothing left to do and says so.
     let out = admin(&["add", "notes-team", "--members-from", "docs-team"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let again = envelope(&out, "admin")["result"].clone();
@@ -2533,7 +2450,6 @@ async fn one_subjects_permissions_are_copied_to_another_space_and_read_back() {
         "group:notes-team",
     ];
 
-    // Whoever --as names has to be there: nothing is granted to nobody.
     let out = copy(&renamed);
     assert_eq!(code(&out), 6, "{}", stderr(&out));
     let env = envelope(&out, "admin");
@@ -2548,7 +2464,6 @@ async fn one_subjects_permissions_are_copied_to_another_space_and_read_back() {
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let writes = confluence.world().writes.len();
 
-    // A dry run reads both spaces and says what it would grant.
     let out = copy(&[&renamed[..], &["--dry-run"]].concat());
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let plan = envelope(&out, "admin")["result"].clone();
@@ -2576,7 +2491,6 @@ async fn one_subjects_permissions_are_copied_to_another_space_and_read_back() {
     );
     assert_eq!(done["skipped"], json!([]));
 
-    // Again: all of it is there already, and nothing is sent.
     let writes = confluence.world().writes.len();
     let out = copy(&renamed);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
@@ -2588,7 +2502,6 @@ async fn one_subjects_permissions_are_copied_to_another_space_and_read_back() {
     assert_eq!(again["held"], json!(team));
     assert_eq!(confluence.world().writes.len(), writes);
 
-    // What cannot be copied says why, each with its kind.
     for (args, exit, kind) in [
         (
             &["--from", "DOCS", "--to", "ENG", "--subject", "group:docs-readers"][..],
@@ -2645,9 +2558,6 @@ async fn every_grant_of_a_space_is_copied_and_one_that_fails_stops_no_other() {
     assert!(ops.contains(&("anonymous".into(), "space".into(), "read".into())), "{ops:?}");
     assert_eq!(ops.len(), 6, "what OPS granted already stays, once: {ops:?}");
 
-    // A group that was deleted and a user nobody knows any more still hold
-    // permissions in the source. The first fails, the second is skipped, and
-    // everybody else is copied.
     {
         let mut world = confluence.world();
         let grants = world.grants.get_mut("DOCS").unwrap();
@@ -2684,7 +2594,6 @@ async fn a_new_space_takes_another_spaces_permissions_in_the_same_command() {
     let mapped = ["--permissions-from", "DOCS", "--map", "group:docs-team=group:notes-team"];
     let team = ["space:read", "page:create", "comment:create"];
 
-    // What the copy needs is checked before the space exists.
     for (args, kind) in [
         (&mapped[..], "unknown_group"),
         (
@@ -2701,7 +2610,6 @@ async fn a_new_space_takes_another_spaces_permissions_in_the_same_command() {
     assert!(confluence.world().created.is_empty());
     assert!(confluence.world().writes.is_empty(), "{:?}", confluence.world().writes);
 
-    // A dry run: the group it would make, and what it would grant.
     let out = create(&[&mapped[..], &["--create-groups", "--dry-run"]].concat());
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let plan = envelope(&out, "instance")["result"].clone();
@@ -2719,7 +2627,6 @@ async fn a_new_space_takes_another_spaces_permissions_in_the_same_command() {
     );
     assert!(confluence.world().writes.is_empty(), "{:?}", confluence.world().writes);
 
-    // The whole task, in one command.
     let out = create(&[&mapped[..], &["--create-groups", "-y"]].concat());
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let done = envelope(&out, "instance")["result"].clone();
@@ -2737,7 +2644,6 @@ async fn a_new_space_takes_another_spaces_permissions_in_the_same_command() {
         json!({ "from": "group:docs-team", "subject": "group:notes-team", "ok": true,
                 "granted": team, "already_granted": [], "held": team })
     );
-    // What the new space grants by default is there already, and stays.
     assert_eq!(permissions["copied"][0]["subject"], "group:confluence-users");
     assert_eq!(permissions["copied"][0]["already_granted"], json!(["space:read"]));
     let world = confluence.world();
@@ -2750,7 +2656,6 @@ async fn a_new_space_takes_another_spaces_permissions_in_the_same_command() {
 async fn permissions_that_fail_after_the_create_say_so_and_perms_copy_finishes_them() {
     let (server, confluence) = server().await;
     let root = instance_root(&server);
-    // A group that was deleted still holds a permission in the source.
     confluence.world().grants.get_mut("DOCS").unwrap().push((
         "group/gone-team".into(),
         "page".into(),
@@ -2782,7 +2687,6 @@ async fn permissions_that_fail_after_the_create_say_so_and_perms_copy_finishes_t
         env["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap()).collect::<String>();
     assert!(warning.contains("confed admin perms copy --from DOCS --to NOTES"), "{warning}");
 
-    // Finishing it grants nothing twice.
     confluence.world().groups.insert("gone-team".into(), Vec::new());
     let writes = confluence.world().writes.len();
     let out =
@@ -2803,7 +2707,6 @@ async fn doctor_fix_writes_the_administration_section_and_its_examples_run() {
     let (server, _) = server().await;
     let root = instance_root(&server);
 
-    // A root whose contract was written by an older confed.
     let path = root.path().join("CLAUDE.md");
     std::fs::write(&path, "<!-- confed:agent-docs version=0.0.1 -->\n# confed instance root\n")
         .unwrap();
@@ -2817,7 +2720,6 @@ async fn doctor_fix_writes_the_administration_section_and_its_examples_run() {
     assert!(guide.contains("--select 'spaces.*.result.clean'"), "quoted, for zsh");
     assert!(!guide.contains("--select spaces"), "never unquoted");
 
-    // What it tells an agent to type works as written, here at the root.
     let select = |args: &[&str]| -> Value {
         let out = run(root.path(), args);
         assert_eq!(code(&out), 0, "{args:?}: {}", stderr(&out));
@@ -2887,7 +2789,6 @@ async fn a_space_and_a_group_like_anothers_take_three_calls_that_confirm_themsel
     assert_eq!(perms["copied"][0]["granted"], held);
     assert_eq!(perms["copied"][0]["held"], held);
 
-    // The server agrees with what the three results said.
     let world = confluence.world();
     assert_eq!(world.groups["notes-team"], ["alice.ng", "bob.lee"]);
     let granted: Vec<String> = world.grants["NOTES"]

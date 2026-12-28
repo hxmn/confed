@@ -27,8 +27,7 @@ pub async fn run(ctx: &mut Context, args: &RestoreArgs) -> Result<Output> {
     let text =
         std::fs::read_to_string(&abs).map_err(|e| ConfedError::io(format!("reading {path}"), e))?;
     let mut file = confed_core::frontmatter::parse(&text, &path)?;
-    // The text and the title of that version; the managed block stays the
-    // file's, so the restore is a change on top of what it is based on.
+    // A restore is a local change on top of the current base (ADR-0013#d53)
     file.frontmatter.title = page.summary.title.clone();
     file.marks.retain(|m| m.id.is_new());
     file.set_body(markdown);

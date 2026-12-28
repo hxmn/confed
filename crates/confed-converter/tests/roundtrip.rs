@@ -60,7 +60,6 @@ fn markdown_rendering_is_idempotent() {
 fn generated_storage_is_always_well_formed() {
     for f in corpus::load() {
         let c = storage_to_markdown(&f.storage, &corpus::options()).unwrap();
-        // `markdown_to_storage` validates internally and errors if not.
         markdown_to_storage(&c.markdown, &corpus::options())
             .unwrap_or_else(|e| panic!("{}: {e}", f.name));
     }

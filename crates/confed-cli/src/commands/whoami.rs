@@ -16,8 +16,7 @@ pub async fn run(ctx: &mut Context, args: &crate::cli::WhoamiArgs) -> Result<Out
     if let Some(email) = &user.email {
         let _ = writeln!(human, "  email       {email}");
     }
-    // Only Data Center says (anonymously, from its applinks manifest); its
-    // inline comments rely on an API that may change between releases.
+    // Only Data Center reports its version (SPEC-0001#s21)
     let server_version = client.server_version().await.ok().flatten();
     let _ = writeln!(
         human,
@@ -32,8 +31,7 @@ pub async fn run(ctx: &mut Context, args: &crate::cli::WhoamiArgs) -> Result<Out
         if caps.inline_comment_create { "create + resolve" } else { "read only" }
     );
 
-    // Only when asked: it is a move request against a real page, under a
-    // target that cannot exist, so nothing moves — but it is a write request.
+    // The probe is a write request, so it runs only when asked (ADR-0013#d60)
     let moves = if args.probe_move {
         let moves = match crate::commands::doctor::probe_page(ctx) {
             Some(page) => client.probe_move(&page).await.unwrap_or(confed_api::Probe::Unknown),
@@ -45,7 +43,6 @@ pub async fn run(ctx: &mut Context, args: &crate::cli::WhoamiArgs) -> Result<Out
         None
     };
 
-    // Record that these credentials worked, for `doctor`.
     if let Ok(Some((store, _))) = ctx.session_store() {
         let _ = store.mark_verified();
     }

@@ -113,7 +113,6 @@ fn usage_error(error: clap::Error) -> std::process::ExitCode {
         .unwrap_or("could not read the command line")
         .trim_start_matches("error: ")
         .to_string();
-    // The command it was meant to be, as far as there is one.
     let known = Cli::command();
     let command = args
         .iter()
@@ -131,7 +130,6 @@ fn usage_error(error: clap::Error) -> std::process::ExitCode {
 fn run(cli: Cli, views: Views) -> Result<Output> {
     let Cli { global, command } = cli;
 
-    // These describe the binary itself: no config, no workspace, no network.
     match &command {
         Command::Completion(args) => return commands::completion::run(args),
         Command::Commands(args) => return commands::command_tree::run(args),
@@ -150,8 +148,6 @@ fn run(cli: Cli, views: Views) -> Result<Output> {
 /// the middle of it: `status`, `pull` and `push` there say so, and how to
 /// finish it, since running them meanwhile is what could strand the move.
 fn unfinished_move_warning(ctx: &Context, command: &Command) -> Option<String> {
-    // At the root, `instance status`, `pull` and `push` touch every space a
-    // move may be in the middle of.
     if let Command::Instance(command) = command {
         if !matches!(
             command,
@@ -244,7 +240,6 @@ fn stale_instance_guides(ctx: &Context, command: &cli::InstanceCommand) -> Optio
 }
 
 fn run_in(mut ctx: Context, command: Command, views: Views) -> Result<Output> {
-    // Purely local commands never touch the network or the keyring.
     match &command {
         Command::Config(args) => return commands::config::run(&mut ctx, args, views.pick_page),
         Command::Status(args) if !args.fetch => return commands::status::run(&mut ctx, args),
@@ -263,13 +258,12 @@ fn run_in(mut ctx: Context, command: Command, views: Views) -> Result<Output> {
         _ => {}
     }
 
-    // The TUI owns its own runtime: its event loop is synchronous and hands work
-    // to tokio, rather than being driven by it.
+    // The TUI owns its runtime: its event loop is synchronous (ADR-0013#d63)
     if matches!(command, Command::Tui) {
         return (views.tui)(ctx);
     }
 
-    // Credentials are read here, outside the runtime: the OS keyring blocks.
+    // The OS keyring blocks, so credentials are read outside the runtime (ADR-0013#d64)
     let mut prepared_instance = None;
     let prepared_init = match &command {
         Command::Init(args) => Some(commands::init::prepare(&mut ctx, args)?),
@@ -283,8 +277,7 @@ fn run_in(mut ctx: Context, command: Command, views: Views) -> Result<Output> {
             None
         }
         _ => {
-            // A credential is read only by a command that will use one. Any
-            // other loads it itself, should it turn out to need the server.
+            // Only a command that will use a credential reads one (ADR-0013#d65)
             if needs_credentials(&command) {
                 ctx.preload_credentials()?;
             }
@@ -302,8 +295,6 @@ fn run_in(mut ctx: Context, command: Command, views: Views) -> Result<Output> {
         watch_interrupts(graceful);
         dispatch(ctx, command, prepared_init, prepared_instance).await
     })?;
-    // Stopped by Ctrl-C between pages: the outcome lists what was done, and
-    // the exit code says it is not all.
     if graceful && confed_core::interrupt::requested() {
         let mut output = output.warn(
             "interrupted: stopped after the page in hand; what is listed was done, and running \
@@ -326,7 +317,6 @@ fn needs_credentials(command: &Command) -> bool {
             *push
         }
         Command::Comment(C::List { refresh, .. }) => *refresh,
-        // Formats a URL; nothing is asked of the server.
         Command::Open(_) => false,
         _ => true,
     }
@@ -427,7 +417,6 @@ fn init_tracing(global: &GlobalArgs) {
         (Some(explicit), _, _) => EnvFilter::new(explicit.clone()),
         (None, true, _) => EnvFilter::new("error"),
         (None, false, 0) => EnvFilter::new("warn"),
-        // Targets match by prefix: `confed` covers every confed crate.
         (None, false, 1) => EnvFilter::new("confed=info"),
         (None, false, 2) => EnvFilter::new("confed=debug"),
         (None, false, _) => EnvFilter::new("trace"),
@@ -447,7 +436,6 @@ mod tests {
 
     #[test]
     fn exit_codes_leave_the_process_with_the_documented_number() {
-        // A sanity check that the cast in main preserves the contract.
         for code in [
             ExitCode::Ok,
             ExitCode::Usage,

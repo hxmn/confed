@@ -33,7 +33,6 @@ async fn whoami_space_clone_and_teardown() {
     let dir = tempfile::tempdir().unwrap();
 
     let out = confed(&site, dir.path(), &["whoami", "--json"]);
-    // An expired or revoked token says so, rather than failing every test on.
     assert_ne!(
         code(&out),
         3,
@@ -134,7 +133,6 @@ async fn init_stores_the_token_from_a_flag_or_the_environment() {
             assert_eq!(mode & 0o777, 0o600, ".session.db is the owner's only");
         }
 
-        // Stored: nothing in the environment from here on.
         let out = confed_bare(&ws, &[], &["whoami", "--json"]);
         assert_eq!(code(&out), 0, "whoami from the stored token ({name}): {}", stderr(&out));
         let out = confed_bare(&ws, &[], &["doctor", "--json"]);
@@ -161,7 +159,6 @@ async fn init_refusals_exit_as_documented() {
     let http = site.base_url.replacen("https://", "http://", 1);
     let wiki = site.base_url.as_str();
     let (user, token) = (site.user.as_str(), site.token.as_str());
-    // (what, base URL, user, token, space, exit code, said in the error)
     let cases = [
         ("no /wiki", root.as_str(), user, token, "DOCS", 2, "/wiki"),
         ("http", http.as_str(), user, token, "DOCS", 2, "https://"),
@@ -227,7 +224,7 @@ async fn sweep() {
             }
         }
         match page["_links"]["next"].as_str() {
-            // `next` is a path from the site's root, `/wiki/api/v2/…`.
+            // `next` is a path from the site's root (SPEC-0001#s87)
             Some(next) => path = next.trim_start_matches("/wiki/").to_string(),
             None => break,
         }

@@ -70,7 +70,6 @@ async fn a_delete_retried_after_a_gateway_error_and_found_gone_succeeded() {
         .await;
     http(&server).delete("rest/api/content/1001").await.expect("deleted by the first attempt");
 
-    // A 404 at the first attempt is still a 404.
     let server = MockServer::start().await;
     Mock::given(method("DELETE"))
         .respond_with(ResponseTemplate::new(404).set_body_string("no such page"))
@@ -273,7 +272,6 @@ async fn the_credential_never_leaves_the_configured_host() {
 /// chain, and still names the cause in its own message, for whoever prints it.
 #[tokio::test]
 async fn a_network_error_keeps_its_source() {
-    // Nothing listens on port 1.
     let http = Http::new("http://127.0.0.1:1", Auth::None, 1)
         .unwrap()
         .with_policy(RetryPolicy { max_attempts: 1, ..RetryPolicy::immediate() });

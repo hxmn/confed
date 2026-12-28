@@ -22,8 +22,7 @@ fn move_locally(ctx: &mut Context, args: &MvArgs) -> Result<Planned> {
     }
     let page_id = ctx.resolve_page(&args.source)?;
 
-    // Order among siblings lives only on the server, and a push does not
-    // carry it: it is made there, now, or not at all.
+    // Sibling order lives only on the server (SPEC-0001#s18)
     let reorder = args.before.is_some() || args.after.is_some() || args.position.is_some();
     if reorder && !args.push {
         return Err(ConfedError::usage_with_hint(
@@ -36,8 +35,6 @@ fn move_locally(ctx: &mut Context, args: &MvArgs) -> Result<Planned> {
     let moved = match &args.destination {
         Some(destination) => {
             let target = ctx.workspace_path(destination);
-            // `mv <page> <dir>/`, or an existing folder: into it, under the
-            // name it has, as mv(1) moves a file.
             let into = destination.ends_with('/')
                 || destination.ends_with('\\')
                 || (!target.ends_with(".md") && ws.absolute(&target).is_dir());
@@ -122,7 +119,6 @@ pub async fn run_and_push(ctx: &mut Context, args: &MvArgs) -> Result<Output> {
     }
     let pushed = !outcome.pushed.is_empty() || !outcome.created.is_empty();
     let mut reordered = false;
-    // `--position` counts from the server's order as it is now.
     let sibling = match (args.position, &planned.sibling) {
         (Some(index), Some(_)) => {
             let ws = ctx.workspace()?;
@@ -193,8 +189,6 @@ fn reorder_target(ctx: &Context, page_id: &str, args: &MvArgs) -> Result<Option<
     }
     let Some(index) = args.position else { return Ok(None) };
     let own_parent = parent_of(page_id)?;
-    // At the top of the space, a page in a folder is no sibling: it shows no
-    // parent page, but before or after it is inside its folder.
     let contained = confed_core::sync::contained_pages(ws)?;
     let listed: Vec<Listed> = ws
         .state()

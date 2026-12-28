@@ -159,8 +159,6 @@ async fn inline_comments_land_on_the_occurrence_asked_for() {
     );
     ok(&site, &ws, &["pull"]);
     let text = read(&file);
-    // The paragraph the second comment is on, mark and all. (A mark at a
-    // line's start is written one character in: `R<!--c …-->epeated`.)
     let edited: String =
         text.split_inclusive('\n').filter(|line| !line.contains("On the last words.")).collect();
     assert_eq!(edited.matches("epeated words.").count(), 1, "one paragraph gone:\n{edited}");
@@ -205,9 +203,7 @@ async fn a_comment_someone_else_adds_is_found_by_the_next_fetch() {
     assert!(status < 300, "{status} {made}");
     assert_eq!(raw.version(&id).await, version, "a comment leaves the page's version alone");
 
-    // Cloud's search index takes a while to see a new comment — from 12 s
-    // to over three minutes, seen 2026-12-01; each fetch reaches back 15
-    // minutes past its last check for that, so a later one finds it.
+    // Cloud's index can take minutes to show a new comment (SPEC-0001#s88)
     let started = std::time::Instant::now();
     let mut seen = false;
     while !seen && started.elapsed() < std::time::Duration::from_secs(600) {

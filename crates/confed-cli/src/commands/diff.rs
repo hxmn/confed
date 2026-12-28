@@ -129,14 +129,10 @@ fn collect(ctx: &Context, args: &DiffArgs, against_remote: bool) -> Result<Vec<P
         }
         let Some(base_record) = base.iter().find(|b| b.page_id == page_id) else { continue };
 
-        // The same context the file on disk was rendered with. Anything less —
-        // no resolved people, no page links — re-renders the base differently
-        // and reports changes the user never made.
+        // Any other context would report changes the user never made (ADR-0013#d34)
         let convert_opts = confed_core::sync::page_convert_options(ws, &local.path)?;
 
-        // The file is what pull wrote: `status` calls it unchanged, and so
-        // does diff. Rendering the base again can come out differently — a
-        // table padded otherwise — and that is not a change anyone made.
+        // Rendering the base again can differ without anyone's edit (ADR-0013#d35)
         if !against_remote && !args.base && local.file.matches_hash(&base_record.markdown_hash) {
             continue;
         }
@@ -149,8 +145,6 @@ fn collect(ctx: &Context, args: &DiffArgs, against_remote: bool) -> Result<Vec<P
             ("base", render_side(&base_record.storage_body, &convert_opts, args)?)
         };
 
-        // --base adds what the *server* changed since the same base, so both
-        // sides of a divergence are visible next to each other.
         let remote_hunks = if args.base {
             match remote.iter().find(|r| r.page_id == page_id) {
                 Some(remote_page) => {
@@ -166,8 +160,6 @@ fn collect(ctx: &Context, args: &DiffArgs, against_remote: bool) -> Result<Vec<P
         };
 
         let right_text = if args.storage {
-            // What push would actually upload, laid out as `storage.xml` is,
-            // so the diff is of the blocks that change, not of one long line.
             laid_out(&build_push_storage(base_record, &local.file.marked_body(), &convert_opts)?)
         } else {
             local.file.body.clone()
@@ -195,8 +187,6 @@ fn collect(ctx: &Context, args: &DiffArgs, against_remote: bool) -> Result<Vec<P
         let _ = left_label;
     }
 
-    // Pages that exist on one side only, as `status` counts them: a file
-    // with no page yet is added, a tracked page whose file is gone deleted.
     if !against_remote {
         for local in files.iter().filter(|f| f.file.frontmatter.page_id().is_none()) {
             if !in_scope(&scope, &local.path, "") {

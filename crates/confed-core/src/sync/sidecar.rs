@@ -26,7 +26,6 @@ pub(super) fn needs_download(record: &AttachmentRecord, dest: &Path, reset: bool
     let Some(recorded) = record.sha256.as_deref().filter(|_| record.downloaded) else {
         return true;
     };
-    // Compare the bytes on disk, since a reset exists to undo local changes.
     reset && attachments::file_sha256(dest).ok().as_deref() != Some(recorded)
 }
 
@@ -106,8 +105,7 @@ pub(super) fn missing_comment_attachments(
         let Some(storage) = comment.body_storage.as_deref() else { continue };
         for file in confed_converter::attachment_references(storage) {
             if !attached.iter().any(|a| a.filename == file) {
-                // On Cloud a file dropped into a comment is the comment's, not
-                // the page's: confed does not download it, but it is there.
+                // Cloud keeps a comment's files on the comment (SPEC-0001#s68)
                 out.push(format!(
                     "{}: comment {} references {file}, which is not among the page's \
                      attachments (deleted from the page since, or — on Cloud — a file \

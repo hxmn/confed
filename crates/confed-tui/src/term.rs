@@ -27,8 +27,7 @@ impl TerminalGuard {
         install_panic_hook(restore_terminal);
 
         enable_raw_mode().map_err(|e| ConfedError::io("switching the terminal to raw mode", e))?;
-        // The mouse is deliberately not captured: the terminal's own selection
-        // and copy keep working, which matters more here than click handling.
+        // The mouse is left alone so the terminal can select and copy (ADR-0013#d270)
         execute!(stdout(), EnterAlternateScreen)
             .map_err(|e| ConfedError::io("entering the alternate screen", e))?;
 
@@ -54,7 +53,7 @@ impl Drop for TerminalGuard {
 
 /// Every step is best-effort: during a panic there is nobody left to tell.
 fn restore_terminal() {
-    // Raw mode first — if anything below fails, the shell is at least usable.
+    // Raw mode goes first, so a later failure leaves a usable shell (ADR-0013#d271)
     let _ = disable_raw_mode();
     let _ = stdout().execute(LeaveAlternateScreen);
     let _ = stdout().execute(crossterm::cursor::Show);
@@ -108,16 +107,13 @@ mod tests {
         let flag = Arc::clone(&restored);
 
         let previous = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|_| {})); // keep the test output clean
+        std::panic::set_hook(Box::new(|_| {}));
         install_panic_hook(move || flag.store(true, Ordering::SeqCst));
 
         let outcome = std::panic::catch_unwind(|| panic!("simulated TUI panic"));
         assert!(outcome.is_err(), "the panic must still propagate");
         assert!(restored.load(Ordering::SeqCst), "the terminal must be restored first");
 
-        // A worker's panic leaves the terminal to the UI, which is still on
-        // it, and is kept for the UI to report. In the same test: the hook is
-        // process-wide.
         restored.store(false, Ordering::SeqCst);
         let worker = std::thread::spawn(|| panic!("simulated worker panic")).join();
         std::panic::set_hook(previous);
@@ -132,6 +128,6 @@ mod tests {
         let mut guard = TerminalGuard { restored: false };
         guard.restore();
         assert!(guard.restored);
-        guard.restore(); // must not panic or double-restore
+        guard.restore();
     }
 }

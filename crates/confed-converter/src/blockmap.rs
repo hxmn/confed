@@ -159,14 +159,10 @@ pub fn slice_lines(text: &str, start: usize, end: usize) -> String {
 }
 
 pub fn hash_text(text: &str) -> String {
-    // Inline comment marks are a layer over the content, never content: a
-    // block whose only difference is a mark must hash the same, or an untouched
-    // paragraph would be regenerated because somebody commented on it.
+    // A comment mark must not make its block look edited (ADR-0013#d69)
     let text =
         if text.contains("<!--") { crate::marks::strip(text).body } else { text.to_string() };
-    // A table's column padding is layout, not content: one cell that renders
-    // wider re-pads every row, and that must not make the table — or, through
-    // a stale block map, the whole page — look changed.
+    // Column padding is layout and must not make a table look edited (ADR-0013#d70)
     let text = if text.trim_start().starts_with('|') {
         text.lines().map(normalize_table_line).collect::<Vec<_>>().join("\n")
     } else {
@@ -185,8 +181,7 @@ pub(crate) fn hash_text_unpadded_legacy(text: &str) -> String {
 
 fn hash_raw(text: &str) -> String {
     let mut hasher = Sha256::new();
-    // Normalize trailing whitespace so cosmetic edits do not look like content
-    // changes and force a needless block regeneration.
+    // Cosmetic trailing whitespace must not regenerate a block (ADR-0013#d71)
     hasher.update(text.trim_end().as_bytes());
     hex(&hasher.finalize())
 }
@@ -272,7 +267,6 @@ mod tests {
 
     #[test]
     fn spans_inside_a_character_are_rejected() {
-        // "Фраза" is two bytes a letter: 3 is the middle of the second one.
         let map = BlockMap { blocks: vec![entry(BlockKind::Paragraph, (0, 3), (0, 1))] };
         assert_eq!(
             map.validate_spans("Фраза"),

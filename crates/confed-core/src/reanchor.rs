@@ -68,7 +68,6 @@ pub fn reanchor(anchor: &InlineAnchor, body: &str) -> Reanchored {
         return orphan(anchor);
     }
 
-    // 1. Text plus its recorded context, exactly as it was.
     let with_context = format!("{}{}{}", anchor.context_before, anchor.text, anchor.context_after);
     if !anchor.context_before.is_empty() || !anchor.context_after.is_empty() {
         if let Some(start) = body.find(&with_context) {
@@ -78,12 +77,9 @@ pub fn reanchor(anchor: &InlineAnchor, body: &str) -> Reanchored {
     }
 
     let occurrences: Vec<usize> = body.match_indices(&anchor.text).map(|(i, _)| i).collect();
-    // The text was one of several, and some are gone: the one the comment
-    // was on may be among them, and is never swapped for another.
+    // A comment never moves to another occurrence of its text (ADR-0013#d179)
     let some_gone = anchor.match_count.is_some_and(|was| occurrences.len() < was);
 
-    // 2. Exactly one occurrence: unambiguous — unless it is all that is left
-    //    of several and its surroundings say it is another one.
     if occurrences.len() == 1 {
         if some_gone && context_similarity(anchor, body, occurrences[0]) < LOST_OCCURRENCE_CONTEXT {
             return orphan(anchor);
@@ -91,8 +87,6 @@ pub fn reanchor(anchor: &InlineAnchor, body: &str) -> Reanchored {
         return found(anchor, body, occurrences[0], MatchKind::Unique);
     }
 
-    // 3. Several occurrences: let the surrounding text decide, but only if one
-    //    candidate is clearly better than the rest.
     if occurrences.len() > 1 {
         let mut scored: Vec<(usize, f64)> = occurrences
             .iter()
@@ -108,11 +102,10 @@ pub fn reanchor(anchor: &InlineAnchor, body: &str) -> Reanchored {
         if best_score > runner_up + AMBIGUITY_MARGIN {
             return found(anchor, body, best_offset, MatchKind::ByContext);
         }
-        // Equally plausible everywhere — refuse to guess.
+        // Equally plausible places orphan the comment (ADR-0013#d180)
         return orphan(anchor);
     }
 
-    // 4. The text itself changed: look for something close enough.
     if let Some((offset, score)) = best_fuzzy_window(&anchor.text, body) {
         if score >= FUZZY_THRESHOLD {
             return found(anchor, body, offset, MatchKind::Fuzzy);
@@ -250,10 +243,7 @@ fn best_fuzzy_window(needle: &str, body: &str) -> Option<(usize, f64)> {
         .map(|w| w.max(1))
         .collect();
 
-    // Candidate starts: a coarse sweep, plus every place the anchor's opening
-    // words still appear. Alignment matters more than density — a window that
-    // begins a few characters early carries junk that drags the score below the
-    // threshold even when the rest matches well.
+    // Alignment matters more than density (ADR-0013#d181)
     let step = (needle_len / 4).max(1);
     let mut starts: Vec<usize> = (0..chars.len()).step_by(step).collect();
     for lead in leading_words(needle) {
@@ -262,9 +252,7 @@ fn best_fuzzy_window(needle: &str, body: &str) -> Option<(usize, f64)> {
     starts.sort_unstable();
     starts.dedup();
 
-    // Every width from one start is a prefix of the widest window, so a single
-    // pass over that window scores them all — at the cost of reading it once,
-    // rather than diffing each window from scratch.
+    // One pass over the widest window scores every width (ADR-0013#d182)
     let lcs = Lcs::new(needle);
     let mut best: Option<(usize, f64)> = None;
     for start in starts {
@@ -319,7 +307,6 @@ impl Lcs {
     /// Read one more character of the text: `V' = (V + (V & M)) | (V & !M)`,
     /// added across the words with carry.
     fn push(&self, scan: &mut [u64], c: char) {
-        // A character the pattern lacks leaves the state as it is.
         let Some(mask) = self.masks.get(&c) else { return };
         let mut carry = false;
         for (v, &m) in scan.iter_mut().zip(mask) {
@@ -448,7 +435,6 @@ mod tests {
 
         assert_eq!(result.kind, MatchKind::Unique);
         assert!(!result.is_orphaned());
-        // The context is refreshed so the next edit has better information.
         assert!(result.anchor.context_before.contains("lead-in"));
     }
 
@@ -460,7 +446,6 @@ mod tests {
         assert_eq!(result.kind, MatchKind::Orphaned);
         assert!(result.anchor.orphaned);
         assert_eq!(result.offset, None);
-        // The original anchor text is preserved so a human can still find it.
         assert_eq!(result.anchor.text, "quarterly revenue projections");
     }
 
@@ -477,15 +462,12 @@ mod tests {
         let result = reanchor(&stored, after);
         assert_eq!(result.kind, MatchKind::Orphaned, "{result:?}");
 
-        // The other occurrence deleted instead: the comment's own is left, and
-        // its context says so.
         let after = "Then later on, Gamma delta two.";
         let result = reanchor(&stored, after);
         assert!(!result.is_orphaned(), "{result:?}");
         assert_eq!(result.offset, after.find("Gamma"));
         assert_eq!((result.anchor.match_index, result.anchor.match_count), (Some(0), Some(1)));
 
-        // One of three gone: the two left are not a pick between them.
         let x = "In the first chapter we meet Gamma delta and friends.";
         let y = "Somewhere in the middle part, Gamma delta returns home.";
         let z = "At the very end of the story, Gamma delta waves goodbye.";
@@ -507,8 +489,6 @@ mod tests {
 
     #[test]
     fn repeated_text_is_disambiguated_by_similar_context() {
-        // The context drifted (a comma became a colon), so the exact path fails
-        // and the nearby wording has to decide which occurrence is meant.
         let body = "Step one: click save.\n\nLater on, in the admin panel: click save.";
         let result = reanchor(&anchor("click save", "in the admin panel, ", ""), body);
 
@@ -548,7 +528,6 @@ mod tests {
 
         assert!(!result.is_orphaned());
         assert!(body.is_char_boundary(result.offset.unwrap()));
-        // Refreshed context must itself be valid UTF-8 slices of the body.
         assert!(!result.anchor.context_before.is_empty());
     }
 
@@ -602,9 +581,6 @@ mod tests {
 
     #[test]
     fn an_anchor_that_is_gone_from_a_long_page_is_given_up_on_quickly() {
-        // Every pull re-checks every orphaned anchor, so a page with many of
-        // them must not take seconds. A diff per window took about half a
-        // second for this one.
         let words = ["Фраза", "данные", "поле", "значение", "Team", "Handbook", "guide"];
         let body: String =
             (0..6000).map(|i| words[i * 7 % words.len()]).collect::<Vec<_>>().join(" ");
@@ -613,9 +589,7 @@ mod tests {
         let started = std::time::Instant::now();
         assert!(reanchor(&gone, &body).is_orphaned());
         let took = started.elapsed();
-        // The regression this guards against took about 500 ms; an unoptimized
-        // build on a busy machine (the rest of the suite running beside it)
-        // can take 300, so its budget is wider.
+        // A debug build on a busy machine needs a wider budget (ADR-0013#d183)
         let budget = if cfg!(debug_assertions) { 450 } else { 250 };
         assert!(took < std::time::Duration::from_millis(budget), "took {took:?}");
     }

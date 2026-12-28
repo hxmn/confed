@@ -78,9 +78,7 @@ async fn collect_cursor_within<T: DeserializeOwned>(
         }
         let Some(next) = page.links.next.take() else { return Ok(out) };
         let mut url = resolve_under_base(http.base_url(), &next)?;
-        // A next link on another host — a proxy's own name, a misconfigured
-        // base URL — is followed on this one: the request carries the
-        // credential, and only the path and cursor are the server's to say.
+        // The credential never follows a next link to another host (ADR-0013#d22)
         if !http.same_origin(&url) {
             tracing::debug!(target: "confed::http", next = %url, "next page link on another host; following it on the base");
             let tail = match url.query() {
@@ -89,8 +87,7 @@ async fn collect_cursor_within<T: DeserializeOwned>(
             };
             url = resolve_under_base(http.base_url(), &tail)?;
         }
-        // The same page again would loop for ever; a list read that far is
-        // not complete, and must not be taken for it.
+        // A repeated page would loop, and leaves the list incomplete (ADR-0013#d23)
         if !followed.insert(url.to_string()) {
             return Err(ApiError::Server {
                 status: 200,
@@ -151,8 +148,7 @@ async fn collect_offset_within<T: DeserializeOwned>(
             complete = true;
             break;
         }
-        // A short page is the end of the collection on every Confluence version we
-        // support; `_links.next` is only a corroborating hint.
+        // A short page ends the collection; `_links.next` is only a hint (SPEC-0001#s10)
         if got == 0 || (got < want && page.links.next.is_none()) {
             complete = true;
             break;

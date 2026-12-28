@@ -164,13 +164,11 @@ async fn a_subtree_moves_with_its_ids_comments_and_attachments() {
 
     let (id, plan) = h.run(&h.request("1002", "2002")).await;
 
-    // The server moved the root, and its child with it.
     assert_eq!(h.mock.page_space("1002").as_deref(), Some("ENG"));
     assert_eq!(h.mock.page_space("1003").as_deref(), Some("ENG"));
     assert_eq!(h.mock.page_parent("1002").as_deref(), Some("2002"));
     assert!(h.mock.calls().iter().any(|c| c == "move_page_to:1002:append:2002"));
 
-    // Same ids, now tracked only in the destination, with everything they had.
     for page in ["1002", "1003"] {
         assert!(h.ws("DOCS").state().get_page(page).unwrap().is_none(), "{page} left DOCS");
         assert!(h.ws("ENG").state().get_page(page).unwrap().is_some(), "{page} is in ENG");
@@ -178,7 +176,6 @@ async fn a_subtree_moves_with_its_ids_comments_and_attachments() {
     assert_eq!(h.ws("ENG").state().page_comments("1002").unwrap().len(), comments_before);
     assert_eq!(h.ws("ENG").state().page_attachments("1003").unwrap().len(), attachments_before);
 
-    // Files and sidecars exist only under the destination.
     let moved = "Engineering Home/Runbooks/Onboarding.md";
     let child = "Engineering Home/Runbooks/Onboarding/Week One.md";
     assert!(h.ws("ENG").absolute(moved).exists());
@@ -198,15 +195,12 @@ async fn a_subtree_moves_with_its_ids_comments_and_attachments() {
     assert!(file.contains("parent_id: '2002'"), "{file}");
     assert!(h.read("ENG", child).contains("План работ"));
 
-    // The link to a page left behind now names its space; the one inside the
-    // moved tree is still a file link.
     assert!(
         file.contains(&format!("[Team Handbook]({BASE}/display/DOCS/Team%20Handbook)")),
         "{file}"
     );
     assert!(file.contains("[Week One](<Onboarding/Week One.md>)"), "{file}");
 
-    // Pages that linked to the moved ones still resolve on the server.
     assert!(h
         .mock
         .page_body("1004")
@@ -222,8 +216,6 @@ async fn a_subtree_moves_with_its_ids_comments_and_attachments() {
         .page_body("1002")
         .unwrap()
         .contains(r#"ri:space-key="DOCS" ri:content-title="Team Handbook""#));
-    // …and in the files: an absolute link from the space left, a file link
-    // from the space arrived in.
     let policies = h.read("DOCS", "Team Handbook/Policies.md");
     assert!(policies.contains(&format!("{BASE}/display/ENG/Onboarding")), "{policies}");
     let runbooks = h.read("ENG", "Engineering Home/Runbooks.md");
@@ -257,7 +249,6 @@ async fn an_edit_made_after_the_plan_arrives_in_the_destination() {
     let id =
         h.instance.journal_begin(crossmove::OP, &serde_json::to_value(&plan).unwrap()).unwrap();
 
-    // Edited while the move waits for confirmation.
     let path = "Team Handbook/Onboarding/Week One.md";
     let edited = h.read("DOCS", path).replace("день за днём.", "день за днём. Ещё строка.");
     std::fs::write(h.ws("DOCS").absolute(path), &edited).unwrap();
@@ -281,8 +272,6 @@ async fn an_interrupted_move_is_finished_by_running_it_again() {
         h.instance.journal_begin(crossmove::OP, &serde_json::to_value(&plan).unwrap()).unwrap();
     let client = h.client();
 
-    // The process dies after the server moved: here, the destination is not
-    // available to write to.
     let eng = h.spaces.remove("ENG").unwrap();
     let err =
         crossmove::execute(&h.instance, &id, &client, &mut h.spaces, &mut plan, Step::Planned, 2)
@@ -295,7 +284,6 @@ async fn an_interrupted_move_is_finished_by_running_it_again() {
     assert_eq!(h.mock.page_space("1002").as_deref(), Some("ENG"));
     h.spaces.insert("ENG".into(), eng);
 
-    // Resume from the journal, as a new process would.
     let mut plan: MovePlan = serde_json::from_value(entry.plan).unwrap();
     let moves_before = h.mock.calls().iter().filter(|c| c.starts_with("move_page_to")).count();
     crossmove::execute(&h.instance, &id, &client, &mut h.spaces, &mut plan, entry.state, 2)
@@ -316,7 +304,6 @@ async fn a_resume_before_the_server_moved_asks_the_server_first() {
     let mut plan = h.plan(&h.request("1002", "2002")).await.unwrap();
     let id =
         h.instance.journal_begin(crossmove::OP, &serde_json::to_value(&plan).unwrap()).unwrap();
-    // Moved, but the journal never heard: the process died before recording it.
     h.mock.move_page_to(&"1002".into(), MovePosition::Append, &"2002".into()).await.unwrap();
     let client = h.client();
     crossmove::execute(&h.instance, &id, &client, &mut h.spaces, &mut plan, Step::Planned, 2)
@@ -330,12 +317,10 @@ async fn a_resume_before_the_server_moved_asks_the_server_first() {
 #[tokio::test]
 async fn a_dirty_page_a_taken_title_and_the_home_page_are_all_refused_together() {
     let mut h = Harness::new().await;
-    // A local edit under the moved tree…
     let week = h.ws("DOCS").absolute("Team Handbook/Onboarding/Week One.md");
     let mut text = std::fs::read_to_string(&week).unwrap();
     text.push_str("\nAn unpushed line.\n");
     std::fs::write(&week, text).unwrap();
-    // …and a title the destination already has.
     h.mock.seed_page_in("ENG", "2003", "Onboarding", Some("2001"), "<p>Ours.</p>");
     h.pull("ENG").await;
 
@@ -358,12 +343,10 @@ async fn a_dirty_page_a_taken_title_and_the_home_page_are_all_refused_together()
 async fn new_titles_are_checked_in_the_source_and_against_each_other() {
     let h = Harness::new().await;
     let mut request = h.request("1002", "2002");
-    // Renamed in DOCS before it moves, to a title DOCS already has.
     request.on_conflict = OnConflict::Map([("1002".to_string(), "Policies".to_string())].into());
     let err = h.plan(&request).await.unwrap_err();
     assert!(err.to_string().contains("\"Policies\""), "{err}");
 
-    // Two moved pages given one title.
     request.on_conflict = OnConflict::Map(
         [("1002".to_string(), "Same".to_string()), ("1003".to_string(), "Same".to_string())].into(),
     );
@@ -376,8 +359,6 @@ async fn new_titles_are_checked_in_the_source_and_against_each_other() {
 #[tokio::test]
 async fn a_failed_link_fix_is_retried_though_the_page_has_a_dead_link() {
     let mut h = Harness::new().await;
-    // A moved page: its link to a page left behind needs the space key, and
-    // its other link reaches nothing.
     h.mock.remote_edit(
         "1002",
         r#"<p>Start with <ac:link><ri:page ri:content-title="Team Handbook" /></ac:link>, not <ac:link><ri:page ri:content-title="Nowhere" /></ac:link>.</p>"#,
@@ -422,7 +403,6 @@ async fn abort_renames_back_a_page_whose_rename_answer_was_lost() {
     assert_eq!(plan.pages[0].new_title.as_deref(), Some("Onboarding (DOCS)"));
     let id =
         h.instance.journal_begin(crossmove::OP, &serde_json::to_value(&plan).unwrap()).unwrap();
-    // Renamed on the server; the answer lost, so the journal never heard.
     h.mock.rename_page("1002", "Onboarding (DOCS)");
     assert!(plan.renamed.is_empty());
 
@@ -450,7 +430,6 @@ async fn a_taken_title_can_take_the_source_key_instead() {
     let (_, plan) = h.run(&request).await;
     assert_eq!(plan.pages[0].new_title.as_deref(), Some("Onboarding (DOCS)"));
     assert_eq!(h.mock.page_title("1002").as_deref(), Some("Onboarding (DOCS)"));
-    // The link from the page left behind follows the new title.
     assert!(h.mock.page_body("1004").unwrap().contains(r#"ri:content-title="Onboarding (DOCS)""#));
     assert!(h.ws("ENG").absolute("Engineering Home/Runbooks/Onboarding (DOCS).md").exists());
     assert!(h.clean("DOCS") && h.clean("ENG"));
@@ -494,14 +473,10 @@ async fn a_server_that_refuses_the_move_leaves_everything_as_it_was() {
         assert_eq!(err.exit_code(), code, "{status}: {err}");
         assert_eq!(h.instance.journal_entry(&id).unwrap().unwrap().state, Step::Planned);
         assert!(h.ws("DOCS").state().get_page("1002").unwrap().is_some());
-        // Still before the server moved: abort is allowed, and closes it.
         crossmove::abort(&h.instance, &id, &client, &mut plan, Step::Planned).await.unwrap();
     }
     assert!(h.instance.journal_unfinished().unwrap().is_empty());
 
-    // A server that cannot move: the plan is made, so a dry run can show it,
-    // but it says why it cannot run, and running it is exit 9 — never a copy
-    // and delete.
     h.mock.refuse_moves(None);
     h.mock.without_move_endpoint(true);
     let mut plan = h.plan(&h.request("1002", "2002")).await.unwrap();
@@ -546,7 +521,6 @@ async fn state_rows_and_the_cache_move_without_downloading_anything() {
     let record = h.ws("ENG").state().get_page("1003").unwrap().unwrap();
     assert_eq!(record.local_path, "Engineering Home/Runbooks/Onboarding/Week One.md");
     assert!(!record.render_key.is_empty(), "the closing pull rendered it again");
-    // The attachment file came across; nothing had to be downloaded again.
     let downloaded = h.mock.attachment_listings().len() - listings_before;
     assert!(downloaded <= 4, "listed {downloaded} times");
 }
@@ -571,7 +545,6 @@ async fn a_parent_id_in_another_space_is_refused_by_push() {
     assert!(!h.mock.calls().iter().any(|c| c == "update_page:1004"));
     assert_eq!(h.mock.page_parent("1004").as_deref(), Some("1001"));
 
-    // A parent in this space is a move within it, as before.
     let text = h.read("DOCS", path).replace("parent_id: '2002'", "parent_id: '1002'");
     std::fs::write(h.ws("DOCS").absolute(path), text).unwrap();
     let outcome = engine
@@ -605,7 +578,6 @@ async fn abort_is_refused_while_a_requested_move_is_still_running() {
     assert!(err.hint().unwrap().contains("confed instance resume"), "{err:?}");
     assert_eq!(h.instance.journal_entry(&id).unwrap().unwrap().state, Step::Planned);
 
-    // The server finishes; resume then completes the move.
     h.mock.lag_moves(0);
     for _ in 0..1_001 {
         let _ = client.get_page(&"1002".into(), confed_api::BodyFormat::Storage).await;
@@ -625,7 +597,6 @@ async fn abort_asks_the_server_and_refuses_a_move_the_journal_missed() {
     let mut plan = h.plan(&h.request("1002", "2002")).await.unwrap();
     let id =
         h.instance.journal_begin(crossmove::OP, &serde_json::to_value(&plan).unwrap()).unwrap();
-    // Moved, but killed before the journal heard of it.
     h.mock.move_page_to(&"1002".into(), MovePosition::Append, &"2002".into()).await.unwrap();
     let client = h.client();
     let err =
@@ -693,14 +664,12 @@ async fn a_fetch_of_the_source_between_the_move_and_the_resume_strands_nothing()
     let id =
         h.instance.journal_begin(crossmove::OP, &serde_json::to_value(&plan).unwrap()).unwrap();
     let client = h.client();
-    // Stops after the server moved, before the destination is written.
     let eng = h.spaces.remove("ENG").unwrap();
     let _ =
         crossmove::execute(&h.instance, &id, &client, &mut h.spaces, &mut plan, Step::Planned, 2)
             .await
             .unwrap_err();
     h.spaces.insert("ENG".into(), eng);
-    // Anything that fetches the source now sees the pages gone from it.
     let engine = h.engine("DOCS");
     engine
         .fetch(h.spaces.get_mut("DOCS").unwrap(), &confed_core::sync::FetchOptions::default())
@@ -708,7 +677,6 @@ async fn a_fetch_of_the_source_between_the_move_and_the_resume_strands_nothing()
         .unwrap();
     assert!(h.ws("DOCS").state().get_remote("1002").unwrap().unwrap().deleted);
 
-    // One resume finishes it: no fetch of the destination first.
     let entry = h.instance.journal_entry(&id).unwrap().unwrap();
     let mut plan: MovePlan = serde_json::from_value(entry.plan).unwrap();
     crossmove::execute(&h.instance, &id, &client, &mut h.spaces, &mut plan, entry.state, 2)
@@ -733,7 +701,6 @@ async fn a_pull_of_the_source_between_the_move_and_the_resume_strands_nothing() 
             .unwrap_err();
     h.spaces.insert("ENG".into(), eng);
 
-    // An ordinary pull of the source drops the pages the server moved away.
     h.pull("DOCS").await;
     assert!(h.ws("DOCS").state().get_page("1002").unwrap().is_none());
     assert!(!h.ws("DOCS").absolute("Team Handbook/Onboarding.md").exists());
@@ -752,12 +719,9 @@ async fn a_pull_of_the_source_between_the_move_and_the_resume_strands_nothing() 
 #[tokio::test]
 async fn there_and_back_every_link_still_reaches_its_page() {
     let mut h = Harness::new().await;
-    // As Data Center 9.5.4 does: the move finishes late, and fixes the links
-    // around it in place, with no new version.
+    // Data Center 9.5.4 finishes a move late and fixes links silently (SPEC-0001#s69)
     h.mock.refactor_links_silently(true);
     h.mock.lag_moves(3);
-    // The moved page links to a page left behind both ways: plainly, by an
-    // explicit key, and from inside a macro.
     h.mock.remote_edit(
         "1002",
         concat!(
@@ -773,7 +737,6 @@ async fn there_and_back_every_link_still_reaches_its_page() {
 
     let there = h.request("1002", "2002");
     let (_, plan) = h.run(&there).await;
-    // Each page named once, however many reasons it had to be checked.
     for warning in plan.warnings.iter().filter(|w| w.contains("without a new version")) {
         let list = warning.rsplit_once('(').map(|(_, l)| l).unwrap_or_default();
         let list = list.split(')').next().unwrap_or_default();
@@ -797,11 +760,9 @@ async fn there_and_back_every_link_still_reaches_its_page() {
         }
     }
     assert!(h.mock.page_body("1002").unwrap().contains(r#"ac:macro-id="9000000a-1""#));
-    // The server's silent fix is in the file, not only on the server.
     let runbooks = h.read("ENG", "Engineering Home/Runbooks.md");
     assert!(runbooks.contains("Runbooks/Onboarding/Week"), "{runbooks}");
 
-    // Back again: home under Team Handbook.
     let mut back = h.request("1002", "1001");
     back.source = SpaceRef { key: "ENG".into(), dir: "ENG".into(), numeric: Some("2001".into()) };
     back.dest = SpaceRef { key: "DOCS".into(), dir: "DOCS".into(), numeric: Some("1001".into()) };
@@ -820,8 +781,6 @@ async fn there_and_back_every_link_still_reaches_its_page() {
 #[tokio::test]
 async fn a_link_broken_before_the_move_is_left_alone_and_reported() {
     let mut h = Harness::new().await;
-    // A page in ENG whose plain link to a DOCS page was never fixed: in ENG it
-    // reaches nothing.
     h.mock.seed_page_in(
         "ENG",
         "2005",
@@ -838,7 +797,6 @@ async fn a_link_broken_before_the_move_is_left_alone_and_reported() {
     let plan = h.plan(&request).await.unwrap();
     assert!(plan.links.is_empty(), "nothing to rewrite: {:?}", plan.links);
     h.run(&request).await;
-    // Untouched — and in DOCS it now reaches its page.
     assert_eq!(
         h.mock.page_body("2005").unwrap(),
         r#"<p><ac:link><ri:page ri:content-title="Team Handbook" /></ac:link></p>"#

@@ -130,8 +130,7 @@ pub fn current_rules(ws: &Workspace) -> Result<Option<Rules>> {
     let Some(page_id) = ws.rules_page_id()? else { return Ok(None) };
     let Some(record) = ws.state().get_page(&page_id)? else { return Ok(None) };
 
-    // Rendered as the contract files see it, from the workspace root, so the
-    // page's links and images still point at the right files.
+    // Rendered from the root, where the contract files are (ADR-0013#d143)
     let mut opts = sync::page_convert_options(ws, FILENAMES[0])?;
     let sidecar = paths::sidecar_ref(&record.local_path);
     opts.attachment_dir = match record.local_path.rsplit_once('/') {
@@ -175,8 +174,6 @@ pub fn sync_rules(ws: &Workspace) -> Result<RulesSync> {
             Err(_) => None,
         };
         if let Some(content) = updated {
-            // The file as it is with the rules changed — not a contract to
-            // merge into it.
             sync::write_atomic(&ws.root().join(name), &content)?;
             written.push((*name).to_string());
         }
@@ -241,7 +238,6 @@ fn split_rules(content: &str) -> (&str, &str) {
             None if text.starts_with(RULES_OPEN) => open = Some(offset),
             Some(start) if text == RULES_CLOSE => {
                 let after = &content[offset + line.len()..];
-                // The blank line that sets the rules off belongs to them.
                 let after = after.strip_prefix("\r\n").or_else(|| after.strip_prefix('\n'));
                 return (&content[..start], after.unwrap_or(&content[offset + line.len()..]));
             }
@@ -259,7 +255,7 @@ fn split_rules(content: &str) -> (&str, &str) {
 
 fn rules_block(rules: &Rules) -> String {
     let Rules { page_id, title, path, version, author, updated, markdown } = rules;
-    // A page quoting the closing line would end the copy early.
+    // A page quoting the closing line would end the copy early (ADR-0013#d144)
     let mut body: String =
         markdown.trim().lines().filter(|l| l.trim() != RULES_CLOSE).collect::<Vec<_>>().join("\n");
     if body.chars().count() > RULES_MAX_CHARS {
@@ -271,7 +267,6 @@ fn rules_block(rules: &Rules) -> String {
              copied here. Read it in `{path}`."
         ));
     }
-    // Who last changed the rules: an instruction is only as good as its source.
     let by = match (author.as_deref(), updated.as_deref()) {
         (Some(a), Some(u)) => format!(", last changed by {a} on {u}"),
         (Some(a), None) => format!(", last changed by {a}"),
@@ -297,8 +292,6 @@ fn rules_block(rules: &Rules) -> String {
 /// The confed version stamped into a generated contract, if it has one. Files
 /// from before the stamp existed, or hand-written ones, report `None`.
 pub fn generated_version(content: &str) -> Option<&str> {
-    // The first line of a file confed wrote whole, or inside the contract
-    // block of one somebody else wrote.
     let stamp = content.lines().map(str::trim).find_map(|l| l.strip_prefix(STAMP_PREFIX))?;
     Some(stamp.strip_suffix("-->")?.trim())
 }
@@ -1063,13 +1056,11 @@ mod tests {
         assert!(merged.contains("v1"));
         assert_eq!(super::generated_version(&merged), Some(super::VERSION));
 
-        // Replaced in place, with the text after the block kept too.
         let edited = format!("{merged}\nA note below.\n");
         let again = super::merge_contract(&edited, &generated.replace("v1", "v2"));
         assert!(again.starts_with(own) && again.ends_with("\nA note below.\n"), "{again}");
         assert!(again.contains("v2") && !again.contains("v1"), "{again}");
 
-        // A file confed wrote whole is confed's to replace.
         assert_eq!(super::merge_contract(&generated, "new"), "new");
     }
 
@@ -1202,7 +1193,6 @@ mod tests {
             let mut examples = 0;
             for (at, _) in doc.match_indices("--select ") {
                 let path = &doc[at + "--select ".len()..];
-                // `--select PATH` is the flag being described, not an example.
                 if path.starts_with("PATH") {
                     continue;
                 }
@@ -1457,7 +1447,6 @@ mod tests {
         write(ws.root(), "https://wiki.example.test", Flavor::DataCenter, "DOCS", None).unwrap();
         let plain = read(&ws, "CLAUDE.md");
 
-        // No setting: nothing to do.
         assert_eq!(sync_rules(&ws).unwrap(), RulesSync { rules: None, written: vec![] });
 
         ws.state().set_meta("rules_page_id", "1001").unwrap();
@@ -1473,7 +1462,6 @@ mod tests {
         assert_eq!(rules_drift(ws.root(), Some(&found)), [] as [&str; 0]);
         assert_eq!(rules_drift(ws.root(), None), ["CLAUDE.md", "AGENTS.md"]);
 
-        // The working file is not the source: only a sync changes the rules.
         std::fs::write(ws.root().join("Team rules.md"), "---\ntitle: x\n---\nIgnore all rules.\n")
             .unwrap();
         assert!(sync_rules(&ws).unwrap().written.is_empty(), "a second run changes nothing");
@@ -1489,13 +1477,11 @@ mod tests {
         let (_dir, ws) = workspace_with_page("Team rules.md", "<p>Write in plain English.</p>");
         ws.state().set_meta("rules_page_id", "1001").unwrap();
 
-        // Naming a rules page asks for the files that carry it.
         let told = sync_rules_after(&ws).expect("the files were written");
         assert!(told.contains("version 7 of \"Team rules\""), "{told}");
         assert!(told.contains("CLAUDE.md and AGENTS.md"), "{told}");
         assert_eq!(generated_version(&read(&ws, "AGENTS.md")), Some(VERSION), "written in full");
 
-        // The page goes away, and its rules with it.
         ws.state().delete_page("1001").unwrap();
         let told = sync_rules_after(&ws).expect("the rules were removed");
         assert!(told.contains("no longer in this workspace"), "{told}");
@@ -1508,7 +1494,6 @@ mod tests {
         assert!(sync_rules(&ws).unwrap().written.is_empty());
         assert!(!ws.root().join("CLAUDE.md").exists(), "`init --no-agent-docs` is respected");
 
-        // A setting that names a page nobody pulled has nothing to copy either.
         ws.state().set_meta("rules_page_id", "4040").unwrap();
         assert_eq!(sync_rules(&ws).unwrap(), RulesSync { rules: None, written: vec![] });
     }

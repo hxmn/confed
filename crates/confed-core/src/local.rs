@@ -46,8 +46,7 @@ pub fn move_page(
     };
     let old_dir = old_path.rsplit_once('/').map(|(d, _)| d.to_string());
     let parent_changed = dir != old_dir;
-    // Renaming the file renames the page; moving it under the name it has
-    // does not — that name is the title's slug, which need not be the title.
+    // A move keeps the title: the file name is only its slug (ADR-0013#d170)
     let old_name =
         old_path.rsplit('/').next().and_then(|f| f.strip_suffix(".md")).unwrap_or(&old_path);
     let title_changed = rename_title || (name != old_name && name != record.title);
@@ -62,9 +61,7 @@ pub fn move_page(
             std::fs::create_dir_all(parent)
                 .map_err(|e| ConfedError::io(format!("creating {}", parent.display()), e))?;
         }
-        // The page, then its sidecar and children directory. Should one of
-        // them fail to follow, what already moved goes back: a page apart
-        // from its attachments and children is worse than a move refused.
+        // A page apart from its sidecar is worse than a move refused (ADR-0013#d171)
         let mut moved: Vec<(std::path::PathBuf, std::path::PathBuf)> = Vec::new();
         let steps = [
             (old_path.clone(), new_path.clone(), true),
@@ -86,7 +83,6 @@ pub fn move_page(
         }
     }
 
-    // The file's own frontmatter follows its new home.
     let content = std::fs::read_to_string(&absolute_new)
         .map_err(|e| ConfedError::io(format!("reading {new_path}"), e))?;
     let mut file = crate::frontmatter::parse(&content, &new_path)?;
@@ -181,7 +177,6 @@ pub fn remove_pages(
                 ConfedError::io(format!("removing {}", paths::sidecar_for(&record.local_path)), e)
             })?;
         }
-        // A folder left empty — the parent's children folder, say — goes too.
         if let Some(parent) = path.parent() {
             prune_empty_dirs(ws.root(), parent);
         }
@@ -247,7 +242,6 @@ mod tests {
         assert!(err.to_string().contains("child page"), "{err}");
         assert!(dir.path().join("Team Handbook.md").exists(), "nothing removed");
 
-        // With its child, the parent may go.
         let ids = ["1002".to_string(), "1003".to_string()];
         remove_pages(&ws, &ids, false).unwrap();
         assert!(!dir.path().join("Onboarding.md").exists());
@@ -274,7 +268,6 @@ mod tests {
         let file = std::fs::read_to_string(dir.path().join("Archive/Q- what -x-.md")).unwrap();
         assert!(file.contains(title), "{file}");
 
-        // A new name is a new title.
         let moved = move_page(&ws, "1002", "Archive/Questions.md", false).unwrap();
         assert!(moved.title_changed);
         let file = std::fs::read_to_string(dir.path().join("Archive/Questions.md")).unwrap();
@@ -287,7 +280,6 @@ mod tests {
         let (dir, ws) = workspace_with(&[("1001", "Team Handbook.md", None)]);
         let sidecar = dir.path().join(paths::sidecar_for("Team Handbook.md"));
         std::fs::create_dir_all(&sidecar).unwrap();
-        // The sidecar's new name is taken by a directory that is not empty.
         let blocked = dir.path().join(paths::sidecar_for("Handbook.md"));
         std::fs::create_dir_all(blocked.join("inside")).unwrap();
         let err = move_page(&ws, "1001", "Handbook.md", false).unwrap_err();

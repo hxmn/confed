@@ -87,7 +87,6 @@ fn render_line(
 
 fn write_line(line: &str) {
     let mut stderr = std::io::stderr();
-    // \r returns to the start, \x1b[K clears what the previous, longer line left.
     let _ = write!(stderr, "\r\x1b[K{line}");
     let _ = stderr.flush();
 }
@@ -231,8 +230,6 @@ mod tests {
 
     #[test]
     fn progress_is_shown_only_when_someone_is_watching() {
-        // stderr is not a terminal under `cargo test`, so every case is false —
-        // which is itself the property that matters for CI logs.
         assert!(!TerminalProgress::should_show(true, false, false), "--silent");
         assert!(!TerminalProgress::should_show(false, true, false), "--quiet");
         assert!(!TerminalProgress::should_show(false, false, true), "--json");
@@ -263,7 +260,6 @@ mod tests {
         let line = "Añadir la lista de verificación de la primera semana";
         let cut = truncate(line, 12);
         assert_eq!(cut.chars().count(), 12);
-        // The real property: the result is still valid UTF-8 we can index.
         assert!(cut.ends_with('…'));
     }
 
@@ -299,7 +295,6 @@ mod tests {
         progress.item("Two.md");
         assert_eq!(progress.done.load(Ordering::Relaxed), 2);
 
-        // A new stage restarts the count.
         progress.stage("Listing pages", None);
         assert_eq!(progress.done.load(Ordering::Relaxed), 0);
         assert_eq!(progress.has_total.load(Ordering::Relaxed), 0);

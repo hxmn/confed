@@ -50,7 +50,7 @@ pub async fn detect_flavor(base_url: &str, auth: Auth) -> ApiResult<Flavor> {
         return Ok(flavor);
     }
     let http = Http::new(base_url, auth, 2)?;
-    // Cloud sites answer under /wiki; DC installs answer at the context root.
+    // Cloud answers under /wiki, Data Center at the context root (SPEC-0001#s9)
     for (path, flavor) in [
         ("wiki/api/v2/spaces?limit=1", Flavor::Cloud),
         ("api/v2/spaces?limit=1", Flavor::Cloud),

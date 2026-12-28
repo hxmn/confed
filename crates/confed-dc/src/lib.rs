@@ -112,8 +112,7 @@ impl DcClient {
                 "position",
                 match position {
                     MovePosition::Append => "append",
-                    // Not yet seen in a browser's request; a wrong guess is
-                    // caught when the page is read back.
+                    // `above` is unconfirmed; the read-back catches a wrong guess (SPEC-0001#s74)
                     MovePosition::Before => "above",
                     MovePosition::After => "below",
                 }
@@ -177,7 +176,7 @@ impl DcClient {
             if started.elapsed() >= LONG_TASK_WAIT {
                 return Ok(());
             }
-            // The dialog's pace: five quick looks, then every half second.
+            // The web dialog's own polling pace (SPEC-0001#s75)
             polls += 1;
             let pause = if polls <= 5 { 100 } else { 500 };
             tokio::time::sleep(std::time::Duration::from_millis(pause)).await;
@@ -208,8 +207,7 @@ impl DcClient {
         ];
         let answer = self.http.post_form(MOVE_ACTION, &form, None).await?;
         let answer = if answer.is_xsrf_refusal() {
-            // The page whose view gives a session is a real one; viewing it
-            // changes nothing.
+            // Viewing a real page yields the session and changes nothing (ADR-0013#d261)
             let Some(session) = self.web_session(page).await? else {
                 return Ok(Probe::WebActionRefused);
             };
@@ -223,9 +221,8 @@ impl DcClient {
             _ if answer.is_xsrf_refusal() || answer.is_login_page() => Probe::WebActionRefused,
             200..=399 => Probe::WebAction,
             405 => Probe::Unavailable,
-            // Struts' own answer for an action that is not there.
+            // Struts' own answer for a missing action (SPEC-0001#s76)
             404 if answer.body.to_ascii_lowercase().contains("action mapped") => Probe::Unavailable,
-            // Any other 404: no such action, or no page 0 — not told apart.
             _ => Probe::Unknown,
         })
     }
@@ -465,7 +462,6 @@ fn page_token(html: &str) -> Option<String> {
     for name in [r#"name="ajs-atl-token""#, r#"name="atlassian-token""#, r#"id="atlassian-token""#]
     {
         let Some(at) = html.find(name) else { continue };
-        // The tag around the attribute, whichever order its attributes are in.
         let start = html[..at].rfind('<').unwrap_or(at);
         let end = at + html[at..].find('>').unwrap_or(html.len() - at);
         let tag = &html[start..end];
@@ -535,8 +531,7 @@ impl ConfluenceClient for DcClient {
     }
 
     async fn lookup_user(&self, reference: &UserReference) -> ApiResult<User> {
-        // Data Center takes exactly one of these, and userkey is what mentions
-        // in page content carry.
+        // Data Center takes exactly one, and mentions carry the userkey (SPEC-0001#s77)
         let query = match reference {
             UserReference::UserKey(key) => ("key", key.clone()),
             UserReference::Username(name) => ("username", name.clone()),
@@ -547,8 +542,7 @@ impl ConfluenceClient for DcClient {
     }
 
     fn user_profile_url(&self, user: &User) -> String {
-        // Data Center profiles live at a tilde-prefixed username, not at the
-        // opaque key the markup uses.
+        // Data Center profiles live at the username (SPEC-0001#s78)
         match &user.username {
             Some(username) => format!("{}/display/~{}", self.base_url, encode_path(username)),
             None => format!("{}/display", self.base_url),
@@ -658,10 +652,7 @@ impl ConfluenceClient for DcClient {
         if page.summary.parent_id.is_none() {
             page.summary.parent_id = new.parent_id.clone();
         }
-        // The page exists from here on: a label the server refuses must not
-        // turn its creation into an error, or the caller would never learn
-        // the page's id and create it again. The page comes back with the
-        // labels it has, and the next push adds the rest.
+        // A refused label must not hide the id of the page just created (ADR-0013#d67)
         let mut added = Vec::new();
         for label in &new.labels {
             match self.add_label(&page.summary.id, label).await {
@@ -720,8 +711,7 @@ impl ConfluenceClient for DcClient {
 
     async fn move_page(&self, id: &PageId, parent: &PageId, pos: Position) -> ApiResult<()> {
         match pos {
-            // Re-parenting is a normal content update with new ancestors, which means
-            // it needs a version bump like any other edit.
+            // Re-parenting is a content update and needs a version bump (SPEC-0001#s79)
             Position::Append => {
                 let current =
                     self.fetch_content(id.as_str(), &[("expand", "version".to_string())]).await?;
@@ -737,8 +727,7 @@ impl ConfluenceClient for DcClient {
                     self.http.put_json(&format!("rest/api/content/{id}"), &payload).await?;
                 Ok(())
             }
-            // Sibling ordering needs a move endpoint: the REST one where there is
-            // one, else — Data Center — the web UI's, as for a move between spaces.
+            // Sibling order needs a move endpoint (SPEC-0001#s80)
             Position::Before(sibling) | Position::After(sibling) => {
                 let position = match pos {
                     Position::Before(_) => MovePosition::Before,
@@ -851,7 +840,7 @@ impl ConfluenceClient for DcClient {
     }
 
     async fn delete_attachment(&self, id: &AttachmentId) -> ApiResult<()> {
-        // Attachments are content, so they are deleted through the content endpoint.
+        // Attachments are deleted through the content endpoint (SPEC-0001#s81)
         self.http.delete(&format!("rest/api/content/{id}")).await
     }
 
@@ -899,8 +888,7 @@ impl ConfluenceClient for DcClient {
         }
         let created: v1::Content = self.http.post_json("rest/api/content", &payload).await?;
         let mut comment = created.into_comment(page);
-        // A freshly created comment has no `extensions`, so it always parses as a
-        // footer comment — which is exactly what this endpoint creates.
+        // A new comment has no `extensions` (SPEC-0001#s82)
         if comment.body_storage.is_empty() {
             comment.body_storage = body.to_string();
         }
@@ -922,8 +910,7 @@ impl ConfluenceClient for DcClient {
             .await?
             .summary("")
             .version;
-        // The page view's own request (fixtures/dc-inline/create.request.json),
-        // less the author fields the server takes from the credentials.
+        // The page view's own request (SPEC-0001#s83)
         let has_links = body.contains("<ac:link");
         let posted_body = if has_links { without_ac_links(body) } else { body.to_string() };
         let payload = json!({
@@ -998,7 +985,7 @@ impl ConfluenceClient for DcClient {
     }
 
     async fn resolve_comment(&self, id: &CommentId) -> ApiResult<()> {
-        // The page view sends the whole comment back; rebuild it from REST v1.
+        // The page view sends the whole comment back (SPEC-0001#s84)
         let content =
             self.fetch_content(id.as_str(), &[("expand", COMMENT_EXPAND.to_string())]).await?;
         let comment = content.into_comment(&PageId::new(""));
@@ -1124,7 +1111,7 @@ impl ConfluenceClient for DcClient {
             }
         }
 
-        // No history endpoint: walk back from the current version.
+        // Data Center has no history endpoint (SPEC-0001#s85)
         let current = self.fetch_content(id.as_str(), &[("expand", "version".to_string())]).await?;
         let latest = current.version.map(v1::Version::into_domain);
         let Some(latest) = latest else { return Ok(Vec::new()) };
@@ -1148,7 +1135,6 @@ impl ConfluenceClient for DcClient {
                         versions.push(VersionInfo { number, ..v });
                     }
                 }
-                // A version the server no longer keeps ends the walk.
                 Err(ApiError::NotFound(_)) => break,
                 Err(e) => return Err(e),
             }
@@ -1258,12 +1244,10 @@ mod tests {
             state(serde_json::json!({ "percentageComplete": 100, "successful": true })),
             LongTask::Succeeded
         );
-        // `finished` is not something the dialog reads, and neither does confed.
         assert_eq!(
             state(serde_json::json!({ "finished": true, "successful": true })),
             LongTask::Running
         );
-        // Failed as soon as it says so, with the last message.
         assert_eq!(
             state(serde_json::json!({ "percentageComplete": 30, "successful": false,
                 "messages": [{ "translation": "Moving" },

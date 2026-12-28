@@ -35,7 +35,6 @@ const INDENT: &str = "  ";
 /// `ac:link`, `ac:image` and the `ac:adf-*` family — inline content, or content
 /// no XHTML renderer lays out.
 const BLOCK_CONTAINERS: &[&str] = &[
-    // XHTML
     "blockquote",
     "colgroup",
     "dd",
@@ -52,7 +51,6 @@ const BLOCK_CONTAINERS: &[&str] = &[
     "thead",
     "tr",
     "ul",
-    // Confluence
     "ac:layout",
     "ac:layout-cell",
     "ac:layout-section",
@@ -66,7 +64,6 @@ const BLOCK_CONTAINERS: &[&str] = &[
 /// whitespace no renderer keeps — plus the parts a macro is assembled from,
 /// which Confluence reads structurally rather than laying out.
 const BLOCK_LEVEL: &[&str] = &[
-    // XHTML
     "address",
     "blockquote",
     "caption",
@@ -100,7 +97,6 @@ const BLOCK_LEVEL: &[&str] = &[
     "thead",
     "tr",
     "ul",
-    // Confluence
     "ac:layout",
     "ac:layout-cell",
     "ac:layout-section",
@@ -120,8 +116,7 @@ fn is_block_container(name: &str) -> bool {
 
 fn is_block_level(el: &Element) -> bool {
     if el.name == "ac:structured-macro" {
-        // A macro is block-level unless it renders inline; `status` is the one
-        // Confluence puts in the middle of a sentence.
+        // Every macro but `status` is block-level (ADR-0013#d89)
         return crate::macros::macro_name(el) != Some("status");
     }
     BLOCK_LEVEL.contains(&el.name.as_str())
@@ -183,8 +178,7 @@ fn write_node(node: &Node, src: &str, depth: usize, out: &mut String) {
         Node::Element(el) if breakable(&el.children, is_block_container(&el.name)) => {
             write_element(el, src, depth, out);
         }
-        // Anything else — inline markup, text, CDATA, a container holding a
-        // mix of the two — keeps the bytes it came with.
+        // Mixed content keeps its bytes (ADR-0013#d90)
         other => out.push_str(verbatim(src, other.span())),
     }
 }
@@ -199,7 +193,6 @@ fn write_element(el: &Element, src: &str, depth: usize, out: &mut String) {
         indent(depth + 1, out);
         write_node(child, src, depth + 1, out);
     }
-    // An unclosed element has no close tag to put on a line of its own.
     if !close.is_empty() {
         out.push('\n');
         indent(depth, out);
@@ -209,8 +202,7 @@ fn write_element(el: &Element, src: &str, depth: usize, out: &mut String) {
 
 fn minify_level(nodes: &[Node], src: &str, container: bool, out: &mut String) {
     if !breakable(nodes, container) {
-        // Not a level the printer may touch, so neither may this: copy it whole,
-        // gaps between siblings included.
+        // A level the printer may not touch is copied whole (ADR-0013#d91)
         if let (Some(first), Some(last)) = (nodes.first(), nodes.last()) {
             out.push_str(verbatim(src, (first.span().0, last.span().1)));
         }
@@ -257,8 +249,7 @@ fn indent(depth: usize, out: &mut String) {
 /// page shows — and is kept where it is.
 fn is_layout(node: &Node) -> bool {
     match node {
-        // The raw text, not its unescaped form: unescaping reads `&nbsp;` as
-        // a plain space.
+        // Unescaping would read `&nbsp;` as a plain space (ADR-0013#d92)
         Node::Text(c) => c.raw.chars().all(|c| c.is_ascii_whitespace()),
         Node::CData(c) => c.raw.chars().all(|c| c.is_ascii_whitespace()),
         _ => false,

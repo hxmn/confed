@@ -24,8 +24,6 @@ pub async fn run(ctx: &mut Context, command: &CommentCommand) -> Result<Output> 
                         if *refresh { Some(refresh_now(ctx, &page_id).await?) } else { None };
                     list(ctx, page, *unresolved, *inline, refreshed)
                 }
-                // Not in the workspace — removed with `confed rm`, or never
-                // pulled: an id can still be asked of the server.
                 Err(_) if ctx.page_id_arg(page).is_ok() => {
                     let id = ctx.page_id_arg(page)?;
                     list_live(ctx, &id, *unresolved, *inline).await
@@ -158,13 +156,11 @@ async fn reply(ctx: &mut Context, ids: &[String], body: &str, push: bool) -> Res
             queued.iter().filter_map(|q| q["page_id"].as_str().map(str::to_string)).collect();
         let outcome = push_now(ctx, pages).await?;
         failed = outcome.failed.clone();
-        // `push`, as `add --push` names it; `result` is the old name, kept
-        // for scripts that read it.
+        // `result` is the old key, kept for scripts (ADR-0013#d30)
         result["push"] = comment_results(&outcome);
         result["result"] = comment_results(&outcome);
         result["draft"] = json!(!outcome.failed.is_empty());
-        // What was posted, under the parent the server keeps: an inline thread
-        // is one level deep, so a reply to a reply sits under the thread root.
+        // Inline threads are one level deep, so replies sit under the root (SPEC-0001#s16)
         let mut asked: Vec<(String, String)> = queued
             .iter()
             .filter_map(|q| {
@@ -262,8 +258,6 @@ async fn remove(ctx: &mut Context, ids: &[String]) -> Result<Output> {
     let mut failed: Vec<crate::output::ErrorEntry> = Vec::new();
     let mut first_exit = None;
     for id in ids {
-        // Each one on its own: one the server refuses must not hide the ones
-        // already deleted before it.
         match engine.delete_comment(ws, id).await {
             Ok(gone) => {
                 replies.extend(gone);
@@ -290,7 +284,6 @@ async fn remove(ctx: &mut Context, ids: &[String]) -> Result<Output> {
     let deleted_any = !deleted.is_empty();
     let mut output = Output::new(json!({ "deleted": deleted, "replies_deleted": replies }), human)
         .with_errors(failed);
-    // Some deleted and some not is partial (8); none deleted is the failure's own.
     if failures > 0 {
         output.exit = match (deleted_any, first_exit) {
             (false, Some(exit)) => exit,
@@ -411,15 +404,13 @@ fn list(
 ) -> Result<Output> {
     let page_id = ctx.resolve_page(page)?;
     let records = ctx.workspace()?.state().page_comments(&page_id)?;
-    // The comments are the local copy. Say how old it may be: an edit made in
-    // the browser since then is not in it.
     let checked_at = match refreshed {
         Some(_) => Some(confed_core::state::now()),
         None => ctx.workspace()?.state().get_meta(COMMENTS_CHECKED_AT_KEY)?,
     };
     let marks = page_file(ctx, &page_id).map(|(_, _, f)| f.marks).unwrap_or_default();
 
-    // A reply has no status of its own: it is as resolved as its thread.
+    // A reply is as resolved as its thread (ADR-0013#d31)
     let thread_resolved = |record: &confed_core::state::CommentRecord| {
         let mut current = record;
         for _ in 0..records.len() {
@@ -442,7 +433,6 @@ fn list(
         if inline_only && record.kind != "inline" {
             continue;
         }
-        // Only a thread's root is anchored; a reply sits on its thread.
         let anchor: Option<confed_api::InlineAnchor> = record
             .anchor
             .as_deref()
@@ -540,8 +530,6 @@ fn list(
         result["changed"] = json!(changed);
     }
     let output = Output::new(result, human);
-    // Comments are read from the local copy; say so when the page itself is
-    // gone from the server.
     let gone = ctx.workspace()?.state().get_remote(&page_id)?.is_some_and(|r| r.deleted);
     Ok(if gone {
         output.warn(format!(
@@ -576,9 +564,7 @@ async fn add(
     }
 
     let mut sidecar_reason: Option<&str> = None;
-    // An inline anchor must name one place in the page's text, as Confluence
-    // extracts it. Checked against the base copy, so a missing or ambiguous
-    // anchor fails before anything is written or sent.
+    // Checked against the base, so a bad anchor fails before any write (ADR-0013#d32)
     let mut selection = None;
     if let Some(anchor_text) = anchor {
         selection = Some(check_anchor(ctx, &page_id, anchor_text, placement.occurrence)?);
@@ -634,7 +620,6 @@ async fn add(
         author: None,
         date: None,
         resolved: false,
-        // The occurrence is kept so push posts the one that was picked.
         anchor: anchor.map(|text| confed_api::InlineAnchor {
             text: text.to_string(),
             match_index: placement.occurrence.map(|n| n - 1),
@@ -693,7 +678,7 @@ async fn resolve(
     }
     let data_center = flavor == confed_api::Flavor::DataCenter;
 
-    let mut targets: Vec<(String, String)> = Vec::new(); // (page, id)
+    let mut targets: Vec<(String, String)> = Vec::new();
     let mut skipped: Vec<serde_json::Value> = Vec::new();
     match all {
         Some(page) => {
@@ -730,8 +715,6 @@ async fn resolve(
     }
 
     let ids: Vec<&String> = targets.iter().map(|(_, id)| id).collect();
-    // A draft is what waits in the sidecar: nothing when nothing was queued,
-    // and after a push only what it could not resolve.
     let mut result =
         json!({ "queued": ids, "skipped": skipped, "draft": !push && !targets.is_empty() });
     let mut human = String::new();
@@ -748,8 +731,7 @@ async fn resolve(
         let pages: Vec<String> = targets.iter().map(|(page, _)| page.clone()).collect();
         let outcome = push_now(ctx, pages).await?;
         failed = outcome.failed.clone();
-        // `push`, as `add --push` names it; `result` is the old name, kept
-        // for scripts that read it.
+        // `result` is the old key, kept for scripts (ADR-0013#d30)
         result["push"] = comment_results(&outcome);
         result["result"] = comment_results(&outcome);
         result["draft"] = json!(!outcome.failed.is_empty());
@@ -789,7 +771,6 @@ fn write_sidecar(ctx: &Context, page_id: &str, sidecar: &comments::Sidecar) -> R
         std::fs::create_dir_all(parent)
             .map_err(|e| ConfedError::io(format!("creating {}", parent.display()), e))?;
     }
-    // Resolves queued earlier are unsent work too, and stay.
     let text = comments::render_with_requests(
         page_id,
         &record.title,
@@ -908,8 +889,6 @@ fn check_anchor(
 /// What a push created, as the server reported it: id, kind, and for an
 /// inline comment the text it is anchored to and Confluence's marker ref.
 fn posted_details(ctx: &Context, page_id: &str, ids: &[String]) -> Result<serde_json::Value> {
-    // The comment may sit on another page than the one asked about; look
-    // everywhere rather than report it with no kind.
     let ws = ctx.workspace()?;
     let mut records = ws.state().page_comments(page_id)?;
     for page in ws.state().all_pages()? {

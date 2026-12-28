@@ -53,9 +53,7 @@ fn generate_at(
             dom::MAX_DEPTH
         )));
     }
-    // A user may have written an inline comment mark at the start of a line,
-    // where CommonMark would read it as an HTML block; the same repair the
-    // renderer applies keeps it a paragraph.
+    // CommonMark reads a mark that opens a line as an HTML block (ADR-0013#d120)
     let markdown = marks::normalize_line_starts(markdown);
     let arena = Arena::new();
     let root = mdblock::parse(&arena, &markdown);
@@ -67,12 +65,10 @@ fn generate_at(
         source: markdown.clone(),
     };
     let mut out = String::new();
-    // Checked block by block, so a failure names the Markdown line that
-    // caused it rather than a byte offset into storage nobody has seen.
+    // Checked per block, so a failure names its Markdown line (ADR-0013#d121)
     for group in mdblock::groups(root, &markdown) {
         let block = group[0];
-        // Generating recurses through the block; one nested past what any page
-        // needs would overflow the stack, so it is refused first.
+        // A block nested too deep would overflow the stack (ADR-0013#d122)
         if group.iter().any(|b| depth_of(b) > dom::MAX_DEPTH) {
             let line = block.data.borrow().sourcepos.start.line + line_offset;
             return Err(ConvertError::Generate(format!(
@@ -83,7 +79,6 @@ fn generate_at(
         }
         let start = out.len();
         if group.len() > 1 {
-            // A `<details>` with blank lines inside: one expand.
             g.html_block(mdblock::group_text(&group, &markdown).trim_end(), &mut out)?;
         } else {
             g.block(block, &mut out)?;
@@ -94,8 +89,7 @@ fn generate_at(
                 "line {line}: the storage written for this block is not well-formed ({detail})"
             )));
         }
-        // XML 1.0 has no place for most control characters: the server would
-        // refuse the whole body, naming no line. Said here, with the line.
+        // The server refuses XML control characters without naming a line (ADR-0013#d123)
         if let Some(c) = out[start..].chars().find(|c| forbidden_in_xml(*c)) {
             let line = block.data.borrow().sourcepos.start.line + line_offset;
             return Err(ConvertError::Generate(format!(
@@ -105,9 +99,7 @@ fn generate_at(
             )));
         }
     }
-    // A mark cannot open a line, so one meant to cover a line's first word
-    // is written a character in (`s<!--c 7-->econd`). Its marker goes where
-    // the mark means, before that character.
+    // The marker goes back before the character its mark stepped over (ADR-0013#d124)
     let stripped = marks::strip(&markdown);
     for mark in &stripped.marks {
         let MarkId::Comment(id) = &mark.id else { continue };
@@ -212,9 +204,7 @@ impl<'a> Generator<'a> {
             NodeValue::CodeBlock(c) => {
                 let info = c.info.trim();
                 if info == PRESERVED_LANG {
-                    // The lossless path: the user's bytes go up untouched. The
-                    // only thing standing between a mangled edit and a corrupted
-                    // page is this check.
+                    // This check is all that stops a mangled fence corrupting the page (ADR-0013#d125)
                     let raw = c.literal.strip_suffix('\n').unwrap_or(&c.literal);
                     dom::check_well_formed(raw)
                         .map_err(|detail| ConvertError::InvalidPreservedBlock { line, detail })?;
@@ -242,7 +232,6 @@ impl<'a> Generator<'a> {
                     }
                     out.push_str("</ac:task-list>");
                 } else {
-                    // A numbered list that does not start at 1 keeps its start.
                     let open = match l.list_type {
                         ListType::Ordered if l.start != 1 => format!(r#"<ol start="{}">"#, l.start),
                         ListType::Ordered => "<ol>".to_string(),
@@ -269,9 +258,7 @@ impl<'a> Generator<'a> {
             }
             NodeValue::Table(_) => self.table(node, out)?,
             NodeValue::HtmlBlock(h) => self.html_block(h.literal.trim_end(), out)?,
-            // Anything else (footnotes, description lists, math…) is not
-            // reachable with our parser options; render its text rather than
-            // dropping it.
+            // Unreachable nodes render their text rather than vanish (ADR-0013#d126)
             _ => {
                 out.push_str("<p>");
                 self.inline_run(node, out)?;
@@ -283,8 +270,6 @@ impl<'a> Generator<'a> {
 
     fn item(&self, node: &'a AstNode<'a>, out: &mut String) -> ConvertResult<()> {
         out.push_str("<li>");
-        // A box the parser took although it was escaped, `- \[x\] text`, is
-        // the item's text: put back what the parser took away.
         if let NodeValue::TaskItem(ref state) = node.data.borrow().value {
             let mark = state.symbol.unwrap_or(' ');
             out.push_str(&format!("[{}] ", dom::escape_text(&mark.to_string())));
@@ -319,16 +304,12 @@ impl<'a> Generator<'a> {
             self.inline_run(children[0], out)?;
             return Ok(());
         }
-        // A lone line CommonMark took for an HTML block (`- </u>`) that is not
-        // markup after all goes up as the item's text, as a paragraph would —
-        // not wrapped in a `<p>` the next round trip would take away.
+        // A stray tag in an item is text, or the round trip would change it (ADR-0013#d127)
         if let [only] = children.as_slice() {
             if let NodeValue::HtmlBlock(h) = &only.data.borrow().value {
                 let literal = h.literal.trim_end();
                 if dom::check_well_formed(literal).is_err() {
                     let text = self.as_markdown(literal)?;
-                    // One paragraph is the item's text, unwrapped as any
-                    // single paragraph in an item is.
                     match text.strip_prefix("<p>").and_then(|t| t.strip_suffix("</p>")) {
                         Some(inner) if !inner.contains("<p>") => out.push_str(inner),
                         _ => out.push_str(&text),
@@ -369,9 +350,7 @@ impl<'a> Generator<'a> {
         out: &mut String,
     ) -> ConvertResult<()> {
         let children: Vec<&'a AstNode<'a>> = node.children().collect();
-        // The title is the alert line's, `> [!NOTE] Title`. A first paragraph
-        // that is all bold is body text: taken for the title, a panel whose
-        // body is one bold paragraph would lose its body.
+        // Only the alert line holds a title; a bold paragraph is body (ADR-0013#d128)
         let title = explicit_title;
         out.push_str(&format!(
             r#"<ac:structured-macro ac:name="{}" ac:schema-version="1">"#,
@@ -414,8 +393,6 @@ impl<'a> Generator<'a> {
     }
 
     fn html_block(&self, literal: &str, out: &mut String) -> ConvertResult<()> {
-        // A line that is only inline comment marks (a closer left alone on a
-        // line) is layer, not content.
         if literal.trim_start().starts_with("<!--")
             && marks::parse_marker(first_comment(literal)).is_some()
         {
@@ -453,12 +430,7 @@ impl<'a> Generator<'a> {
             out.push_str("</ac:rich-text-body></ac:structured-macro>");
             return Ok(());
         }
-        // Hand-written HTML: pass it through when it is well-formed. Otherwise
-        // it was never markup — lines that only looked like tags — so it is
-        // read again as the Markdown it is, with the `<` that starts each line
-        // escaped so no line of it can start an HTML block again. Its stray
-        // tags become text, and the Markdown on the lines CommonMark swept in
-        // with it is not lost.
+        // Malformed HTML was never markup, so it is read again as Markdown (ADR-0013#d129)
         match dom::check_well_formed(literal) {
             Ok(()) => out.push_str(literal),
             Err(_) => out.push_str(&self.as_markdown(literal)?),
@@ -485,8 +457,6 @@ impl<'a> Generator<'a> {
         escaped.push('\n');
         generate_at(&escaped, self.opts, self.line_offset, self.nesting + 1)
     }
-
-    // -- inline ------------------------------------------------------------
 
     fn inlines(&self, parent: &'a AstNode<'a>, out: &mut String) -> ConvertResult<()> {
         let children: Vec<_> = parent.children().collect();
@@ -555,7 +525,6 @@ impl<'a> Generator<'a> {
                 let Some(r) = self.opts.marker_ref_for(&id) else { return };
                 let mut open = self.open_marks.borrow_mut();
                 let Some(pos) = open.iter().rposition(|o| o == r) else { return };
-                // Close whatever opened after it, close it, reopen the rest.
                 let inner: Vec<String> = open.drain(pos + 1..).collect();
                 for i in inner.iter().rev() {
                     emit_marker_close(out, i);
@@ -567,7 +536,7 @@ impl<'a> Generator<'a> {
                     open.push(i);
                 }
             }
-            // Drafts are created through the API, never written into storage.
+            // Drafts are posted through the API, never written into storage (ADR-0013#d130)
             Some(_) | None => {}
         }
     }
@@ -583,15 +552,10 @@ impl<'a> Generator<'a> {
                 out.push_str(&dom::escape_text(&c.literal));
                 out.push_str("</code>");
             }
-            // An inline comment mark becomes the marker Confluence attaches
-            // the thread to.
             NodeValue::HtmlInline(h) if marks::parse_marker(h.trim()).is_some() => {
                 self.mark(h, out);
             }
-            // `<u>`, `<sub>`, `<sup>` come back through here; they are already
-            // storage-legal XHTML.
             NodeValue::HtmlInline(h) => match html_tag(h) {
-                // Storage is XML: a bare `<br>` is written the way it closes.
                 HtmlTag::Open(name) if dom::is_void(&name) => {
                     let inner = h.trim_end_matches('>').trim_end();
                     out.push_str(inner);
@@ -623,7 +587,6 @@ impl<'a> Generator<'a> {
                 }
             }
             NodeValue::Image(l) => {
-                // Alt text is an attribute: marks in it have nowhere to go.
                 let saved = self.open_marks.borrow().clone();
                 let mut alt = String::new();
                 self.inlines(node, &mut alt)?;
@@ -640,11 +603,7 @@ impl<'a> Generator<'a> {
     fn link(&self, url: &str, label: &str) -> String {
         let url = unwrap_destination(url);
 
-        // A link into this page's sidecar is a link to an attachment, and the
-        // rest of its path is a file name: a `#` in it is part of the name, not
-        // a fragment. Left as a plain <a href> it would be a dead relative link
-        // once the page is back in Confluence. Only paths that really are
-        // inside the sidecar count — a bare `Other.md` is a page, not a file.
+        // A sidecar path is an attachment name, `#` included (ADR-0013#d131)
         if let Some(file) = self.sidecar_filename(&url) {
             let file = percent_decoded(&file).unwrap_or(file);
             let body = if label.contains('<') {
@@ -658,9 +617,6 @@ impl<'a> Generator<'a> {
             );
         }
 
-        // `Page.md#Section` and `#Section`: the anchor is not part of what the
-        // link points at. Split off, it goes back as `ac:anchor` on the page
-        // link — or on a link within this page.
         if let Some((target, fragment)) = url.split_once('#') {
             let anchor = fragment.replace("%20", " ").replace("%25", "%");
             if !anchor.is_empty() {
@@ -678,10 +634,6 @@ impl<'a> Generator<'a> {
             }
         }
 
-        // `[@Name](user:<key>)` names somebody directly — the way to write a
-        // mention of someone confed has not resolved yet (`confed user search`
-        // gives the key). `user:account-id=…` and `user:username=…` say which
-        // attribute; a bare key is matched against known people, else a userkey.
         if let Some(id) = url.strip_prefix("user:") {
             let named = id.split_once('=').and_then(|(attr, value)| {
                 crate::UserIdAttr::parse(attr).map(|attr| (attr, value.to_string()))
@@ -699,8 +651,6 @@ impl<'a> Generator<'a> {
             );
         }
 
-        // A link to somebody's profile is a mention, and goes back as the
-        // element it came from — identified the way this site identifies people.
         if let Some(user) = self.opts.users.values().find(|u| u.profile_url == url) {
             return format!(
                 r#"<ac:link><ri:user ri:{}="{}" /></ac:link>"#,
@@ -709,9 +659,7 @@ impl<'a> Generator<'a> {
             );
         }
 
-        // Markdown editors percent-encode a path with a space in it
-        // (`Team%20Handbook/…`); the angle-bracket form spells it as it is.
-        // Both name the same file.
+        // Editors percent-encode paths; both spellings name one file (ADR-0013#d132)
         let decoded = percent_decoded(&url);
         let target = self
             .opts
@@ -732,9 +680,6 @@ impl<'a> Generator<'a> {
             };
         }
 
-        // `…/display/KEY/Title` is a page by title — another space's, or one of
-        // this space's that is not in the workspace. It goes back as a page
-        // link, which is what the reader saw, not a hard-coded URL.
         if let Some((space, title)) = display_url(&self.opts.base_url, &url) {
             let other = (space != self.opts.space_key).then_some(space.as_str());
             return page_link_by_title(&title, other, label);
@@ -810,7 +755,6 @@ impl<'a> Generator<'a> {
             }
             return None;
         }
-        // No sidecar configured: a bare filename is still an attachment.
         if url.contains('/') {
             None
         } else {
@@ -818,10 +762,6 @@ impl<'a> Generator<'a> {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Patching
-// ---------------------------------------------------------------------------
 
 pub fn patch(
     base_storage: &str,
@@ -852,11 +792,9 @@ fn patch_recording(
 ) -> ConvertResult<(String, Vec<Regenerated>)> {
     check_map_matches(base_storage, base_map, base_markdown)?;
 
-    // Marks keep every line count, so the repair cannot move a block.
     let new_markdown = &marks::normalize_line_starts(new_markdown);
     let new_ranges = mdblock::split_blocks(new_markdown);
-    // From the base Markdown, which the map was just checked against: a map an
-    // older confed recorded holds hashes of another kind.
+    // A map from an older confed holds hashes of another kind (ADR-0013#d133)
     let base_hashes: Vec<String> = base_map
         .blocks
         .iter()
@@ -866,10 +804,7 @@ fn patch_recording(
         new_ranges.iter().map(|(s, e)| slice_lines(new_markdown, *s, *e)).collect();
     let new_hashes: Vec<String> = new_texts.iter().map(|t| hash_text(t)).collect();
 
-    // Everything before the first block (a stray comment, indentation) is not
-    // owned by any block, so it rides along at the front.
-    // With no blocks at all — a page of nothing but spacer paragraphs — the
-    // whole body is unowned, and kept.
+    // Bytes before the first block belong to no block and are kept (ADR-0013#d134)
     let prefix = match base_map.blocks.first() {
         Some(b) => &base_storage[..b.storage_span.0],
         None => base_storage,
@@ -878,8 +813,6 @@ fn patch_recording(
     out.push_str(prefix);
 
     let ops = capture_diff_slices(Algorithm::RawMyers, &base_hashes, &new_hashes);
-    // The base bytes of the blocks an edit replaces, for what a regenerated
-    // block takes back from them (its emoticons).
     let base_of = |old_index: usize, old_len: usize| -> &str {
         match (base_map.blocks.get(old_index), base_map.blocks.get(old_index + old_len - 1)) {
             (Some(first), Some(last)) if old_len > 0 => {
@@ -912,8 +845,7 @@ fn patch_recording(
             }
             DiffOp::Delete { old_index, old_len, .. } => {
                 deleted = Some((old_index, old_len));
-                // The tags between a deleted block and the next — a layout
-                // section ending — still close what they close.
+                // Closing tags after a deleted block still have to close (ADR-0013#d135)
                 for i in old_index..old_index + old_len {
                     out.push_str(structural_gap(base_storage, base_map, i));
                 }
@@ -922,10 +854,7 @@ fn patch_recording(
                 self_generate(&new_texts, &new_ranges, new_index, new_len, opts, &mut out)?;
             }
             DiffOp::Replace { old_index, old_len, new_index, new_len } => {
-                // One table, list or task list edited in place: its unchanged
-                // rows or items keep their bytes, and only the edited ones are
-                // regenerated — a one-word fix in a cell does not rewrite the
-                // table, and what Markdown cannot spell survives in the rest.
+                // Untouched rows and items keep their bytes (ADR-0013#d136)
                 let inside = (old_len == 1 && new_len == 1)
                     .then(|| {
                         let block = &base_map.blocks[old_index];
@@ -976,8 +905,7 @@ fn patch_recording(
         }
     }
 
-    // No trimming: with every block unchanged, `prefix + Σ(span + gap)` is the
-    // base document byte for byte, and that identity is a tested guarantee.
+    // Untrimmed: unedited blocks reproduce the base byte for byte (ADR-0013#d137)
     let body = out;
     dom::check_well_formed(&body)
         .map_err(|e| ConvertError::Generate(format!("patched body is not well-formed: {e}")))?;
@@ -1005,8 +933,6 @@ pub fn patch_losses(
     new_markdown: &str,
     opts: &ConvertOptions,
 ) -> ConvertResult<Vec<Loss>> {
-    // From the patch itself: what a regenerated stretch's base had that the
-    // stretch, as it will be sent, has not.
     let (body, regenerated) =
         patch_recording(base_storage, base_map, base_markdown, new_markdown, opts)?;
     let mut out = Vec::new();
@@ -1195,8 +1121,7 @@ fn patch_inside(
                 {
                     let unit = &generated[*start..*end];
                     if kind == BlockKind::TaskList {
-                        // A ticked or edited task keeps its id (and uuid):
-                        // Cloud does not give a task without one a new id.
+                        // Cloud gives a task without an id no new one (SPEC-0001#s49)
                         match base_rows.get(old_index + j).filter(|_| j < old_len) {
                             Some(base_task) => out.push_str(&task_like(unit, base_task)),
                             None => out.push_str(unit),
@@ -1207,8 +1132,6 @@ fn patch_inside(
                         out.push_str(unit);
                         continue;
                     }
-                    // A replaced row is shaped like the row it replaces; an
-                    // added one like a body row of the base.
                     let (base_row, own) = if j < old_len {
                         (base_rows[old_index + j], true)
                     } else {
@@ -1569,10 +1492,6 @@ fn check_map_matches(
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
 /// Close a marker — or, when it was opened and nothing came between, take
 /// the empty pair back out.
 fn emit_marker_close(out: &mut String, r: &str) {
@@ -1704,7 +1623,6 @@ fn unbalanced_html<'a>(children: &[&'a AstNode<'a>]) -> Vec<bool> {
             HtmlTag::Close(name) if dom::is_void(&name) => {}
             HtmlTag::Close(name) => match open.iter().rposition(|(_, n)| *n == name) {
                 Some(at) => {
-                    // Whatever opened inside it and never closed is text.
                     for (j, _) in open.drain(at..).skip(1) {
                         as_text[j] = true;
                     }
@@ -1795,9 +1713,7 @@ mod tests {
         assert_eq!(gen("a <b>bold\n"), "<p>a &lt;b&gt;bold</p>");
         assert_eq!(gen("stray </u> close\n"), "<p>stray &lt;/u&gt; close</p>");
         assert_eq!(gen("**Map<K, V>**\n"), "<p><strong>Map&lt;K, V&gt;</strong></p>");
-        // Inside a balanced pair, only the unbalanced tag is text.
         assert_eq!(gen("<u>Vec<T></u>\n"), "<p><u>Vec&lt;T&gt;</u></p>");
-        // Balanced and void tags are still markup.
         assert_eq!(
             gen("H<sub>2</sub>O and x<sup>2</sup>\n"),
             "<p>H<sub>2</sub>O and x<sup>2</sup></p>"
@@ -1848,7 +1764,6 @@ mod tests {
     fn cdata_end_marker_inside_code_is_split() {
         let out = gen("```\na]]>b\n```\n");
         assert!(out.contains("<![CDATA[a]]]]><![CDATA[>b]]>"), "{out}");
-        // And the result is still parseable back to the original text.
         let doc = dom::parse_fragment(&out).unwrap();
         let el = doc[0].as_element().unwrap();
         assert_eq!(macros::plain_text_body(el).as_deref(), Some("a]]>b"));
@@ -2071,7 +1986,6 @@ mod numbered_rows_tests {
         );
         assert!(out.contains(r#"<tr><td class="numberingColumn">1</td><td><p>Draft</p>"#), "{out}");
 
-        // A row added at the end is numbered after the others.
         let opts = ConvertOptions::default();
         let base = crate::storage_to_markdown(HEADED, &opts).unwrap();
         let added = base.markdown.trim_end().to_string() + "\n| Ship | Carol |\n";
@@ -2135,7 +2049,6 @@ mod layout_tests {
         assert!(markdown.starts_with("First.\n\nSecond."), "{markdown}");
         assert!(markdown.contains("```confluence"), "the two columns: {markdown}");
         assert!(markdown.contains("Last."), "{markdown}");
-        // A regenerated block is followed by a newline, as anywhere.
         assert_eq!(out.replace('\n', ""), PAGE.replace("Second.", "Changed."));
 
         let (_, out) = edit("Second.\n\n", "");
@@ -2462,7 +2375,6 @@ mod page_link_tests {
             format!("<ul>{}<li>second item, edited</li>{}</ul>", items[0], items[2])
         );
 
-        // An added item, and a removed one.
         let out = patched(&storage, ("- second item\n", "- second item\n- new one\n"));
         assert!(
             out.contains(items[0]) && out.contains(items[2]) && out.contains("<li>new one</li>"),
@@ -2499,10 +2411,8 @@ mod page_link_tests {
         );
         assert!(!out.contains("href="), "{out}");
 
-        // A link within the page is an anchor link too.
         let out = crate::markdown_to_storage("[setup](#Setup)\n", &opts).unwrap();
         assert!(out.contains(r#"<ac:link ac:anchor="Setup">"#), "{out}");
-        // An outside URL keeps its fragment as it is.
         let out = crate::markdown_to_storage("[x](https://example.com/a#b)\n", &opts).unwrap();
         assert!(out.contains(r#"href="https://example.com/a#b""#), "{out}");
     }
@@ -2518,7 +2428,6 @@ mod page_link_tests {
             out,
             r#"<p><ac:link><ri:page ri:content-title="CH-200.5. Подготовить план (v.1.1)" /></ac:link></p>"#
         );
-        // The file name is truncated; the title is the server's.
         let out = crate::markdown_to_storage("see [the model](WALL.md)\n", &dc()).unwrap();
         assert!(out.contains(r#"ri:content-title="Разделы (с учетом всех примечаний)""#), "{out}");
         assert!(out.contains("<![CDATA[the model]]>"), "a different label is kept: {out}");
@@ -2651,7 +2560,6 @@ mod inline_mark_tests {
         );
         assert_eq!(gen("&<!--c 7-->amp<!--/c 7-->\n"), format!("<p>{M7}&amp;amp{E}</p>"));
         assert_eq!(gen("`x`<!--c 7--> y<!--/c 7-->\n"), format!("<p>{M7}<code>x</code> y{E}</p>"));
-        // A mark further along the line is where it is.
         assert_eq!(gen("ab<!--c 7-->c<!--/c 7-->\n"), format!("<p>ab{M7}c{E}</p>"));
     }
 
@@ -2693,8 +2601,6 @@ mod inline_mark_tests {
             gen("<!--c new Is this right?-->The team<!--/c new--> owns it.\nSecond line.\n"),
             "<p>The team owns it. Second line.</p>"
         );
-        // The repair steps the opener in a character; the marker still
-        // covers the whole word.
         assert_eq!(gen("- <!--c 7-->item<!--/c 7-->\n"), format!("<ul><li>{M7}item{E}</li></ul>"));
     }
 

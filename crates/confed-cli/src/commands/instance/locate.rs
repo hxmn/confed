@@ -146,7 +146,6 @@ pub async fn locate(
             member.space_key, member.dir
         )));
     }
-    // A new path: its directory names the parent, its file name the title.
     let stem = with_md.trim_end_matches(".md");
     let (dir, name) = match stem.rsplit_once('/') {
         Some((dir, name)) => (Some(dir), name),
@@ -267,8 +266,6 @@ pub fn normalize(path: &Path) -> PathBuf {
     out
 }
 
-// --------------------------------------------------------------- locate ---
-
 /// `confed instance locate`: where each named page is, locally and on the server.
 pub async fn run(
     ctx: &mut Context,
@@ -381,8 +378,6 @@ async fn describe(
         "on_server": on_server,
     }))
 }
-
-// ----------------------------------------------------------------- tree ---
 
 /// `confed instance tree`: the pages under one page, or a whole space, as the
 /// last fetch (or, with `--remote`, the server) lists them.

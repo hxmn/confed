@@ -65,7 +65,6 @@ impl Tree {
         let mut nodes: Vec<Node> = Vec::with_capacity(scan.pages.len());
         let mut by_id: HashMap<String, usize> = HashMap::new();
         let mut by_path: HashMap<String, usize> = HashMap::new();
-        // Parent as recorded by confed, resolved to an index in a second pass.
         let mut parent_ids: Vec<Option<String>> = Vec::with_capacity(scan.pages.len());
 
         for page in &scan.pages {
@@ -102,14 +101,11 @@ impl Tree {
         for index in 0..nodes.len() {
             let parent = match &parent_ids[index] {
                 Some(id) => by_id.get(id.as_str()).copied(),
-                // A page confed has no record of (a brand new file) is placed by
-                // its path: `Handbook/Onboarding.md` sits under `Handbook.md`.
                 None => parent_by_path(&nodes[index].path).and_then(|p| by_path.get(&p).copied()),
             };
             match parent {
                 Some(parent) if parent != index => nodes[parent].children.push(index),
-                // An unknown parent means the parent was not pulled: show it at
-                // the top level rather than hiding the page.
+                // An unknown parent shows the page at the top, not hidden (ADR-0013#d272)
                 _ => roots.push(index),
             }
         }
@@ -336,7 +332,6 @@ mod tests {
         ]);
         let records = vec![
             record("1", "Root.md", None, None),
-            // Zulu is pinned first on the server, so it wins over alphabetical.
             record("2", "Root/Zulu.md", Some("1"), Some(0)),
             record("3", "Root/Alpha.md", Some("1"), None),
             record("4", "Root/Mike.md", Some("1"), None),
@@ -370,8 +365,6 @@ mod tests {
         let mut tree = Tree::build(&scan, &records, &[]);
         tree.set_all_expanded(false);
 
-        // No ancestors, and no match on the path: `Handbook/Onboarding.md` is
-        // not a page called "handbook".
         assert_eq!(labels(&tree, "book"), ["Handbook", "  Onboarding", "    Week One", "Runbook"]);
         let found = |query: &str| -> Vec<&str> {
             tree.search_titles(query).iter().map(|row| tree.nodes[row.node].label()).collect()

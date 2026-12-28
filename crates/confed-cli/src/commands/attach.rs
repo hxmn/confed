@@ -49,8 +49,7 @@ pub async fn run(ctx: &mut Context, args: &AttachArgs) -> Result<Output> {
             ));
         }
         let dest = sidecar.join(name);
-        // A file already in the sidecar is attached as it is. Copying a file
-        // onto itself opens it for writing first, which empties it.
+        // Copying a file onto itself would empty it (ADR-0013#d27)
         if !same_file(file, &dest) {
             std::fs::copy(file, &dest)
                 .map_err(|e| ConfedError::io(format!("copying {}", file.display()), e))?;
@@ -183,8 +182,7 @@ async fn remove(
     filename: &str,
     push: bool,
 ) -> Result<Output> {
-    // A file name, never a path: `../../notes.txt` or an absolute path would
-    // remove a file outside the sidecar.
+    // A path here could remove a file outside the sidecar (ADR-0013#d28)
     if filename.is_empty()
         || filename == "."
         || filename == ".."
@@ -207,8 +205,6 @@ async fn remove(
             "no attachment {filename} on this page; `confed attach <page> --list --remote` shows what is there"
         )));
     }
-    // What gets deleted must be something this workspace has seen: a file — or
-    // a version of one — that only the server has is pulled first.
     if record.is_some_and(|a| !a.downloaded) {
         return Err(ConfedError::state_with_hint(
             format!("{filename} has a version on the server that has not been pulled here"),
@@ -220,7 +216,6 @@ async fn remove(
             .map_err(|e| ConfedError::io(format!("removing {filename}"), e))?;
     }
 
-    // Never uploaded, so there is nothing on the server to chase.
     if !on_server {
         return Ok(Output::new(
             json!({
@@ -232,8 +227,6 @@ async fn remove(
     }
 
     if !push {
-        // Said in the JSON too: a plain `confed push` holds the deletion back,
-        // and a reader of only the result would take "staged" for queued.
         let needs = "the server delete needs `confed push --allow-delete`, or `attach --rm --push`";
         return Ok(Output::new(
             json!({
@@ -255,10 +248,7 @@ async fn remove(
     let scope = vec![local_path.to_string()];
     let ws = ctx.workspace_mut()?;
     let _lock = ws.lock()?;
-    // `allow_attachment_delete`, not `allow_delete`: removing an attachment must
-    // not become a way to delete the page it hangs off.
-    // This file, and nothing else: not the page's other staged deletions,
-    // nor its unpushed edits.
+    // Deleting an attachment must never license deleting its page (ADR-0013#d29)
     let expected = format!("{}/{filename}", paths::sidecar_for(local_path));
     let outcome = engine
         .push(

@@ -38,8 +38,6 @@ pub fn options() -> ConvertOptions {
     let mut link_targets = HashMap::new();
     link_targets.insert("runbook.md".to_string(), PageTarget::Title("Runbook".to_string()));
 
-    // The corpus mentions this person; without them the fixtures would exercise
-    // the unresolved path instead of the rendering under test.
     let mut users = HashMap::new();
     for (id, name) in [("557058:abcd", "Dana Whitfield"), ("557058:aaaa-bbbb", "Sam Okonjo")] {
         users.insert(

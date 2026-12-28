@@ -282,10 +282,7 @@ impl Context {
             })?,
         };
 
-        // A stored secret goes only to the origin it was stored for. A base URL
-        // from the flag, the environment or the config that points elsewhere —
-        // a staging URL left in the shell — would otherwise get this
-        // workspace's credential, and its pages taken for this space's.
+        // A stored secret goes only to the origin it was stored for (ADR-0013#d61)
         if let Some(session) = &session {
             let token_given =
                 self.resolver.lookup(&config::TOKEN, self.global.token.as_deref()).is_some();
@@ -509,7 +506,6 @@ impl Context {
     pub fn workspace_path(&self, arg: &str) -> String {
         let arg = arg.replace('\\', "/");
         let Ok(ws) = self.workspace() else { return arg };
-        // A page id is not a path.
         if !arg.is_empty() && arg.chars().all(|c| c.is_ascii_digit()) {
             return arg;
         }
@@ -534,7 +530,6 @@ impl Context {
                     || ws.state().get_page_by_path(p).ok().flatten().is_some()
                     || ws.state().get_page_by_path(&format!("{p}.md")).ok().flatten().is_some())
         };
-        // A glob is a pattern, not a file: it is relative to here, like git's.
         if arg.contains('*') || names_something(&joined) || !names_something(&normalize_rel(&arg)) {
             joined
         } else {
@@ -569,8 +564,6 @@ impl Context {
 
     pub fn resolve_page(&self, reference: &str) -> Result<String> {
         let ws = self.workspace()?;
-        // `KEY:path` names a page of this space, or of another member of this
-        // instance; anything else with a colon is just a path.
         let own = ws.space_key().unwrap_or_default();
         if crate::pageref::is_url(reference) {
             return self.resolve_url(ws, &own, reference);
@@ -597,12 +590,10 @@ impl Context {
             if ws.state().get_page(id)?.is_some() {
                 return Ok(id.to_string());
             }
-            // A page that exists on the server but has not been materialized yet.
             if ws.state().get_remote(id)?.is_some() {
                 return Ok(id.to_string());
             }
         }
-        // Fall back to the file itself, which knows its own id.
         let path = ws.absolute(&normalized);
         if path.exists() {
             let content = std::fs::read_to_string(&path)
@@ -741,8 +732,7 @@ fn normalize_rel(path: &str) -> String {
     for part in path.split('/') {
         match part {
             "" | "." => {}
-            // Climbing above the workspace is kept, for the caller to refuse
-            // — not quietly taken back to its root.
+            // A climb above the workspace is kept for the caller to refuse (ADR-0013#d62)
             ".." if parts.last().is_some_and(|p| *p != "..") => {
                 parts.pop();
             }
@@ -864,7 +854,6 @@ mod path_tests {
         assert_eq!(split_space_ref("https://wiki.example.test/x"), None);
         assert_eq!(split_space_ref("Plan: draft.md"), None);
         assert_eq!(split_space_ref("Docs:a.md"), None, "keys are capitals");
-        // …unless a space of that key, in any case, is known.
         let known = |k: &str| k.eq_ignore_ascii_case("docs");
         assert_eq!(split_space_ref_with("docs:a.md", known), Some(("docs", "a.md")));
         assert_eq!(split_space_ref_with("Notes:a.md", known), None);

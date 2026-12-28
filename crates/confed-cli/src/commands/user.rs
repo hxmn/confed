@@ -15,8 +15,7 @@ pub async fn run(ctx: &mut Context, command: &UserCommand) -> Result<Output> {
     let mut human = String::new();
     let mut entries = Vec::new();
     for user in &people {
-        // The id a mention carries: the userkey on Data Center, the account id
-        // on Cloud.
+        // Mentions carry a userkey on Data Center, an account id on Cloud (SPEC-0001#s20)
         let mention = match (&user.user_key, &user.account_id) {
             (Some(key), _) => Some(format!("[@{}](user:{key})", user.display_name)),
             (None, Some(id)) => Some(format!("[@{}](user:account-id={id})", user.display_name)),

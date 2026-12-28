@@ -222,14 +222,12 @@ fn the_conversion_context_is_rebuilt_when_its_index_moves() {
     let opts = page_convert_options(&ws, "Team Handbook.md").unwrap();
     assert_eq!(opts.page_titles.get("1001").map(String::as_str), Some("Team Handbook"));
 
-    // Nothing indexed changed: the same context, not rebuilt.
     let before = ws.state().index_generation();
     let mut bumped = record("1001", "Team Handbook", "Team Handbook.md");
     bumped.version = 2;
     ws.state().upsert_page(&bumped).unwrap();
     assert_eq!(ws.state().index_generation(), before);
 
-    // A rename and a new page are seen.
     ws.state().upsert_page(&record("1001", "Onboarding", "Onboarding.md")).unwrap();
     ws.state().upsert_page(&record("1002", "Фраза", "Фраза.md")).unwrap();
     let opts = page_convert_options(&ws, "Onboarding.md").unwrap();

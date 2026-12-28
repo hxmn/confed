@@ -47,7 +47,6 @@ pub fn run_local(ctx: &mut Context, args: &LogArgs) -> Result<Output> {
             entry.result,
             entry.detail.clone().unwrap_or_default()
         );
-        // Which page an entry is about only matters when the log spans the space.
         if page_id.is_none() {
             if let Some(page) = page.or(entry.page_id.as_ref()) {
                 line = format!("{line}  {}", ctx.style.dim(page));
@@ -86,7 +85,6 @@ async fn page_history(ctx: &mut Context, args: &LogArgs, page_id: &str) -> Resul
         Err(e) => return Err(e.into()),
     };
 
-    // Cloud names an author by account id: shown by name, kept as the id.
     let names = confed_core::people::author_names(
         client.as_ref(),
         ctx.workspace().ok(),
@@ -224,8 +222,6 @@ pub(crate) async fn fetch_version(
         }
         Err(e) => return Err(e.into()),
     };
-    // Rendered as the file is, from where it is, so its links and images
-    // read the same; a page with no file renders from the workspace root.
     let ws = ctx.workspace()?;
     let path = ws.state().get_page(page_id)?.map(|p| p.local_path).unwrap_or_default();
     let opts = confed_core::sync::page_convert_options(ws, &path)?;

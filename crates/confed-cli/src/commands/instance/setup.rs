@@ -23,8 +23,6 @@ use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-// ---------------------------------------------------------------- init ---
-
 pub fn prepare_init(ctx: &mut Context, args: &InstanceInitArgs) -> Result<init::InitInput> {
     let init_args = InitArgs {
         credential_store: args.credential_store.clone(),
@@ -45,7 +43,6 @@ pub async fn init(
     };
     refuse_inside_workspace(&root)?;
 
-    // A rejected credential fails here, before anything is written.
     let connected = init::connect(ctx, &input).await?;
     let instance = Instance::create(&root, &input.base_url, connected.flavor)?;
     let backend = store_shared(
@@ -143,8 +140,6 @@ fn refuse_inside_workspace(root: &Path) -> Result<()> {
     Ok(())
 }
 
-// --------------------------------------------------------------- adopt ---
-
 /// A workspace found under the root being adopted.
 struct Found {
     dir: PathBuf,
@@ -221,7 +216,6 @@ fn survey(root: &Path, dirs: &[PathBuf]) -> Result<Vec<Found>> {
         ));
     }
 
-    // One instance, one flavor: name every workspace that disagrees.
     let first = &found[0];
     let odd: Vec<&Found> = found
         .iter()
@@ -369,7 +363,6 @@ pub async fn adopt(
     }
     let gitignore = instance::ensure_gitignore(&root)?;
 
-    // The shared credential, only once it is known to work.
     let mut credentials =
         json!({ "shared": SessionStore::instance_exists(&root), "moved_from": [] });
     if let Some(connection) = connection {
@@ -383,9 +376,7 @@ pub async fn adopt(
             }
             other => other.into(),
         })?;
-        // `whoami` vouches for one credential. Every workspace whose own is
-        // removed must have held the same account on the same server, or
-        // sharing would quietly sign it in as somebody else.
+        // Sharing must not sign a workspace in as somebody else (ADR-0013#d42)
         for f in found.iter().filter(|f| f.has_session) {
             let Some(own) = Workspace::open(&f.dir)?.session()? else { continue };
             let same_server = crate::context::same_origin(&own.base_url, &connection.base_url);
@@ -429,7 +420,7 @@ pub async fn adopt(
         for f in found.iter().filter(|f| f.has_session) {
             let store = SessionStore::open(&f.dir)?;
             if let Some(own) = store.load()? {
-                // The shared one may be the very same keyring entry.
+                // The shared secret may be the very same keyring entry (ADR-0013#d43)
                 if !session::same_keyring_entry(&own, &stored) {
                     store.clear(&own)?;
                 }
@@ -532,8 +523,6 @@ fn credential_plan(ctx: &Context, args: &InstanceAdoptArgs, found: &[Found]) -> 
         Some(_) => SecretBackend::Sqlite,
         None => source_session.as_ref().map(|s| s.secret_backend).unwrap_or(SecretBackend::Keyring),
     };
-    // The shared session as it would be saved: its keyring entry is per base
-    // URL and user, so a workspace using that same entry keeps it.
     let shared = source_session.map(|s| Session { secret_backend: store, ..s });
     let removed: Vec<String> =
         sessions.iter().map(|(f, _)| format!("{}/.session.db", f.rel)).collect();
@@ -574,15 +563,12 @@ fn credential_plan(ctx: &Context, args: &InstanceAdoptArgs, found: &[Found]) -> 
     }))
 }
 
-// -------------------------------------------------------------- spaces ---
-
 pub async fn spaces(
     ctx: &mut Context,
     args: &InstanceSpacesArgs,
     connection: Option<Connection>,
 ) -> Result<Output> {
     let instance = ctx.instance()?;
-    // --space narrows the table to the spaces named, cloned here or not.
     let wanted = ctx.global.space.clone();
     let asked = |key: &str| wanted.is_empty() || wanted.iter().any(|w| w.eq_ignore_ascii_case(key));
     let mut rows: Vec<Value> = Vec::new();
@@ -607,8 +593,6 @@ pub async fn spaces(
                 _ => client.list_spaces(None).await?,
             }
         } else {
-            // A space that is named is asked for by its key, whatever its
-            // status: the whole site is not listed to find one.
             let mut found = Vec::new();
             for key in &wanted {
                 match client.find_space(key).await? {
@@ -634,8 +618,6 @@ pub async fn spaces(
             None => true,
         });
         listed.sort_by(|a, b| a.id.key.cmp(&b.id.key));
-        // Where each space not cloned yet would go: a personal one's owner is
-        // looked up, all of them at once under the client's request ceiling.
         let registered: Vec<String> =
             instance.members()?.into_iter().map(|m| m.space_key).collect();
         let folders: std::collections::HashMap<String, String> =
@@ -696,7 +678,6 @@ pub async fn spaces(
         true => text(row, "dir"),
         false => format!("not cloned ({})", text(row, "dir")),
     };
-    // Columns as wide as what is in them: keys of personal spaces are long ids.
     let key_w = column(rows.iter().map(|r| text(r, "space_key")), "KEY");
     let name_w = column(rows.iter().map(|r| truncate(&text(r, "name"), 32)), "NAME");
     let dir_w = column(rows.iter().map(dir_of), "DIR");
@@ -862,8 +843,6 @@ fn is_personal(space: &Space) -> bool {
     space.kind.as_deref() == Some("personal") || space.id.key.starts_with('~')
 }
 
-// --------------------------------------------------------------- clone ---
-
 /// What `clone` decided for one space.
 enum Plan {
     Clone { reinit: bool },
@@ -877,7 +856,6 @@ pub async fn clone(
     connection: Connection,
 ) -> Result<Output> {
     let client = connection.client(ctx)?;
-    // One check up front: a rejected credential fails before any folder exists.
     client.whoami().await.map_err(|e| match e {
         confed_api::ApiError::Auth(m) | confed_api::ApiError::Forbidden(m) => {
             ConfedError::Auth(format!(
@@ -911,7 +889,6 @@ pub async fn clone(
         .filter(|k| !listed.iter().any(|s| s.id.key.eq_ignore_ascii_case(k)))
         .cloned()
         .collect();
-    // An --exclude that names no space excludes nothing: likely a typo.
     let unmatched: Vec<String> = args
         .exclude
         .iter()
@@ -934,7 +911,6 @@ pub(crate) async fn clone_spaces(
     let instance = ctx.instance()?;
     let root = instance.root().to_path_buf();
 
-    // Decide every space before touching any.
     let mut decided: Vec<(Space, String, Plan)> = Vec::new();
     for space in chosen {
         let key = space.id.key.clone();
@@ -958,7 +934,6 @@ pub(crate) async fn clone_spaces(
                 Ok((_, Some(url), _)) if !instance::same_instance(&url, &connection.base_url) => {
                     Plan::Fail(ConfedError::state(format!("{rel} is a workspace on {url}")))
                 }
-                // Bound but never fetched: a clone that stopped part-way.
                 Ok((_, _, false)) => Plan::Clone { reinit: true },
                 Ok(_) if args.force => Plan::Clone { reinit: true },
                 Ok(_) => Plan::Skip("already cloned"),
@@ -985,8 +960,6 @@ pub(crate) async fn clone_spaces(
     let kcol = |k: &str| pad(k, kw);
     let label = |l: &str| pad(l, 8);
 
-    // Bind the new workspaces and register them, one after another: quick,
-    // and the register is one database.
     let mut work: Vec<(Space, String, Workspace)> = Vec::new();
     let mut own_credentials = false;
     let mut entries: Vec<Value> = Vec::new();
@@ -1048,7 +1021,6 @@ pub(crate) async fn clone_spaces(
         }
     }
 
-    // Then the pulls, in parallel, all through the one client.
     let parallel = match ctx.concurrency() {
         0 => client.capabilities().max_request_concurrency,
         n => n,
@@ -1140,7 +1112,6 @@ pub(crate) async fn clone_spaces(
     )
     .with_errors(errors)
     .warn_all(warnings);
-    // As `clone --all`: any space that failed makes the whole run exit 8.
     if codes.iter().any(|c| *c != ExitCode::Ok) {
         output.exit = ExitCode::Partial;
     }
@@ -1194,8 +1165,6 @@ fn bind(dir: &Path, connection: &Connection, space: &Space) -> Result<Workspace>
     Ok(ws)
 }
 
-// ---------------------------------------------------------- add, remove ---
-
 pub fn add(ctx: &mut Context, args: &InstanceAddArgs) -> Result<Output> {
     let instance = ctx.instance()?;
     let rel = match &args.dir {
@@ -1224,8 +1193,7 @@ pub fn add(ctx: &mut Context, args: &InstanceAddArgs) -> Result<Output> {
             )));
         }
     }
-    // A space already registered elsewhere is not quietly pointed at another
-    // directory: the one it has may be the copy that holds the work.
+    // The copy already registered may be the one that holds the work (ADR-0013#d44)
     if let Some(existing) = instance.member(&bound)? {
         if existing.dir != rel && !args.force {
             return Err(ConfedError::state_with_hint(
@@ -1266,8 +1234,7 @@ pub fn remove(ctx: &mut Context, args: &InstanceRemoveArgs) -> Result<Output> {
                 .map(|p| format!("\n  - {} ({})", p.path, p.state.as_str()))
                 .collect();
             let mut dirty = dirty;
-            // Files attached, changed or removed and not pushed are local work
-            // too, which no page's state shows.
+            // Unpushed files are local work that no page state shows (ADR-0013#d45)
             for record in ws.state().all_pages_meta()? {
                 let sidecar = ws.absolute(&confed_core::paths::sidecar_for(&record.local_path));
                 let recorded = ws.state().page_attachments(&record.page_id)?;
@@ -1284,8 +1251,7 @@ pub fn remove(ctx: &mut Context, args: &InstanceRemoveArgs) -> Result<Output> {
                     ));
                 }
             }
-            // A move between spaces that is not finished still needs the
-            // workspace to finish, or to undo.
+            // An unfinished move still needs its workspace (ADR-0013#d46)
             for entry in instance.journal_unfinished()? {
                 let key = |side: &str| entry.plan[side]["key"].as_str().map(str::to_string);
                 if [key("source"), key("dest")].contains(&Some(member.space_key.clone())) {
@@ -1310,7 +1276,7 @@ pub fn remove(ctx: &mut Context, args: &InstanceRemoveArgs) -> Result<Output> {
             }
             let _lock = ws.lock()?;
         }
-        // Never anything but a member directory strictly inside the root.
+        // Only a member directory strictly inside the root is ever removed (ADR-0013#d47)
         let root = instance.root().canonicalize().unwrap_or_else(|_| instance.root().to_path_buf());
         let target = dir.canonicalize().unwrap_or_else(|_| dir.clone());
         if target == root || !target.starts_with(&root) {

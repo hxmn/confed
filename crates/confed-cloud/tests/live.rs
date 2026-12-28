@@ -125,7 +125,6 @@ async fn every_endpoint_answers_and_parses() {
     let Some(site) = site() else { return };
     let c = client(&site);
 
-    // People.
     let me = c.whoami().await.expect("GET rest/api/user/current");
     let account = me.account_id.clone().expect("an account id");
     let looked_up =
@@ -133,7 +132,6 @@ async fn every_endpoint_answers_and_parses() {
     assert_eq!(looked_up.account_id.as_deref(), Some(account.as_str()));
     c.search_users(&me.display_name, 5).await.expect("GET user search");
 
-    // Spaces.
     assert!(matches!(c.probe_create_space().await, Ok(Probe::Available | Probe::Unknown)));
     let ts = make_space(&site, &c).await;
     let space = ts.space.clone();
@@ -143,8 +141,7 @@ async fn every_endpoint_answers_and_parses() {
     c.list_spaces(Some(30)).await.expect("GET api/v2/spaces");
     c.list_archived_spaces().await.expect("GET archived spaces");
 
-    // Pages, at the top of the space when there is no parent (L1). (Cloud's
-    // v2 create ignores a version message: checked 2026-12-01.)
+    // Cloud's v2 create ignores a version message (SPEC-0001#s43)
     let top = c.create_page(&page(&space, "Top", None, "<p>Top.</p>")).await.expect("POST page");
     assert_eq!(top.summary.parent_id, None, "root-level: not under the home page");
     let first = c
@@ -160,7 +157,6 @@ async fn every_endpoint_answers_and_parses() {
     let found = c.find_page_by_title(&space.key, "First").await.expect("find by title");
     assert_eq!(found.map(|p| p.id), Some(id.clone()));
 
-    // Versions: an update, a stale update refused as a conflict, history.
     let update = |version: u32, body: &str| PageUpdate {
         title: "First".into(),
         body_storage: Some(body.into()),
@@ -178,14 +174,12 @@ async fn every_endpoint_answers_and_parses() {
     let old = c.get_page_at_version(&id, 1).await.expect("GET v1 historical body");
     assert!(old.body_storage.contains("two"), "{}", old.body_storage);
 
-    // Labels (v1 writes), restrictions and operations.
     c.add_label(&id, "live-test").await.expect("POST rest/api/content/{id}/label");
     assert!(c.get_labels(&id).await.expect("GET labels").contains(&"live-test".to_string()));
     c.remove_label(&id, "live-test").await.expect("DELETE label");
     c.page_restrictions(&id).await.expect("GET restriction/byOperation");
     c.page_operations(&id).await.expect("GET operations");
 
-    // Moves (v1).
     let second = c
         .create_page(&page(&space, "Second", Some(&home), "<p>Second.</p>"))
         .await
@@ -194,8 +188,6 @@ async fn every_endpoint_answers_and_parses() {
     c.move_page_to(&second.summary.id, MovePosition::Before, &id).await.expect("move before");
     c.move_page_to(&second.summary.id, MovePosition::Append, &id).await.expect("move append");
 
-    // Attachments: an upload, a new version of it (415 without a media type,
-    // CM-15), a download, a delete.
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("live.txt");
     std::fs::write(&file, b"first").unwrap();
@@ -214,9 +206,6 @@ async fn every_endpoint_answers_and_parses() {
     assert_eq!(std::fs::read(&out).unwrap(), b"second version");
     c.delete_attachment(&attached.id).await.expect("DELETE api/v2/attachments/{id}");
 
-    // Comments: a footer thread with a reply (CM-7, CM-8), an inline one on
-    // text with a non-breaking space (CM-5), resolving both kinds (CM-12),
-    // editing, and deleting a comment with its replies.
     c.update_page(&id, &update(3, "<p>Read the team&nbsp;handbook first.</p>"))
         .await
         .expect("PUT page");
@@ -249,14 +238,12 @@ async fn every_endpoint_answers_and_parses() {
     let after = c.list_comments(&id).await.expect("GET comments");
     assert!(!after.iter().any(|c| c.id == reply.id), "the reply went with its comment");
 
-    // Search (the index lags: answers are checked, hits are not).
     c.search_cql(&format!("space = \"{}\" and type = page", space.key), 10)
         .await
         .expect("GET rest/api/search");
     c.recent_comment_activity(&space, 30).await.expect("comment activity");
     c.recent_attachment_activity(&space, 30).await.expect("attachment activity");
 
-    // Folders: a page in a folder names it (TREE-11).
     let numeric = space.numeric.clone().unwrap_or_default();
     let folder: Result<Value, _> = raw(&site)
         .post_json(
@@ -286,7 +273,6 @@ async fn every_endpoint_answers_and_parses() {
         eprintln!("folders are not on for this site: the folder steps were skipped");
     }
 
-    // Groups and roles.
     let mode = c.space_role_mode().await.expect("GET space-role-mode");
     if mode.assigns_roles() {
         c.space_roles(&space.key).await.expect("GET space-roles");
@@ -312,7 +298,6 @@ async fn every_endpoint_answers_and_parses() {
     c.remove_group_member(&group, &account).await.expect("remove member");
     c.delete_group(&group).await.expect("DELETE group");
 
-    // Deleting a page.
     c.delete_page(&second.summary.id).await.expect("DELETE api/v2/pages/{id}");
     drop(ts);
 }

@@ -65,7 +65,6 @@ impl Managed {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Frontmatter {
-    // Writable by the user.
     pub title: String,
     pub labels: Vec<String>,
     pub parent_id: Option<String>,
@@ -228,8 +227,7 @@ impl MarkdownFile {
                 .as_bytes(),
         );
         hasher.update(b"\0body\0");
-        // Normalize line endings, the trailing newline and blank lines before
-        // the body: none is content, and `render` writes neither of the last two.
+        // Line endings and edge blank lines are not content (ADR-0013#d167)
         hasher.update(body.replace("\r\n", "\n").trim_start_matches('\n').trim_end().as_bytes());
         crate::state::hex(&hasher.finalize())
     }
@@ -342,8 +340,7 @@ pub fn parse(content: &str, path: &str) -> Result<MarkdownFile> {
         Some(Value::Sequence(seq)) => seq
             .into_iter()
             .map(|v| match v {
-                // Confluence keeps label names lowercase: `Guide` is the
-                // label `guide`, and comparing as written would remove it.
+                // Confluence keeps label names lowercase (SPEC-0001#s51)
                 Value::String(s) => Ok(s.trim().to_lowercase()),
                 other => Err(ConfedError::state(format!(
                     "{path}: labels must be strings, found {other:?}"
@@ -378,15 +375,12 @@ pub fn parse(content: &str, path: &str) -> Result<MarkdownFile> {
         })?),
     };
 
-    // Line endings are not content: a CRLF file (an editor setting, git's
-    // `autocrlf`) reads exactly like its LF copy, so it is neither dirty nor
-    // pushed with stray carriage returns.
+    // A CRLF file must not read as edited (ADR-0013#d168)
     let mut file = MarkdownFile::new(
         Frontmatter { title, labels, parent_id, managed, extra: map },
         body.replace("\r\n", "\n"),
     );
-    // A mark's line is reported to a person, who counts from the top of the
-    // file, frontmatter included.
+    // Lines are counted from the top of the file, as an editor does (ADR-0013#d169)
     let head = content[..content.len() - body.len()].matches('\n').count();
     for mark in &mut file.marks {
         mark.line += head;
@@ -475,16 +469,13 @@ mod tests {
         let mut file = parse(SAMPLE, "x.md").unwrap();
         let before = file.content_hash();
 
-        // A version bump from push must not look like a local edit.
         file.frontmatter.managed.as_mut().unwrap().version = 99;
         assert_eq!(file.content_hash(), before);
 
-        // Neither does reordering labels or a trailing newline.
         file.frontmatter.labels.reverse();
         file.body.push_str("\n\n");
         assert_eq!(file.content_hash(), before);
 
-        // Real edits do change it.
         file.body.push_str("new sentence\n");
         assert_ne!(file.content_hash(), before);
     }
@@ -568,7 +559,6 @@ mod tests {
     fn body_only_documents_split_correctly() {
         assert_eq!(split("---\ntitle: x\n---\nbody\n"), Some(("title: x\n", "body\n")));
         assert_eq!(split("no frontmatter"), None);
-        // An unterminated block is not frontmatter.
         assert_eq!(split("---\ntitle: x\n"), None);
     }
 
@@ -580,11 +570,9 @@ mod tests {
         assert_eq!(file.marks.len(), 2);
         assert_eq!(file.drafts().count(), 1);
 
-        // Hashing sees content only.
         let plain = parse("---\ntitle: T\n---\n\nSee this and that.\n", "T.md").unwrap();
         assert_eq!(file.content_hash(), plain.content_hash());
 
-        // Rendering puts the layer back exactly.
         assert!(file.render().unwrap().ends_with(
             "See <!--c 7 Alice: hm-->this<!--/c 7--> and <!--c new Why?-->that<!--/c new-->.\n"
         ));
@@ -598,7 +586,6 @@ mod tests {
         file.set_body("Intro.\n\nA draft here, moved.\n");
         assert!(file.render().unwrap().contains("A <!--c new q-->draft<!--/c new--> here, moved."));
 
-        // Text that is gone or ambiguous drops the mark rather than guessing.
         file.set_body("draft draft\n");
         assert!(!file.render().unwrap().contains("<!--c"));
     }

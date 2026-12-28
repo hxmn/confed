@@ -602,7 +602,6 @@ async fn a_large_space_clones_through_the_rate_limit() {
     let log = stderr(&out);
     let responses: Vec<&str> = log.lines().filter(|l| l.contains(" response status=")).collect();
     let requests = responses.len();
-    // Where they went, by route with the ids taken out.
     let mut routes: std::collections::BTreeMap<String, usize> = Default::default();
     for line in &responses {
         let route =
@@ -628,10 +627,7 @@ async fn a_large_space_clones_through_the_rate_limit() {
          requests, {limited} answered 429",
         took.as_secs_f64()
     );
-    // Cloud's rate limit is a budget over time, not a rate: a clone like
-    // this one is answered no 429 on a quiet site, and a dozen after two
-    // others in the same hour (seen 2026-12-01). What must hold is that
-    // confed rides them out — the clone above succeeded — and says so.
+    // Cloud's rate limit is a budget over time (SPEC-0001#s89)
     if limited > 0 {
         eprintln!("scale: {limited} requests were answered 429 and retried");
     }
@@ -645,7 +641,6 @@ async fn a_large_space_clones_through_the_rate_limit() {
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().into_owned();
             if path.is_dir() && name.starts_with('.') {
-                // A sidecar also holds the page's comments and its markup copy.
                 attachments += std::fs::read_dir(&path)
                     .unwrap()
                     .flatten()

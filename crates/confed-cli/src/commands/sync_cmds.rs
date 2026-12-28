@@ -106,7 +106,6 @@ pub mod pull {
         let mut scope = ctx.workspace_paths(&args.paths);
         scope.extend(ctx.workspace_paths(&args.pages));
 
-        // Label and CQL filters resolve to page ids on the server.
         let mut truncated = Vec::new();
         if let Some(label) = &args.label {
             let space = ctx.workspace()?.space_key()?;
@@ -120,9 +119,7 @@ pub mod pull {
             scope.extend(ids);
             truncated.extend(cut.then(|| "--cql".to_string()));
         }
-        // An empty scope means every page, so a filter that matched nothing
-        // must stop here: `--label typo --reset` would otherwise discard the
-        // local edits of the whole space.
+        // An empty scope means every page, so a filter with no hits stops here (ADR-0013#d58)
         if scope.is_empty() && (args.label.is_some() || args.cql.is_some()) {
             let outcome =
                 confed_core::sync::PullOutcome { dry_run: args.dry_run, ..Default::default() };
@@ -161,7 +158,6 @@ pub mod pull {
             ("deleted", &outcome.deleted),
         ] {
             for page in pages {
-                // A page whose attachments or comments changed and nothing else.
                 let what = if page.ops.is_empty() {
                     String::new()
                 } else {
@@ -228,8 +224,6 @@ pub mod pull {
         if conflicts > 0 {
             output.exit = ExitCode::Conflict;
         }
-        // Pages left alone to keep their local work: named in `skipped_dirty`
-        // and the warnings, with the ways out, and the pull exits 7.
         if !outcome.skipped_dirty.is_empty() && !args.force && !args.reset {
             let _ = writeln!(
                 output.human,
@@ -290,7 +284,6 @@ pub mod push {
             only_attachment: None,
         };
 
-        // Show the plan before doing anything irreversible.
         if args.interactive && !args.dry_run {
             if !ctx.is_interactive() {
                 return Err(ConfedError::usage_with_hint(
@@ -419,7 +412,6 @@ pub mod push {
             output = output.warn_all(agent_docs::sync_rules_after(ctx.workspace()?));
         }
         if !outcome.cross_space.is_empty() {
-            // A move between spaces is not a push: refused, with the way to do it.
             output = output.with_errors(
                 outcome
                     .cross_space

@@ -32,11 +32,7 @@ pub fn render(doc: &StorageDoc, storage: &str, opts: &ConvertOptions) -> Convert
         next_char: None,
     };
 
-    // Render first, assemble second: a block that renders to nothing is dropped
-    // from the map entirely and its bytes become part of the inter-block gap,
-    // which the patcher re-emits verbatim. That keeps the `<p></p>` spacer
-    // paragraphs Confluence emits constantly out of the Markdown without ever
-    // losing them.
+    // A block that renders to nothing becomes gap, re-emitted verbatim (ADR-0013#d95)
     let mut rendered: Vec<(BlockKind, (usize, usize), String, String)> = Vec::new();
     for block in &doc.blocks {
         let raw = &storage[block.span.0..block.span.1];
@@ -46,9 +42,7 @@ pub fn render(doc: &StorageDoc, storage: &str, opts: &ConvertOptions) -> Convert
             Some(node) => r.render_top(node, block.kind, raw),
             None => preserved_fence(raw),
         };
-        // A mention confed could not resolve would render as a link to the
-        // wrong profile. Keeping the block verbatim is both honest and lossless,
-        // and it heals itself on the next pull that can resolve the person.
+        // An unresolved mention would link to the wrong profile (ADR-0013#d96)
         let kind = if r.keep_verbatim && block.kind != BlockKind::Preserved {
             text = preserved_fence(raw);
             BlockKind::Preserved
@@ -57,16 +51,11 @@ pub fn render(doc: &StorageDoc, storage: &str, opts: &ConvertOptions) -> Convert
         };
         let text = text.trim_matches('\n').to_string();
         if text.trim().is_empty() {
-            // Dropped into the gap, so the blocks either side of it meet in
-            // the Markdown: a list after it must still differ from the list
-            // before it, or the two fuse.
+            // Lists either side of a dropped block must not fuse (ADR-0013#d97)
             r.last_bullet = bullet_before;
             continue;
         }
-        // Inline comment marks are placed by a second render that drops a
-        // sentinel wherever a marker opens or closes, mapped back onto the
-        // canonical text so the block reads — and hashes — exactly as it would
-        // without them.
+        // Marks come from a second render so the block hashes as without them (ADR-0013#d98)
         let has_marks = kind != BlockKind::Preserved
             && !opts.inline_marks.is_empty()
             && raw.contains("inline-comment-marker");
@@ -168,9 +157,7 @@ impl Renderer<'_> {
                 } else {
                     '-'
                 };
-                // Ordered lists alternate their delimiter instead: `1.` after
-                // `1)`, `1)` after `1.`. Remembered as the delimiter itself, so a
-                // third list does not repeat the second's and fuse with it.
+                // Neighbouring ordered lists alternate delimiters so they do not fuse (ADR-0013#d99)
                 let delim = if ordered && self.last_bullet == Some('.') { ')' } else { '.' };
                 self.last_bullet = Some(if ordered { delim } else { bullet });
                 self.render_list(el, bullet, delim)
@@ -203,9 +190,7 @@ impl Renderer<'_> {
                     String::new()
                 } else {
                     let mut line = heading_line(text);
-                    // A trailing ` #` is a heading's optional closing sequence
-                    // to CommonMark, and would vanish on the way back: the
-                    // last `#` is escaped so it stays text.
+                    // CommonMark would drop a trailing ` #` from a heading (ADR-0013#d100)
                     let hashes = line.len() - line.trim_end_matches('#').len();
                     let before = line[..line.len() - hashes].chars().last();
                     if hashes > 0 && before.is_none_or(char::is_whitespace) {
@@ -243,9 +228,7 @@ impl Renderer<'_> {
             "code" | "noformat" => {
                 let params = macros::macro_params(el);
                 let lang = macros::macro_param(&params, "language").unwrap_or("").trim();
-                // A ```confluence fence is a preserved block, whose text goes
-                // up as markup: a code sample in that language is kept whole,
-                // so its fence holds the macro and not the sample.
+                // A ```confluence fence goes up as markup, so a sample keeps its macro (ADR-0013#d101)
                 if lang.eq_ignore_ascii_case("confluence") {
                     self.keep_verbatim = true;
                     return preserved_fence(raw);
@@ -262,8 +245,7 @@ impl Renderer<'_> {
                 let body = macros::rich_text_body(el)
                     .map(|b| self.render_children_blocks(&b.children))
                     .unwrap_or_default();
-                // The title on the alert line, `> [!NOTE] Title`: a bold first
-                // paragraph is body text, never taken for the title.
+                // A bold first paragraph is body text, never the title (ADR-0013#d102)
                 let head = if title.is_empty() {
                     format!("> [!{alert}]")
                 } else {
@@ -283,9 +265,7 @@ impl Renderer<'_> {
                 let body = macros::rich_text_body(el)
                     .map(|b| self.render_children_blocks(&b.children))
                     .unwrap_or_default();
-                // Written the GitHub way, its blocks apart: paragraphs packed
-                // tight would fuse on the way back. A `<details>` is one block
-                // whatever blank lines it holds (see `mdblock::groups`).
+                // Blocks packed tight would fuse on the way back (ADR-0013#d103)
                 let body = body.trim();
                 if body.is_empty() {
                     format!("<details><summary>{}</summary>\n</details>", dom::escape_text(&title))
@@ -301,16 +281,12 @@ impl Renderer<'_> {
             "status" => {
                 let params = macros::macro_params(el);
                 let title = macros::macro_param(&params, "title").unwrap_or("").trim().to_string();
-                // No Markdown spelling carries a lozenge and its colour back,
-                // so its block is kept as it is: an edit beside it — another
-                // cell of the same table — must not turn it into bold text.
+                // No Markdown carries a lozenge, so its block is preserved (ADR-0013#d104)
                 self.keep_verbatim = true;
                 if title.is_empty() {
                     String::new()
                 } else {
-                    // The brackets are escaped so this is already the form a
-                    // re-render produces: `**[X]**` would come back as
-                    // `**\[X\]**` on the next pull and read as a spurious edit.
+                    // Escaped now, or the next pull would read as an edit (ADR-0013#d105)
                     format!("**{}**", escape_md(&format!("[{title}]")))
                 }
             }
@@ -418,8 +394,6 @@ impl Renderer<'_> {
         }
     }
 
-    // -- tables ------------------------------------------------------------
-
     fn render_table(&mut self, el: &Element) -> String {
         let rows = collect_rows(el);
         let width = rows.iter().map(|r| r.len()).max().unwrap_or(0);
@@ -447,15 +421,11 @@ impl Renderer<'_> {
         format_table(&cells, width)
     }
 
-    // -- inline ------------------------------------------------------------
-
     fn inline(&mut self, nodes: &[Node]) -> String {
         let merged = merge_adjacent_emphasis(nodes);
         let nodes = merged.as_deref().unwrap_or(nodes);
         let mut out = String::new();
         for (i, n) in nodes.iter().enumerate() {
-            // What follows, for an emphasis that must know whether a letter
-            // touches its closing delimiter.
             self.next_char = nodes.get(i + 1).and_then(first_char);
             self.inline_node(n, &mut out);
         }
@@ -468,9 +438,7 @@ impl Renderer<'_> {
             Node::Text(c) => out.push_str(&escape_md(&collapse_ws(&dom::unescape(&c.raw)))),
             Node::CData(c) => out.push_str(&escape_md(&c.raw)),
             Node::Comment(_) | Node::Raw(_) => {}
-            // `classify` preserves any block holding one, so this is never
-            // reached; should it be, the block falls back to verbatim rather
-            // than dropping what it could not read.
+            // A node too deep to read falls back to verbatim (ADR-0013#d106)
             Node::Deep(_) => self.keep_verbatim = true,
             Node::Element(el) => self.inline_element(el, out),
         }
@@ -486,8 +454,7 @@ impl Renderer<'_> {
             "strong" | "b" => self.wrap(el, "**", "**", out),
             "em" | "i" => self.wrap(el, "*", "*", out),
             "del" | "s" | "strike" => self.wrap(el, "~~", "~~", out),
-            // No CommonMark spelling; inline HTML is the honest representation
-            // and survives a round trip untouched.
+            // Inline HTML survives the round trip where CommonMark has no spelling (ADR-0013#d107)
             "u" | "ins" => self.wrap(el, "<u>", "</u>", out),
             "sub" => self.wrap(el, "<sub>", "</sub>", out),
             "sup" => self.wrap(el, "<sup>", "</sup>", out),
@@ -496,14 +463,12 @@ impl Renderer<'_> {
                 if text.is_empty() {
                     return;
                 }
-                // A mark cannot sit inside a code span, so a marker in here
-                // wraps the whole span instead.
+                // A mark cannot sit in a code span, so it wraps the span (ADR-0013#d108)
                 let wrapping = self.marks_within(el);
                 for mark in &wrapping {
                     self.push_sentinel(mark, true, out);
                 }
-                // Right after another code span, backticks would join the two
-                // into one run: written as HTML there instead.
+                // Adjacent backtick runs would join, so this one is HTML (ADR-0013#d109)
                 if out.ends_with('`') {
                     out.push_str(&format!("<code>{}</code>", escape_md(&dom::escape_text(&text))));
                 } else {
@@ -528,7 +493,6 @@ impl Renderer<'_> {
                         out.push_str(&inner);
                         self.push_sentinel(&mark, false, out);
                     }
-                    // Unknown (resolved, orphaned, not fetched): drop the wrapper.
                     None => {
                         let inner = self.inline(&el.children);
                         out.push_str(&inner);
@@ -556,9 +520,7 @@ impl Renderer<'_> {
                 }
             }
             "time" => {
-                // Shown as its date, but no Markdown spelling goes back as a
-                // date element — the due date of a task — so the block is
-                // kept as it is.
+                // No Markdown goes back as a date element, so the block is preserved (ADR-0013#d110)
                 self.keep_verbatim = true;
                 if let Some(d) = el.attr_local("datetime") {
                     out.push_str(&escape_md(d));
@@ -568,9 +530,7 @@ impl Renderer<'_> {
                 let text = self.inline(&el.children);
                 out.push_str(text.trim());
             }
-            // span, ac:inline-comment-marker, ac:link-body, anything else we
-            // recognised: render the children and drop the wrapper. This is the
-            // "unmapped inline styling is accepted lossiness" of design 03 §3.
+            // Unmapped inline styling is accepted lossiness (ADR-0013#d111)
             _ => {
                 let inner = self.inline(&el.children);
                 out.push_str(&inner);
@@ -618,7 +578,7 @@ impl Renderer<'_> {
             out.push_str(&inner);
             return;
         }
-        // Emphasis delimiters cannot hug whitespace, so push it outside.
+        // Emphasis delimiters cannot hug whitespace (ADR-0013#d112)
         let lead: String = inner.chars().take_while(|c| c.is_whitespace()).collect();
         let trail_len = inner
             .chars()
@@ -627,16 +587,10 @@ impl Renderer<'_> {
             .map(char::len_utf8)
             .sum::<usize>();
         let core = &inner[lead.len()..inner.len() - trail_len];
-        // CommonMark refuses a delimiter run with punctuation inside and a
-        // letter outside — `**Note:**text`, `**注意：**请` — and the asterisks
-        // come back as text. With punctuation on an inner edge, the element is
-        // written as inline HTML, which passes through whatever is around it.
+        // CommonMark refuses a delimiter run between punctuation and a letter (ADR-0013#d113)
         let is_punct = |c: char| !c.is_alphanumeric() && !c.is_whitespace();
         let touches = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
-        // And a delimiter written right after another of the same character
-        // fuses with it into one run: `**a***b*` still reads as two, but
-        // `**a***(bar)*` does not — a run between a letter and punctuation
-        // only closes. Such emphasis is written as HTML too.
+        // Adjacent delimiter runs of one character fuse (ADR-0013#d114)
         let fuses = lead.is_empty()
             && before.is_some_and(|c| open.starts_with(c))
             && core.chars().next().is_some_and(is_punct);
@@ -717,9 +671,7 @@ impl Renderer<'_> {
                 let space =
                     t.attr_local("space-key").unwrap_or(self.opts.space_key.as_str()).to_string();
                 let id = t.attr_local("content-id").unwrap_or("").to_string();
-                // A link by id alone to a page confed has no file or title for
-                // has nowhere to point: rendered, it would lead to the space,
-                // and go back up as that.
+                // A link with no file or title would come back pointing at the space (ADR-0013#d115)
                 let title = match self.opts.page_titles.get(&id) {
                     Some(known) if title.is_empty() => known.clone(),
                     _ => title,
@@ -750,8 +702,6 @@ impl Renderer<'_> {
                         user.profile_url.clone()
                     }
                     None => {
-                        // Nothing sensible can be written; the caller keeps the
-                        // block as it was.
                         self.keep_verbatim = true;
                         String::new()
                     }
@@ -776,8 +726,7 @@ impl Renderer<'_> {
             _ => String::new(),
         };
         if !anchor.is_empty() {
-            // Spaces are encoded rather than turned into `-`, so the anchor
-            // goes back as the name it is, not as one with hyphens.
+            // Encoded, so the anchor goes back as its own name (ADR-0013#d116)
             href.push('#');
             href.push_str(&anchor.replace('%', "%25").replace(' ', "%20"));
         }
@@ -790,10 +739,7 @@ impl Renderer<'_> {
     /// A page link becomes a relative `.md` path when confed knows where that
     /// page lives locally, and an absolute site URL when it does not.
     fn page_href(&self, id: &str, title: &str, space: &str) -> String {
-        // A title alone means this space's page. A link that names another
-        // space is that space's page, even when this one has a page of that
-        // title: the file link would hide a link that leads elsewhere — or
-        // nowhere.
+        // A link naming another space must not become this space's file (ADR-0013#d117)
         let own = space.is_empty() || space == self.opts.space_key;
         let space = if space.is_empty() { self.opts.space_key.as_str() } else { space };
         if let Some(path) = self.opts.page_links.find(id, title, space, own) {
@@ -808,10 +754,6 @@ impl Renderer<'_> {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
 
 /// Wrap raw storage bytes in a fence that their own content cannot close early.
 ///
@@ -880,8 +822,7 @@ fn collect_rows(table: &Element) -> Vec<Vec<Element>> {
 fn collect_rows_into(el: &Element, rows: &mut Vec<Vec<Element>>) {
     for child in el.child_elements() {
         match child.local() {
-            // A numbered-rows table (Cloud) puts the row's number in a cell
-            // of its own before the others: presentation, not a column.
+            // Cloud's numbered rows put the number in a cell of its own (SPEC-0001#s48)
             "tr" => rows.push(
                 child
                     .child_elements()
@@ -931,10 +872,8 @@ pub fn escape_md(s: &str) -> String {
                 let next_word = chars.get(i + 1).is_some_and(|c| c.is_alphanumeric());
                 !(prev_word && next_word)
             }
-            // Every tilde of a run: leaving the last one bare would let it
-            // pair with a real `~~` beside it.
+            // A bare last tilde could pair with a real `~~` (ADR-0013#d118)
             '~' => chars.get(i + 1) == Some(&'~') || (i > 0 && chars[i - 1] == '~'),
-            // Only when it looks like an entity comrak would decode.
             '&' => looks_like_entity(&chars[i + 1..]),
             _ => false,
         };
@@ -1085,7 +1024,6 @@ fn heading_line(text: &str) -> String {
         match c {
             '\\' => match chars.next() {
                 Some('\n') => out.push(' '),
-                // A hard break at the very end, which the trim left behind.
                 None => {}
                 Some(next) => {
                     out.push('\\');
@@ -1547,7 +1485,6 @@ mod inline_mark_tests {
 
     #[test]
     fn a_comment_split_across_a_code_span_covers_all_of_it() {
-        // Confluence splits one comment into same-ref markers around <code>.
         let storage = "<p>(see <ac:inline-comment-marker ac:ref=\"m\">(</ac:inline-comment-marker><code><ac:inline-comment-marker ac:ref=\"m\">init time</ac:inline-comment-marker></code>) here</p>";
         let c = crate::storage_to_markdown(storage, &opts(&[("m", "5", "")])).unwrap();
         assert_eq!(c.markdown, "(see <!--c 5-->(`init time`<!--/c 5-->) here\n");
@@ -1555,8 +1492,6 @@ mod inline_mark_tests {
 
     #[test]
     fn a_comment_starting_a_list_item_steps_one_character_in() {
-        // `<!--` at the start of an item's content would open an HTML block,
-        // so the opener moves past the first character; the text is unchanged.
         let storage = "<ol><li><ac:inline-comment-marker ac:ref=\"m\">pseudo: <strong>unset</strong></ac:inline-comment-marker></li></ol>";
         let c = crate::storage_to_markdown(storage, &opts(&[("m", "5", "")])).unwrap();
         assert_eq!(c.markdown, "1. p<!--c 5-->seudo: **unset**<!--/c 5-->\n");
@@ -1622,7 +1557,6 @@ mod user_mention_tests {
                 "{storage} -> {md} -> {back}"
             );
         }
-        // Where Markdown can say it, it still does.
         let md = crate::storage_to_markdown("<p><strong>Note:</strong> text</p>", &opts).unwrap();
         assert_eq!(md.markdown.trim(), "**Note:** text");
     }
@@ -1653,8 +1587,6 @@ mod user_mention_tests {
             );
             assert!(!back.contains("ac:anchor"), "{name}: {back}");
         }
-        // Written by hand, or by an older confed: a sidecar path is a file
-        // name, `#` and all.
         let back = crate::markdown_to_storage("[r](<.Page/report #1.txt>)\n", &opts).unwrap();
         assert!(back.contains(r#"<ri:attachment ri:filename="report #1.txt" />"#), "{back}");
     }
@@ -1671,7 +1603,6 @@ mod user_mention_tests {
             let back = crate::markdown_to_storage(&md, &opts).unwrap();
             assert!(back.contains(r#"<ri:page ri:content-title="Team Handbook""#), "{back}");
         }
-        // This page's own file is a sidecar path, as before.
         let md = crate::storage_to_markdown(
             r#"<p><ac:image><ri:attachment ri:filename="own.png"/></ac:image></p>"#,
             &opts,
@@ -1735,7 +1666,6 @@ mod user_mention_tests {
         )
         .unwrap();
         assert_eq!(out.trim_end(), "<p>Mail bob@example.com or see www.example.com soon</p>");
-        // A link written as one is still a link.
         let out = crate::markdown_to_storage("<https://example.com>\n", &opts).unwrap();
         assert!(out.contains("<a href=\"https://example.com\">"), "{out}");
     }
@@ -1766,7 +1696,6 @@ mod user_mention_tests {
             let back = crate::markdown_to_storage(&md, &opts).unwrap();
             assert_eq!(back, storage, "{md}");
         }
-        // A hash inside a word is plain text already.
         let md = crate::storage_to_markdown("<h2>Use C#</h2>", &opts).unwrap().markdown;
         assert_eq!(md.trim(), "## Use C#");
     }
@@ -1902,7 +1831,7 @@ fn format_table(cells: &[Vec<String>], width: usize) -> String {
                 .map(|cell| display_width(cell))
                 .max()
                 .unwrap_or(1);
-            // Three, because the separator row is at least `---`.
+            // The separator row is at least three wide (ADR-0013#d119)
             widest.clamp(3, MAX_PADDED_WIDTH)
         })
         .collect();
@@ -1972,7 +1901,6 @@ mod table_layout_tests {
         );
         let md = render(&storage);
 
-        // The short row is padded to the cap, not out to 200 columns.
         let shortest = md.lines().map(|l| l.chars().count()).min().unwrap();
         assert!(shortest <= MAX_PADDED_WIDTH + 4, "rows blew out to {shortest} columns:\n{md}");
         assert!(md.contains(&long), "the long cell is still intact");
@@ -1980,8 +1908,6 @@ mod table_layout_tests {
 
     #[test]
     fn wide_characters_are_measured_by_the_space_they_take() {
-        // Each CJK character occupies two columns, so a naive char count would
-        // misalign these rows against the ASCII one.
         let storage = "<table><tbody><tr><th>Key</th><th>Name</th></tr>\
             <tr><td>jp</td><td>日本語</td></tr>\
             <tr><td>en</td><td>English</td></tr></tbody></table>";
@@ -2022,7 +1948,6 @@ mod table_layout_tests {
 
         assert!(back.contains("<table>"), "got {back}");
         assert!(back.contains("Onboarding"));
-        // Padding is layout, not content: it must not survive into the cells.
         assert!(!back.contains("Onboarding "), "padding leaked into the cell: {back}");
     }
 }

@@ -144,7 +144,6 @@ impl MockClient {
                 status: Some("current".into()),
             },
         );
-        // The test account can be looked up by the id Cloud names it by.
         let user = User {
             user_key: Some("ff8081".into()),
             account_id: Some("acc-1".into()),
@@ -264,7 +263,7 @@ impl MockClient {
             Flavor::Cloud => cloud_stored(body),
             Flavor::DataCenter => body.to_string(),
         };
-        // Not under the state lock: callers may hold it.
+        // Not under the state lock, which callers may hold (ADR-0013#d21)
         if self.reorder_parameters.load(Ordering::SeqCst) {
             reverse_parameters(&body)
         } else {
@@ -538,8 +537,6 @@ impl MockClient {
         let id = CommentId::new(self.fresh_id());
         let mut state = self.state.lock().expect("mock poisoned");
         state.comment_modified.insert(id.0.clone(), SystemTime::now());
-        // An inline comment's text carries its marker on the page, as on a
-        // server, wherever the page has the text and no marker yet.
         if kind == CommentKind::Inline {
             if let Some(page) = state.pages.get_mut(page_id) {
                 let text = "first week checklist";
@@ -916,14 +913,12 @@ fn refactor_links(
                 format!(r#"<ri:page ri:space-key="{old_space}" ri:content-title="{title}""#);
             let in_new =
                 format!(r#"<ri:page ri:space-key="{new_space}" ri:content-title="{title}""#);
-            // Links without a key from pages left behind meant the old space.
             if !was_moved && own == old_space {
                 body = body.replace(&bare, &in_new);
             }
             body = body.replace(&in_old, &in_new);
         }
         if was_moved {
-            // Links without a key from a moved page to a page left behind.
             let others: Vec<String> = titles.to_vec();
             let mut rebuilt = String::new();
             let mut rest = body.as_str();
@@ -1076,12 +1071,10 @@ impl ConfluenceClient for MockClient {
             .pages
             .values()
             .filter(|p| !p.deleted && p.summary.space_key == space.key)
-            // The listing is of current pages: an archived one is not in it.
             .filter(|p| p.summary.status != PageStatus::Archived)
             .filter(|p| !state.skipped_in_listing.contains(&p.summary.id.0))
             .map(|p| {
                 let mut summary = p.summary.clone();
-                // The Cloud page listing carries no labels, as the real one.
                 if self.capabilities.flavor == Flavor::Cloud {
                     summary.labels = None;
                 }
@@ -1117,7 +1110,6 @@ impl ConfluenceClient for MockClient {
             return Err(ApiError::network("POST rest/api/content: connection reset"));
         }
         self.record(format!("create_page:{}", new.title));
-        // As both servers do: a title is unique within its space.
         if self.title_taken(&new.space.key, &new.title, None) {
             return Err(ApiError::from_status(
                 400,
@@ -1264,7 +1256,6 @@ impl ConfluenceClient for MockClient {
         let parent_of = |state: &MockState, id: &str| {
             state.pages.get(id).and_then(|p| p.summary.parent_id.as_ref().map(|p| p.0.clone()))
         };
-        // A page cannot go under itself.
         let mut cursor = Some(target.0.clone());
         while let Some(at) = cursor {
             if at == id.0 {
@@ -1282,7 +1273,6 @@ impl ConfluenceClient for MockClient {
         let new_space = state.pages[target.as_str()].summary.space_key.clone();
         let old_space = state.pages[id.as_str()].summary.space_key.clone();
 
-        // The page and everything under it.
         let mut moved = vec![id.0.clone()];
         let mut index = 0;
         while index < moved.len() {
@@ -1297,7 +1287,6 @@ impl ConfluenceClient for MockClient {
             index += 1;
         }
         state.calls.push(format!("move_page_to:{id}:{}:{target}", position.as_str()));
-        // Beside a page in a folder is in that folder; under a page is not.
         let folder = match position {
             MovePosition::Append => None,
             MovePosition::Before | MovePosition::After => state.folders.get(&target.0).cloned(),
@@ -1367,7 +1356,6 @@ impl ConfluenceClient for MockClient {
         if state.refuse_labels {
             return Err(ApiError::Forbidden(format!("POST labels of {id}: HTTP 403")));
         }
-        // As the servers do: a label name is stored lowercase.
         let label = label.to_lowercase();
         if let Some(page) = state.pages.get_mut(id.as_str()) {
             let labels = page.summary.labels.get_or_insert_with(Vec::new);
@@ -1565,8 +1553,6 @@ impl ConfluenceClient for MockClient {
             )));
         }
         let id = CommentId::new(self.fresh_id());
-        // Like Confluence, wrap the selected occurrence in a marker. Cloud does
-        // it in place; Data Center saves a new page version.
         let marker = format!("marker-{}", id.0);
         let data_center = self.capabilities.flavor == Flavor::DataCenter;
         let bump = data_center && self.inline_bumps_version.load(Ordering::SeqCst);
@@ -1575,7 +1561,6 @@ impl ConfluenceClient for MockClient {
         if let Some(p) = state.pages.get_mut(page.as_str()) {
             let wanted = anchor.match_index.unwrap_or(0);
             let count = p.body.matches(&anchor.text).count();
-            // Data Center's SelectionValidator: the count must be the server's.
             if data_center && anchor.match_count.unwrap_or(1) != count {
                 return Err(ApiError::Rejected(format!(
                     "create inline comment: HTTP 412: the text selection is wrong \
@@ -1603,8 +1588,6 @@ impl ConfluenceClient for MockClient {
                 anchor.marker_ref = Some(marker);
             }
         }
-        // Cloud's answer carries the selected text and the marker ref, not
-        // which occurrence was asked for or any surrounding text.
         if !data_center {
             anchor = InlineAnchor {
                 text: anchor.text.clone(),
@@ -1691,8 +1674,6 @@ impl ConfluenceClient for MockClient {
         self.record(format!("delete_comment:{id}"));
         let mut state = self.state.lock().expect("mock poisoned");
         let before = state.comments.len();
-        // Like Confluence: the thread goes with its root. The page keeps its
-        // marker, as Data Center leaves it.
         state.comments.retain(|c| c.id != *id && c.parent_comment_id.as_ref() != Some(id));
         if state.comments.len() == before {
             return Err(ApiError::NotFound(format!("comment {id}")));
@@ -1714,8 +1695,6 @@ impl ConfluenceClient for MockClient {
 
     async fn search_cql(&self, cql: &str, limit: usize) -> ApiResult<Vec<SearchResult>> {
         let needle = cql.to_ascii_lowercase();
-        // Only a text query filters by title; a listing query (`space = … order by
-        // lastmodified desc`) names no text at all and matches the whole space.
         let by_text = needle.contains('~');
         let state = self.state.lock().expect("mock poisoned");
         let mut hits: Vec<_> = state
@@ -1801,12 +1780,12 @@ mod tests {
     async fn stale_updates_are_rejected() {
         let mock = MockClient::new(Flavor::Cloud);
         let id = mock.seed_page("1001", "Page", None, "<p>hi</p>");
-        mock.remote_edit("1001", "<p>changed</p>"); // now at version 2
+        mock.remote_edit("1001", "<p>changed</p>");
 
         let stale = PageUpdate {
             title: "Page".into(),
             body_storage: Some("<p>mine</p>".into()),
-            version: 2, // based on version 1
+            version: 2,
             parent_id: None,
             status: None,
             message: None,

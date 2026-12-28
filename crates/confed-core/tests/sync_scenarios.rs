@@ -102,7 +102,6 @@ both_flavors!(pull_materializes_the_hierarchy, |mut h: Harness| async move {
     let outcome = h.pull().await;
     assert_eq!(outcome.created.len(), 3, "every page becomes a file");
 
-    // Children live in a directory named after their parent.
     assert!(h.path("Team Handbook.md").exists());
     assert!(h.path("Team Handbook/Onboarding.md").exists());
     assert!(h.path("Team Handbook/Onboarding/Week One.md").exists());
@@ -112,7 +111,6 @@ both_flavors!(pull_materializes_the_hierarchy, |mut h: Harness| async move {
     assert!(file.contains("page_id: '1002'") || file.contains("page_id: \"1002\""));
     assert!(file.contains("First week checklist"));
 
-    // A second pull with no server changes is a no-op.
     let again = h.pull().await;
     assert!(again.is_empty(), "re-pulling should change nothing: {again:?}");
     assert_eq!(h.status("1002"), PageState::Unchanged);
@@ -134,13 +132,11 @@ both_flavors!(a_local_edit_pushes_and_advances_the_version, |mut h: Harness| asy
     assert!(body.contains("A new paragraph"), "the edit reached the server: {body}");
     assert!(body.contains("Original text"), "untouched content survives: {body}");
 
-    // The file's managed frontmatter now records the new base version.
     assert!(h.read("Runbook.md").contains("version: 2"));
     assert_eq!(h.status("1001"), PageState::Unchanged, "push leaves the page clean");
 });
 
 both_flavors!(untouched_blocks_are_byte_identical_after_a_push, |mut h: Harness| async move {
-    // The macro is something confed cannot model, so it must survive verbatim.
     let macro_block = "<ac:structured-macro ac:name=\"jira\" ac:macro-id=\"abc-123\">\
                        <ac:parameter ac:name=\"key\">PROJ-142</ac:parameter>\
                        </ac:structured-macro>";
@@ -151,7 +147,6 @@ both_flavors!(untouched_blocks_are_byte_identical_after_a_push, |mut h: Harness|
     let file = h.read("Page.md");
     assert!(file.contains("```confluence"), "unknown macros are preserved in a fence");
 
-    // Edit only the first paragraph.
     let edited = file.replace("Intro paragraph.", "Intro paragraph, revised.");
     assert_ne!(edited, file, "the test edit must actually apply");
     h.write("Page.md", &edited);
@@ -174,7 +169,6 @@ both_flavors!(a_remote_edit_leaves_the_page_behind_until_pulled, |mut h: Harness
     let outcome = h.pull().await;
     assert!(h.read("Notes.md").contains("Two, added on the server"));
     assert_eq!(h.status("1001"), PageState::Unchanged);
-    // The outcome says where the page came from, not only where it went.
     let change = &outcome.updated[0];
     assert_eq!((change.from_version, change.to_version), (Some(1), Some(2)), "{change:?}");
 });
@@ -183,7 +177,6 @@ both_flavors!(edits_on_both_sides_merge_when_they_do_not_overlap, |mut h: Harnes
     h.mock.seed_page("1001", "Doc", None, "<p>First.</p><p>Second.</p><p>Third.</p>");
     h.pull().await;
 
-    // We change the last paragraph; the server changes the first.
     let file = h.read("Doc.md").replace("Third.", "Third, edited locally.");
     h.write("Doc.md", &file);
     h.mock.remote_edit("1001", "<p>First, edited on the server.</p><p>Second.</p><p>Third.</p>");
@@ -200,15 +193,12 @@ both_flavors!(edits_on_both_sides_merge_when_they_do_not_overlap, |mut h: Harnes
     assert!(merged.contains("First, edited on the server."), "their edit is taken");
     assert!(!merged.contains("<<<<<<<"), "no conflict markers: {merged}");
 
-    // The local half of the merge is still a local edit: it must be pushed,
-    // not recorded as the base and left on disk.
     assert_eq!(h.status("1001"), PageState::Modified);
     assert_eq!(h.push().await.pushed.len(), 1, "the merge is pushed");
     let body = h.mock.page_body("1001").expect("page");
     assert!(body.contains("Third, edited locally."), "{body}");
     assert!(body.contains("First, edited on the server."), "{body}");
 
-    // A later remote change must not overwrite it.
     h.mock.remote_edit("1001", &body.replace("Second.", "Second, again."));
     h.pull().await;
     let file = h.read("Doc.md");
@@ -221,7 +211,6 @@ both_flavors!(markers_in_a_clean_page_are_not_pushed, |mut h: Harness| async mov
     h.pull().await;
     let before = h.mock.page_body("1001").unwrap();
 
-    // Recorded clean, but a hand edit left a whole conflict hunk in the body.
     let file = h.read("Doc.md").replace(
         "Shared sentence.",
         "<<<<<<< local\nOurs.\n||||||| base\nShared sentence.\n=======\nTheirs.\n>>>>>>> remote (v2)",
@@ -294,7 +283,6 @@ both_flavors!(a_page_moved_on_the_server_moves_locally, |mut h: Harness| async m
     assert!(file.contains("parent_id: '1002'"), "{file}");
     assert_eq!(h.status("1003"), PageState::Unchanged);
 
-    // A later edit pushes the body only, and leaves the page where the server put it.
     h.write("B/Child.md", &file.replace("Child.", "Child, edited."));
     let push = h.push().await;
     assert_eq!(push.pushed.len(), 1, "{push:?}");
@@ -302,10 +290,6 @@ both_flavors!(a_page_moved_on_the_server_moves_locally, |mut h: Harness| async m
     assert_eq!(h.mock.page_parent("1003").as_deref(), Some("1002"));
 });
 
-// The same move, of a page with local edits: Cloud moves a page without a
-// new version, so the page is only `modified` — but where it sits is remote
-// work. The file follows it with the edit kept, and the push that sends the
-// edit leaves the page where the server put it, rather than moving it back.
 both_flavors!(
     a_page_moved_on_the_server_with_local_edits_follows_it,
     |mut h: Harness| async move {
@@ -383,7 +367,6 @@ both_flavors!(crlf_line_endings_are_not_a_change, |mut h: Harness| async move {
     assert!(push.pushed.is_empty(), "{push:?}");
     assert_eq!(h.mock.page_body("1001").unwrap(), before);
 
-    // An edit to a CRLF file goes up without carriage returns.
     h.write("Doc.md", &h.read("Doc.md").replace("Second.", "Second, edited."));
     assert_eq!(h.push().await.pushed.len(), 1);
     let body = h.mock.page_body("1001").unwrap();
@@ -423,7 +406,6 @@ both_flavors!(a_page_one_listing_skipped_is_not_taken_for_deleted, |mut h: Harne
     assert!(pull.deleted.is_empty(), "{pull:?}");
     assert!(h.path("Kept.md").exists());
 
-    // Deleted for real, it goes.
     h.mock.skip_in_listing("1001", false);
     h.mock.delete_page_directly("1001");
     let pull = h.pull().await;
@@ -484,13 +466,11 @@ both_flavors!(table_padding_is_not_a_change, |mut h: Harness| async move {
     let file = h.read("Doc.md");
     let row = file.lines().find(|l| l.contains("short")).expect("a table row").to_string();
 
-    // Padding only: the same table.
     let repadded = row.replace(" | ", "     |     ");
     h.write("Doc.md", &file.replace(&row, &repadded));
     assert_eq!(h.status("1001"), PageState::Unchanged);
     assert!(h.push().await.pushed.is_empty());
 
-    // An edit elsewhere patches its own block; the table goes up as it was.
     let before = h.mock.page_body("1001").unwrap();
     h.write("Doc.md", &h.read("Doc.md").replace("Last.", "Last, edited."));
     assert_eq!(h.push().await.pushed.len(), 1);
@@ -521,7 +501,6 @@ both_flavors!(a_stale_block_map_still_patches_only_the_edited_block, |mut h: Har
     let body = "<p>First <span style=\"color: red\">styled</span> paragraph.</p><p>Second.</p><p>Third.</p>";
     h.mock.seed_page("1001", "Doc", None, body);
     h.pull().await;
-    // A map that no longer fits the base: every hash wrong.
     let mut record = h.ws.state().get_page("1001").unwrap().unwrap();
     let mut map: confed_converter::BlockMap =
         serde_json::from_str(record.block_map.as_deref().unwrap()).unwrap();
@@ -549,7 +528,6 @@ both_flavors!(a_file_saved_while_push_runs_is_kept, |mut h: Harness| async move 
     h.mock.seed_page("1001", "Doc", None, "<p>First.</p><p>Second.</p>");
     h.pull().await;
     h.write("Doc.md", &h.read("Doc.md").replace("First.", "First, pushed."));
-    // Saved by an editor while the update is out.
     let path = h.path("Doc.md");
     h.mock.on_call("update_page:1001", move || {
         let text = std::fs::read_to_string(&path).unwrap();
@@ -568,11 +546,8 @@ both_flavors!(a_file_saved_while_pull_runs_is_not_overwritten, |mut h: Harness| 
     h.pull().await;
     h.mock.remote_edit("1001", "<p>Doc, edited on the server.</p>");
     h.mock.remote_edit("1002", "<p>Other, edited on the server.</p>");
-    // Something for the pull to download after writing each page.
     h.mock.attach_directly("1001", "a.txt", b"a");
     h.mock.attach_directly("1002", "b.txt", b"b");
-    // Saved once the pull has written the first page and is reading its
-    // attachments — after the scan, before the second page is written.
     let paths = [h.path("Doc.md"), h.path("Other.md")];
     let hook_paths = paths.clone();
     h.mock.on_call("download_attachment:", move || {
@@ -601,7 +576,6 @@ both_flavors!(
     |mut h: Harness| async move {
         h.mock.seed_page("1002", "B", None, "<p>First.</p><p>Second.</p>");
         h.pull().await;
-        // Text moved here from another page, with the mark of that page's comment.
         let pasted =
             "First, with <!--c 77120 Alice: hi-->pasted text<!--/c 77120--> from elsewhere.";
         h.write("B.md", &h.read("B.md").replace("First.", pasted));
@@ -648,11 +622,9 @@ both_flavors!(
         None,
         "<p>Read this during your first week checklist and then ask questions.</p><p>Other.</p>",
     );
-        // The mock seeds an inline anchor on "first week checklist".
         h.mock.seed_comment("1001", "<p>Link the template?</p>", confed_api::CommentKind::Inline);
         h.pull().await;
 
-        // The paragraph moves to another page: its text leaves this one.
         let file = h.read("Onboarding.md");
         let kept: String =
             file.lines().filter(|l| !l.contains("first week")).map(|l| format!("{l}\n")).collect();
@@ -671,7 +643,6 @@ both_flavors!(
             push.warnings
         );
 
-        // An edit that keeps the text says nothing.
         h.mock.seed_page(
             "1002",
             "Kept",
@@ -723,7 +694,6 @@ both_flavors!(a_dry_run_names_what_an_edit_will_lose, |mut h: Harness| async mov
     let line = h.read("Doc.md").lines().position(|l| l.contains("edited")).unwrap() + 1;
     assert_eq!(dry.losses[0].line, line);
 
-    // An edit to the plain paragraph loses nothing.
     h.write(
         "Doc.md",
         &h.read("Doc.md").replace("word, edited.", "word.").replace("Plain.", "Plain, edited."),
@@ -784,7 +754,6 @@ both_flavors!(overlapping_edits_conflict_and_block_push, |mut h: Harness| async 
     assert!(conflicted.contains(">>>>>>> remote"));
     assert_eq!(h.status("1001"), PageState::Conflicted);
 
-    // push must refuse a conflicted page rather than upload markers.
     let before = h.mock.page_body("1001").unwrap();
     let push = h.push().await;
     assert!(push.pushed.is_empty(), "nothing is uploaded while conflicted");
@@ -792,8 +761,6 @@ both_flavors!(overlapping_edits_conflict_and_block_push, |mut h: Harness| async 
     assert!(push.skipped[0].reason.contains("conflict"));
     assert_eq!(h.mock.page_body("1001").unwrap(), before, "the server is untouched");
 
-    // A second pull, with the server where it was, must not merge over the
-    // markers and call the result clean.
     let again = h.pull().await;
     assert!(again.merged.is_empty(), "nothing to merge: {:?}", again.merged);
     assert_eq!(h.status("1001"), PageState::Conflicted);
@@ -802,7 +769,6 @@ both_flavors!(overlapping_edits_conflict_and_block_push, |mut h: Harness| async 
     assert!(push.pushed.is_empty(), "still refused after a second pull");
     assert_eq!(h.mock.page_body("1001").unwrap(), before);
 
-    // Nor when the server moves on: the conflict is still the user's to resolve.
     h.mock.remote_edit("1001", "<p>Their version of the sentence, again.</p>");
     let third = h.pull().await;
     assert!(third.merged.is_empty());
@@ -814,7 +780,6 @@ both_flavors!(a_stale_base_is_refused_until_the_page_is_pulled, |mut h: Harness|
     h.mock.seed_page("1001", "Doc", None, "<p>Text.</p>");
     h.pull().await;
 
-    // Edit locally, then let the server move ahead without pulling.
     h.edit_body("Doc.md", "\nLocal addition.\n");
     h.mock.remote_edit("1001", "<p>Text changed elsewhere.</p>");
     h.engine.fetch(&mut h.ws, &Default::default()).await.expect("fetch");
@@ -836,7 +801,6 @@ both_flavors!(a_child_waits_for_a_parent_that_failed_to_be_created, |mut h: Harn
     h.mock.seed_page("1001", "Home", None, "<p>Home.</p>");
     h.pull().await;
     std::fs::create_dir_all(h.path("Home/Guide")).unwrap();
-    // An unclosed `confluence` fence does not convert.
     h.write("Home/Guide.md", "---\ntitle: Guide\nlabels: []\n---\n\n```confluence\n<p>open\n");
     h.write("Home/Guide/Chapter.md", "---\ntitle: Chapter\nlabels: []\n---\n\nChapter one.\n");
 
@@ -856,7 +820,6 @@ both_flavors!(a_new_local_file_is_created_on_the_server, |mut h: Harness| async 
     h.mock.seed_page("1001", "Parent", None, "<p>Parent page.</p>");
     h.pull().await;
 
-    // A child of the pulled page: parent comes from the directory.
     std::fs::create_dir_all(h.path("Parent")).unwrap();
     h.write(
         "Parent/Child.md",
@@ -867,7 +830,6 @@ both_flavors!(a_new_local_file_is_created_on_the_server, |mut h: Harness| async 
         PageState::LocalNew
     );
 
-    // The dry run says where it goes.
     let dry = h
         .engine
         .push(&mut h.ws, &PushOptions { dry_run: true, ..Default::default() })
@@ -884,15 +846,11 @@ both_flavors!(a_new_local_file_is_created_on_the_server, |mut h: Harness| async 
     assert!(h.mock.page_exists(page_id));
     assert!(h.mock.page_body(page_id).unwrap().contains("Brand new content"));
 
-    // The file gains its managed block, so it is no longer "new".
     let written = h.read("Parent/Child.md");
     assert!(written.contains(&format!("page_id: '{page_id}'")) || written.contains(page_id));
     assert_eq!(h.status(page_id), PageState::Unchanged);
 });
 
-// The server took the create but its answer never came — a gateway timeout,
-// or confed killed before the id reached the file. The next push must find
-// that page, not make a second one.
 both_flavors!(a_create_whose_answer_was_lost_is_not_made_twice, |mut h: Harness| async move {
     h.mock.seed_page("1001", "Parent", None, "<p>Parent page.</p>");
     h.pull().await;
@@ -928,10 +886,6 @@ both_flavors!(a_create_whose_answer_was_lost_is_not_made_twice, |mut h: Harness|
         .all(|(k, _)| !k.starts_with("pending_create:")));
 });
 
-// The create never reached the server, and somebody else's page with the
-// same title sits where it would have gone. It is not taken for ours, and it
-// is left alone: the server refuses a second page of that title, and the push
-// says so.
 both_flavors!(a_lost_create_does_not_adopt_somebody_elses_page, |mut h: Harness| async move {
     h.mock.seed_page("1001", "Parent", None, "<p>Parent page.</p>");
     h.pull().await;
@@ -941,7 +895,6 @@ both_flavors!(a_lost_create_does_not_adopt_somebody_elses_page, |mut h: Harness|
     h.mock.drop_creates(true);
     let _ = h.engine.push(&mut h.ws, &PushOptions::default()).await;
     h.mock.drop_creates(false);
-    // Meanwhile, in the browser.
     h.mock.seed_page("1500", "Child", Some("1001"), "<p>Their words.</p>");
     h.mock.remote_edit("1500", "<p>Their words, edited.</p>");
 
@@ -954,8 +907,6 @@ both_flavors!(a_lost_create_does_not_adopt_somebody_elses_page, |mut h: Harness|
     assert!(!h.read("Parent/Child.md").contains("1500"));
 });
 
-// The same, with the file edited before the push that finds the page: the
-// edit is not taken for what was sent, and goes up with the next push.
 both_flavors!(an_edit_after_a_lost_create_is_still_pushed, |mut h: Harness| async move {
     h.write("Draft.md", "---\ntitle: Draft\nlabels: []\n---\n\nFirst words.\n");
     h.mock.lose_create_answers(true);
@@ -992,8 +943,6 @@ both_flavors!(deletions_need_an_explicit_opt_in, |mut h: Harness| async move {
     std::fs::remove_file(h.path("Doomed.md")).unwrap();
     assert_eq!(h.status("1001"), PageState::LocalDeleted);
 
-    // Without --allow-delete the page is reported, not deleted: an accidental
-    // `rm -rf` must not take a Confluence subtree with it.
     let guarded = h.push().await;
     assert!(guarded.deleted.is_empty());
     assert_eq!(guarded.skipped.len(), 1);
@@ -1061,7 +1010,6 @@ both_flavors!(pull_refuses_to_clobber_a_locally_edited_deleted_page, |mut h: Har
     assert!(h.path("Contested.md").exists(), "nothing is deleted while we refuse");
     assert!(h.read("Contested.md").contains("Work I have not pushed"));
 
-    // --force is the explicit way through.
     let forced = h
         .engine
         .pull(&mut h.ws, &PullOptions { force: true, ..PullOptions::everything() })
@@ -1071,9 +1019,6 @@ both_flavors!(pull_refuses_to_clobber_a_locally_edited_deleted_page, |mut h: Har
     assert!(!h.path("Contested.md").exists());
 });
 
-// The update went through and the labels did not: the base follows the
-// page to its new version — the next push is not refused as stale against a
-// version it made itself — and the labels are still owed, and go up next time.
 both_flavors!(
     a_label_failure_after_an_update_keeps_the_base_in_step,
     |mut h: Harness| async move {
@@ -1176,7 +1121,6 @@ both_flavors!(a_comment_whose_answer_was_lost_is_not_posted_twice, |mut h: Harne
     sidecar.push_str("\n<!-- confed:new -->\nReviewed for Q3.\n");
     h.write(".Discussed/comments.md", &sidecar);
 
-    // Posted, but the answer never comes back.
     h.mock.lose_comment_answers(true);
     let first = h.push().await;
     assert_eq!(first.failed.len(), 1, "{first:?}");
@@ -1194,7 +1138,6 @@ both_flavors!(an_interrupted_fetch_resumes_where_it_stopped, |mut h: Harness| as
     for i in 0..5 {
         h.mock.seed_page(&format!("100{i}"), &format!("Page {i}"), None, "<p>Body.</p>");
     }
-    // Simulate a fetch that listed everything but only stored some bodies.
     h.ws.state().enqueue_fetch("1000", &["body"]).unwrap();
     h.ws.state().enqueue_fetch("1001", &["body"]).unwrap();
     h.ws.state().mark_fetch_done("1000").unwrap();
@@ -1218,7 +1161,6 @@ async fn a_conflicted_page_stays_conflicted_across_reopen() {
     h.engine.fetch(&mut h.ws, &Default::default()).await.unwrap();
     h.pull().await;
 
-    // Open a second handle to the same directory, as a fresh process would.
     let root = h.ws.root().to_path_buf();
     let reopened = Workspace::open(&root).expect("reopen");
     let record = reopened.state().get_page("1001").unwrap().unwrap();
@@ -1236,10 +1178,7 @@ async fn inline_anchors_are_refreshed_when_the_body_changes() {
         None,
         "<p>Read this during your first week checklist and then ask questions.</p>",
     );
-    // The mock seeds an inline anchor on "first week checklist".
     h.mock.seed_comment("1001", "<p>Link the template?</p>", confed_api::CommentKind::Inline);
-    // This scenario is about the text-search fallback, which is what the body
-    // relies on when marks are switched off.
     h.ws.state().set_meta(confed_core::sync::MARKS_MODE_KEY, "off").unwrap();
     h.pull().await;
 
@@ -1255,7 +1194,6 @@ async fn inline_anchors_are_refreshed_when_the_body_changes() {
     };
     assert!(!stored_anchor(&h).orphaned, "the anchor starts out attached");
 
-    // Move the anchored text into a different paragraph: still findable.
     let moved = h.read("Onboarding.md").replace(
         "Read this during your first week checklist and then ask questions.",
         "A new opening line.\n\nLater: first week checklist.",
@@ -1267,7 +1205,6 @@ async fn inline_anchors_are_refreshed_when_the_body_changes() {
         .expect("pull");
     assert!(!stored_anchor(&h).orphaned, "moved text is re-anchored, not orphaned");
 
-    // Delete the anchored text entirely: flagged, never mis-attached.
     h.write(
         "Onboarding.md",
         &h.read("Onboarding.md").replace("Later: first week checklist.", "Nothing relevant here."),
@@ -1303,11 +1240,9 @@ async fn attachments_are_uploaded_from_the_sidecar() {
     assert_eq!(remote[0].filename, "diagram.png");
     let first_version = remote[0].version;
 
-    // Pushing again with no change must not re-upload.
     let again = h.engine.push(&mut h.ws, &opts).await.expect("push");
     assert!(again.attachments_uploaded.is_empty(), "unchanged bytes are left alone");
 
-    // Changed bytes become a new version of the same attachment.
     std::fs::write(h.path(".Diagrams/diagram.png"), b"second version, longer").unwrap();
     let changed = h.engine.push(&mut h.ws, &opts).await.expect("push");
     assert_eq!(changed.attachments_uploaded.len(), 1);
@@ -1318,8 +1253,6 @@ async fn attachments_are_uploaded_from_the_sidecar() {
     assert!(remote[0].version > first_version, "it gained a version");
 }
 
-// Files put into the sidecar of a page that does not exist yet go up with
-// the push that creates it, and the dry run before says so.
 both_flavors!(a_new_page_takes_its_sidecar_files_with_it, |mut h: Harness| async move {
     h.mock.seed_page("1001", "Parent", None, "<p>Parent page.</p>");
     h.pull().await;
@@ -1369,7 +1302,6 @@ both_flavors!(a_new_page_takes_its_sidecar_files_with_it, |mut h: Harness| async
     assert!(again.attachments_uploaded.is_empty(), "{again:?}");
 });
 
-// One entry per page in `pages`, its files included.
 both_flavors!(a_push_reports_each_page_once, |mut h: Harness| async move {
     h.mock.seed_page("1001", "Diagrams", None, "<p>See the diagram.</p>");
     h.pull().await;
@@ -1388,8 +1320,6 @@ both_flavors!(a_push_reports_each_page_once, |mut h: Harness| async move {
     assert_eq!(new.ops, ["create"]);
 });
 
-// An emptied attachment is not uploaded over one that has content, unless
-// asked: it is what a copy onto itself once produced, and almost never meant.
 both_flavors!(
     an_empty_file_does_not_replace_an_attachment_with_content,
     |mut h: Harness| async move {
@@ -1468,8 +1398,6 @@ async fn a_partial_download_is_never_a_push_candidate() {
 
     std::fs::create_dir_all(h.path(".Diagrams")).unwrap();
     std::fs::write(h.path(".Diagrams/video.webm"), b"the whole thing").unwrap();
-    // Both namings: the hidden one confed writes now, and the bare one older
-    // versions left behind and existing workspaces still hold.
     std::fs::write(h.path(".Diagrams/.video.webm.confed-part"), b"the whole").unwrap();
     std::fs::write(h.path(".Diagrams/video.webm.confed-part"), b"the whole").unwrap();
 
@@ -1586,7 +1514,6 @@ async fn a_refused_attachment_deletion_is_reported_not_dropped() {
         .unwrap_or_else(|| panic!("the refusal is reported: {refused:?}"));
     assert!(blocked.reason.contains("--allow-delete"), "and it says what to do: {blocked:?}");
 
-    // The narrower opt-in deletes the attachment without licensing page deletes.
     let deleted = h
         .engine
         .push(
@@ -1626,8 +1553,6 @@ async fn pages_that_swap_titles_still_pull() {
     assert!(outcome.skipped_dirty.is_empty(), "nothing is blocked: {outcome:?}");
     assert_eq!(outcome.moved.len(), 2, "both files follow their page's new title");
 
-    // Whatever names they end up with, both pages exist exactly once and the
-    // bodies followed their page ids rather than their filenames.
     let alpha = h.ws.state().get_page("1001").unwrap().unwrap();
     let beta = h.ws.state().get_page("1002").unwrap().unwrap();
     assert_ne!(alpha.local_path, beta.local_path, "two pages cannot share a file");
@@ -1646,13 +1571,11 @@ async fn a_locally_renamed_file_keeps_its_name_through_a_server_rename() {
     h.mock.seed_page("1001", "Original", None, "<p>Body.</p>");
     h.pull().await;
 
-    // The user renames the file (not the title) — a local naming preference.
     std::fs::rename(h.path("Original.md"), h.path("My Preferred Name.md")).unwrap();
     h.engine
         .pull(&mut h.ws, &PullOptions { no_fetch: true, ..PullOptions::everything() })
         .await
         .expect("pull");
-    // confed re-associates by page_id, so the record now points at the new file.
     let record = h.ws.state().get_page("1001").unwrap().unwrap();
     assert_eq!(record.local_path, "My Preferred Name.md");
 
@@ -1697,8 +1620,6 @@ async fn pull_adopts_files_after_the_state_database_is_rebuilt() {
     h.pull().await;
     h.mock.remote_edit("1003", "<p>New text.</p>");
 
-    // A rebuilt state database: the files and their page ids survive, the
-    // base records do not.
     h.edit_body("Notes.md", "\nUnpushed local work.\n");
     for id in ["1001", "1002", "1003"] {
         h.ws.state().delete_page(id).unwrap();
@@ -1710,11 +1631,9 @@ async fn pull_adopts_files_after_the_state_database_is_rebuilt() {
     assert!(h.read("Notes.md").contains("Unpushed local work."), "the edit is kept");
     assert_eq!(h.status("1001"), PageState::Modified);
     assert_eq!(h.status("1002"), PageState::Unchanged);
-    // Behind when adopted, so brought up to date by the same pull.
     assert!(h.read("Moved on.md").contains("New text."), "{}", h.read("Moved on.md"));
     assert_eq!(h.status("1003"), PageState::Unchanged);
 
-    // And the edit pushes as any other.
     assert_eq!(h.push().await.pushed.len(), 1);
 }
 
@@ -1727,7 +1646,6 @@ async fn pull_refuses_to_overwrite_a_page_it_cannot_adopt() {
     h.pull().await;
     h.edit_body("Notes.md", "\nUnpushed local work.\n");
     h.ws.state().delete_page("1001").unwrap();
-    // The file names a version the server never had.
     h.write("Notes.md", &h.read("Notes.md").replace("version: 1", "version: 42"));
 
     let err = h
@@ -1765,11 +1683,9 @@ async fn pull_reports_progress() {
     assert!(stages.contains(&"Fetching".to_string()), "got {stages:?}");
     assert!(stages.contains(&"Writing".to_string()), "got {stages:?}");
 
-    // The fetch stage knows its total up front; the listing stage cannot.
     let fetching = recorder.stages().into_iter().find(|(name, _)| name == "Fetching").unwrap();
     assert_eq!(fetching.1, Some(3), "the page count is known before fetching bodies");
 
-    // Every page is reported once by the fetch and once by the write pass.
     let items = recorder.items();
     assert!(items.iter().any(|i| i == "Alpha"), "fetch reports titles: {items:?}");
     assert!(items.iter().any(|i| i == "Alpha.md"), "writes report paths: {items:?}");
@@ -1836,12 +1752,10 @@ async fn the_markup_copy_follows_the_page_and_is_not_an_attachment() {
     h.pull().await;
     assert_eq!(h.read(".Notes/storage.xml"), "<p>First.</p>\n");
 
-    // A remote edit refreshes it.
     h.mock.remote_edit("1001", "<p>Second, from the server.</p>");
     h.pull().await;
     assert_eq!(h.read(".Notes/storage.xml"), "<p>Second, from the server.</p>\n");
 
-    // So does a local edit that gets pushed.
     h.edit_body("Notes.md", "\nA local addition.\n");
     let outcome = h
         .engine
@@ -1887,15 +1801,12 @@ async fn pull_backfills_the_markup_copy_for_unchanged_pages() {
     h.mock.seed_page("1002", "Beta", None, "<p>Two.</p>");
     h.pull().await;
 
-    // Stand in for a workspace synced before confed kept the copy.
     std::fs::remove_file(h.path(".Alpha/storage.xml")).unwrap();
     std::fs::remove_file(h.path(".Beta/storage.xml")).unwrap();
 
-    // Nothing has changed on either side, so pull writes no page files at all…
     let outcome = h.pull().await;
     assert!(outcome.is_empty(), "no page needed rewriting: {outcome:?}");
 
-    // …and the copies come back anyway.
     assert_eq!(h.read(".Alpha/storage.xml"), "<p>One.</p>\n");
     assert_eq!(h.read(".Beta/storage.xml"), "<p>Two.</p>\n");
 }
@@ -1970,7 +1881,6 @@ async fn mentions_render_as_named_profile_links() {
         );
 
         match flavor {
-            // Data Center profiles are keyed by username, not by the mention id.
             Flavor::DataCenter => assert!(
                 body.contains("/display/~alice.ng"),
                 "{flavor}: expected a tilde-username profile URL, got {body}"
@@ -2001,7 +1911,6 @@ async fn an_unresolvable_mention_keeps_its_markup_and_heals_later() {
     assert!(body.contains("ri:userkey=\"unknown-key\""));
     assert!(!body.contains("display/~unknown-key"), "no link to a profile that does not exist");
 
-    // The person becomes resolvable, and the next pull renders them properly.
     h.mock.seed_user("unknown-key", "bob.kaur", "Bob Kaur");
     h.pull().await;
 
@@ -2042,7 +1951,6 @@ async fn pull_re_renders_pages_left_by_an_older_converter() {
     h.mock.seed_page("1001", "Notes", None, "<p>Body.</p>");
     h.pull().await;
 
-    // Stand in for a file written before the rendering rules changed.
     h.write("Notes.md", &h.read("Notes.md").replace("Body.", "STALE RENDERING"));
     let mut record = h.ws.state().get_page("1001").unwrap().unwrap();
     record.render_key = "rendered-by-an-older-confed".into();
@@ -2060,7 +1968,6 @@ async fn pull_re_renders_pages_left_by_an_older_converter() {
         "the fingerprint is refreshed, so it does not re-render forever"
     );
 
-    // And it does not keep re-rendering every pull.
     assert!(h.pull().await.is_empty(), "a page at the current version is left alone");
 }
 
@@ -2094,7 +2001,6 @@ async fn reset_restores_every_tracked_page_from_the_server() {
     h.mock.seed_page("1003", "Conflicted", None, "<p>Shared.</p>");
     h.pull().await;
 
-    // Three different kinds of local divergence.
     h.edit_body("Edited.md", "\nLocal edit.\n");
     std::fs::remove_file(h.path("Deleted.md")).unwrap();
     h.write("Conflicted.md", &h.read("Conflicted.md").replace("Shared.", "Ours."));
@@ -2201,8 +2107,6 @@ async fn a_version_already_seen_is_served_from_the_cache() {
     h.pull().await;
     assert!(h.path(".pages.db").exists(), "the cache is written next to the state");
 
-    // Throwing away the sync state is what a fresh clone looks like. The cache
-    // survives it, so nothing has to be downloaded again.
     let before = h.mock.calls().len();
     h.ws.state().conn().execute("DELETE FROM remote_pages", []).unwrap();
     h.ws.state().clear_fetch_queue().unwrap();
@@ -2212,7 +2116,6 @@ async fn a_version_already_seen_is_served_from_the_cache() {
     assert_eq!(outcome.from_cache, 3, "every page came from the cache");
     assert_eq!(h.mock.calls().len(), before, "and no extra call was made");
 
-    // The restored state is complete enough to materialize from.
     for i in 0..3 {
         let remote = h.ws.state().get_remote(&format!("100{i}")).unwrap().unwrap();
         assert_eq!(remote.storage_body.as_deref(), Some("<p>Body.</p>"));
@@ -2231,7 +2134,6 @@ async fn a_new_version_is_fetched_once_and_then_cached() {
     assert_eq!(outcome.fetched, 1, "the new version is downloaded");
     assert_eq!(outcome.from_cache, 0);
 
-    // Both versions are now cached, so a revert costs nothing either.
     let cache = h.ws.page_store().unwrap();
     assert_eq!(cache.body("1001", 1).unwrap().as_deref(), Some("<p>One.</p>"));
     assert_eq!(cache.body("1001", 2).unwrap().as_deref(), Some("<p>Two.</p>"));
@@ -2268,7 +2170,6 @@ async fn reset_only_downloads_attachments_that_actually_differ() {
     h.mock.seed_page("1001", "Diagrams", None, "<p>See the diagrams.</p>");
     h.pull().await;
 
-    // Two attachments, both uploaded from the sidecar and then pulled back.
     std::fs::create_dir_all(h.path(".Diagrams")).unwrap();
     std::fs::write(h.path(".Diagrams/kept.png"), b"unchanged bytes").unwrap();
     std::fs::write(h.path(".Diagrams/edited.png"), b"original bytes").unwrap();
@@ -2278,7 +2179,6 @@ async fn reset_only_downloads_attachments_that_actually_differ() {
         .expect("push");
     h.pull().await;
 
-    // One is modified locally; the other is untouched.
     std::fs::write(h.path(".Diagrams/edited.png"), b"locally modified").unwrap();
 
     let before = h.mock.calls().len();
@@ -2369,19 +2269,14 @@ async fn the_base_re_renders_to_exactly_what_is_on_disk() {
             );
         }
 
-        // And the page that needed context really did get it, rather than both
-        // sides agreeing on an unresolved fallback.
         let source = h.read(&h.ws.state().get_page("1002").unwrap().unwrap().local_path);
         assert!(source.contains("[@Alice Ng]"), "{flavor}: the mention resolved: {source}");
         assert!(!source.contains("```confluence"), "{flavor}: nothing fell back to raw markup");
     }
 }
 
-// ------------------------------------------------------------ marks ----
-
 const COMMENTED: &str = "<p>Read this during your <ac:inline-comment-marker ac:ref=\"marker-1\">first week checklist</ac:inline-comment-marker> and then ask questions.</p>";
 
-// An open inline thread is shown at its span, and never counts as an edit.
 both_flavors!(inline_comments_are_shown_as_marks_in_the_body, |mut h: Harness| async move {
     h.mock.seed_page("1001", "Onboarding", None, COMMENTED);
     let id =
@@ -2400,7 +2295,6 @@ both_flavors!(inline_comments_are_shown_as_marks_in_the_body, |mut h: Harness| a
     assert!(again.is_empty(), "{again:?}");
     assert_eq!(h.read("Onboarding.md"), file, "a second pull is byte-for-byte stable");
 
-    // Resolved on the server: the mark leaves the body on the next pull.
     h.mock.resolve_seeded(&id);
     h.mock.remote_edit("1001", COMMENTED);
     h.pull().await;
@@ -2410,7 +2304,6 @@ both_flavors!(inline_comments_are_shown_as_marks_in_the_body, |mut h: Harness| a
     assert_eq!(h.status("1001"), PageState::Unchanged);
 });
 
-// `ids` mode drops the preview; `off` restores the old behaviour.
 both_flavors!(marks_mode_controls_what_is_written, |mut h: Harness| async move {
     h.mock.seed_page("1001", "Onboarding", None, COMMENTED);
     let id =
@@ -2441,7 +2334,6 @@ async fn a_new_mark_pushes_as_an_inline_comment() {
     );
     h.pull().await;
 
-    // Comment on the *second* "platform team".
     let file = h.read("Teams.md").replace(
         "The platform team is small.",
         "The <!--c new Still the right team?-->platform team<!--/c new--> is small.",
@@ -2471,11 +2363,7 @@ async fn a_new_mark_pushes_as_an_inline_comment() {
     let comments = h.engine.client().list_comments(&confed_api::PageId::new("1001")).await.unwrap();
     let anchor = comments[0].anchor.as_ref().expect("inline anchor");
     assert_eq!(anchor.text, "platform team");
-    // Cloud's answer does not say which occurrence was asked for; the
-    // marker below, on the second, does.
 
-    // The server put a marker into the body without bumping the version, and
-    // the base followed, so a later unrelated push does not wipe it out.
     let marker = format!("<ac:inline-comment-marker ac:ref=\"marker-{id}\">platform team</ac:inline-comment-marker> is small");
     assert!(h.mock.page_body("1001").unwrap().contains(&marker));
     let base = h.ws.state().get_page("1001").unwrap().unwrap();
@@ -2492,12 +2380,10 @@ async fn a_new_mark_pushes_as_an_inline_comment() {
     assert!(body.contains(&marker), "the marker survived an unrelated push: {body}");
     assert!(body.contains("An unrelated paragraph"));
 
-    // Pushing again posts nothing twice.
     let again = h.push().await;
     assert!(again.comments_added.is_empty());
 }
 
-// Editing the paragraph a thread sits in keeps the thread attached.
 both_flavors!(an_edited_commented_paragraph_keeps_its_marker, |mut h: Harness| async move {
     h.mock.seed_page("1001", "Onboarding", None, COMMENTED);
     let id =
@@ -2520,8 +2406,6 @@ both_flavors!(an_edited_commented_paragraph_keeps_its_marker, |mut h: Harness| a
     assert_eq!(h.status("1001"), PageState::Unchanged);
 });
 
-// A mark an editor stripped comes back on the next pull; the user's edits do not
-// get touched in the process.
 both_flavors!(a_deleted_mark_is_re_placed_without_touching_edits, |mut h: Harness| async move {
     h.mock.seed_page("1001", "Onboarding", None, COMMENTED);
     let id =
@@ -2542,11 +2426,6 @@ both_flavors!(a_deleted_mark_is_re_placed_without_touching_edits, |mut h: Harnes
     assert!(file.contains("A local addition."), "edits kept: {file}");
     assert_eq!(h.status("1001"), PageState::Modified);
 });
-
-// ------------------------------------------------- Data Center inline ----
-//
-// Data Center creates inline comments through its private plugin API, and
-// unlike Cloud each one saves a new page version. The mock does the same.
 
 /// A Data Center that saves a page version for each inline comment, as some
 /// releases do (9.5.4 does not; see `data_center_without_a_version_bump`).
@@ -2783,7 +2662,6 @@ async fn a_conflicted_page_keeps_drafts_but_no_marks() {
     assert!(!file.contains(&format!("<!--c {id}")), "no marks in a conflicted file: {file}");
     assert!(file.contains("<!--c new Who?-->"), "the draft is kept: {file}");
 
-    // Resolve by hand: the next pull places the marks again.
     let resolved = confed_core::merge::has_conflict_markers(&file);
     assert!(resolved, "sanity: the file had conflict hunks");
     let fixed: String = file
@@ -2808,9 +2686,6 @@ async fn a_conflicted_page_keeps_drafts_but_no_marks() {
     assert!(file.contains("<!--c new Who?-->"), "{file}");
 }
 
-// A comment whose marker sits in a block kept as raw storage is listed in the
-// sidecar but never marked in the body: the fence must stay byte-identical
-// to the server's markup, and a reset must leave the tree clean.
 both_flavors!(a_comment_inside_a_raw_block_never_marks_the_fence, |mut h: Harness| async move {
     let storage = "<p>Intro.</p><ac:structured-macro ac:name=\"mystery\"><ac:parameter ac:name=\"x\">(<ac:inline-comment-marker ac:ref=\"marker-1\">first week checklist</ac:inline-comment-marker>)</ac:parameter></ac:structured-macro>";
     h.mock.seed_page("1001", "Raw", None, storage);
@@ -2832,9 +2707,6 @@ both_flavors!(a_comment_inside_a_raw_block_never_marks_the_fence, |mut h: Harnes
     }
 });
 
-// What `diff` compares the file against — the base, re-rendered — equals
-// the body read from disk, for a page whose comments start a list item and
-// span markers split across `<code>`.
 both_flavors!(the_base_and_the_file_agree_with_marks_present, |mut h: Harness| async move {
     let storage = "<ol><li><ac:inline-comment-marker ac:ref=\"marker-1\">first week checklist</ac:inline-comment-marker>: <strong>not set</strong></li></ol><p>See <ac:inline-comment-marker ac:ref=\"marker-1\">(</ac:inline-comment-marker><code><ac:inline-comment-marker ac:ref=\"marker-1\">init time</ac:inline-comment-marker></code>) here.</p>";
     h.mock.seed_page("1001", "Split", None, storage);
@@ -2854,8 +2726,6 @@ both_flavors!(the_base_and_the_file_agree_with_marks_present, |mut h: Harness| a
     );
     assert_eq!(h.read(&record.local_path).matches("<!--c").count(), 2, "one mark per block");
 });
-
-// ------------------------------------------ drafts at a paragraph's start ----
 
 /// Write a `new` mark the way `confed comment add --anchor` does: at the
 /// anchor's offset in the stripped body, then rendered through the mark layer.
@@ -2897,7 +2767,6 @@ async fn drafts_at_a_paragraph_start_mean_the_whole_anchor() {
         in_file: &'static str,
     }
     let cases = [
-        // ASCII and multibyte, at the start of a paragraph but not all of it.
         Case {
             storage: "<p>Welcome to the team.</p>",
             anchor: "Welcome",
@@ -2908,7 +2777,6 @@ async fn drafts_at_a_paragraph_start_mean_the_whole_anchor() {
             anchor: "Фраза 2",
             in_file: "Ф<!--c new t-->раза 2<!--/c new-->.",
         },
-        // The whole paragraph.
         Case {
             storage: "<p>Фраза 1.</p><p>Фраза 2.</p><p>Фраза 3.</p>",
             anchor: "Фраза 2.",
@@ -2919,7 +2787,6 @@ async fn drafts_at_a_paragraph_start_mean_the_whole_anchor() {
             anchor: "One line.",
             in_file: "O<!--c new t-->ne line.<!--/c new-->",
         },
-        // Right after inline markup, and inside it at the paragraph's start.
         Case {
             storage: "<p><strong>bold</strong>text</p>",
             anchor: "text",
@@ -3051,7 +2918,6 @@ async fn comments_are_edited_and_deleted_on_the_server() {
     assert!(h.read(".Onboarding/comments.md").contains("Link the **new** template?"));
     assert!(h.read("Onboarding.md").contains("Link the **new** template?"), "the preview follows");
 
-    // A reply, known locally, goes with its thread and is reported.
     let reply = h
         .engine
         .client()
@@ -3080,11 +2946,10 @@ async fn comments_are_edited_and_deleted_on_the_server() {
     assert!(!h.read("Onboarding.md").contains("<!--c"), "its mark leaves the body");
     assert!(!h.read(".Onboarding/comments.md").contains("template"));
     assert_eq!(h.status("1001"), PageState::Unchanged);
-    // Data Center leaves the marker in the page; it is now an orphan.
+    // Data Center leaves the marker of a deleted comment in the page (SPEC-0001#s70)
     let orphans = confed_core::sync::orphan_markers(&h.ws, "1001").unwrap();
     assert_eq!(orphans, vec![("marker-1".to_string(), "first week checklist".to_string())]);
 
-    // prune-markers takes it out, keeping the text, as one new version.
     let dry = h.engine.prune_markers(&mut h.ws, "1001", true, None).await.unwrap();
     assert_eq!(dry, orphans);
     assert!(h.mock.page_body("1001").unwrap().contains("marker-1"), "a dry run changes nothing");
@@ -3140,7 +3005,6 @@ async fn a_reply_to_a_reply_goes_where_the_thread_allows() {
     let inline_reply = client.add_inline_reply(&page, &inline, "<p>r1</p>").await.unwrap();
     let footer_reply = client.add_footer_comment(&page, "<p>f1</p>", Some(&footer)).await.unwrap();
     h.pull().await;
-    // Pull refreshes comments of pages it writes; record the replies directly.
     for (reply, parent, kind) in
         [(&inline_reply, &inline, "inline"), (&footer_reply, &footer, "footer")]
     {
@@ -3194,8 +3058,6 @@ async fn comment_work_on_an_untracked_page_is_reported() {
         let existing = std::fs::read_to_string(h.path(&path)).unwrap_or_default();
         h.write(&path, &format!("{existing}\n<!-- confed:new -->\nA note.\n"));
     }
-    // As after `confed rm --push` with the file put back: no base record, and
-    // no page on the server.
     h.ws.state().delete_page("1001").unwrap();
     h.mock.delete_page_directly("1001");
 
@@ -3261,7 +3123,6 @@ async fn unsent_drafts_on_a_page_deleted_on_the_server() {
     h.mock.delete_page_directly("1002");
     h.engine.fetch(&mut h.ws, &Default::default()).await.unwrap();
 
-    // 1. The dry run says what the push will.
     let dry = h
         .engine
         .push(&mut h.ws, &PushOptions { dry_run: true, with_comments: true, ..Default::default() })
@@ -3275,13 +3136,11 @@ async fn unsent_drafts_on_a_page_deleted_on_the_server() {
         dry.comments_pending
     );
 
-    // 2. Pull keeps the page and its draft, and says why.
     let err = h.engine.pull(&mut h.ws, &PullOptions::everything()).await.unwrap_err();
     assert_eq!(err.exit_code(), confed_core::error::ExitCode::State, "{err}");
     assert!(h.path("Parent/Probe.md").exists());
     assert!(h.read(sidecar).contains("Unsent."));
 
-    // --force drops it, lists it as discarded, and the empty folder goes.
     let outcome = h
         .engine
         .pull(&mut h.ws, &PullOptions { force: true, ..PullOptions::everything() })
@@ -3354,7 +3213,6 @@ async fn page_links_are_written_the_way_each_server_reads_them() {
         );
         assert_eq!(h.status("1001"), PageState::Unchanged, "{flavor}: no phantom change");
 
-        // Edit the paragraph with the link; it is regenerated on push.
         h.write("Source.md", &source.replace(" first.", " before anything."));
         let sidecar = ".Source/comments.md";
         let existing = std::fs::read_to_string(h.path(sidecar)).unwrap_or_default();
@@ -3419,11 +3277,6 @@ async fn a_dry_run_can_show_the_storage_it_would_send() {
     assert!(h.mock.mutating_calls().is_empty(), "{:?}", h.mock.mutating_calls());
 }
 
-// ------------------------------------- comments that change on their own ----
-//
-// Adding, editing or deleting a comment leaves its page's version alone, so
-// the page listing fetch works from cannot show it.
-
 use confed_api::CommentKind;
 use confed_core::sync::COMMENTS_CHECKED_AT_KEY;
 
@@ -3454,8 +3307,6 @@ fn last_checked_minutes_ago(h: &Harness, minutes: i64) {
         .unwrap();
 }
 
-// The report: a footer comment edited in the browser, on a page nobody
-// touched, has to reach the workspace on a plain pull.
 both_flavors!(an_edited_footer_comment_reaches_the_workspace, |mut h: Harness| async move {
     h.mock.seed_page("1001", "Discussed", None, "<p>Body.</p>");
     h.mock.seed_page("1002", "Quiet", None, "<p>Body.</p>");
@@ -3464,7 +3315,6 @@ both_flavors!(an_edited_footer_comment_reaches_the_workspace, |mut h: Harness| a
     h.pull().await;
     assert!(h.read(".Discussed/comments.md").contains("Фраза 1."));
 
-    // Time passes; then the comment is edited. The page stays at its version.
     h.mock.age_comments(24 * 60);
     last_checked_minutes_ago(&h, 3 * 60);
     h.mock.edit_comment_directly(&id, "<p>Фраза 2, edited.</p>");
@@ -3481,7 +3331,6 @@ both_flavors!(an_edited_footer_comment_reaches_the_workspace, |mut h: Harness| a
     assert_eq!(h.status("1001"), PageState::Unchanged, "a comment is not a page edit");
     assert_eq!(comment_reads(&h, "1002"), quiet_reads, "only the commented page is read again");
 
-    // Nothing changed since: nothing is reported, and nothing rewritten.
     let written = std::fs::metadata(h.path(".Discussed/comments.md")).unwrap().modified().unwrap();
     let again = h.pull().await;
     assert!(again.is_empty(), "{again:?}");
@@ -3492,7 +3341,6 @@ both_flavors!(an_edited_footer_comment_reaches_the_workspace, |mut h: Harness| a
     );
 });
 
-// The same for an inline comment: the sidecar and the mark in the body follow.
 both_flavors!(an_edited_inline_comment_reaches_the_workspace, |mut h: Harness| async move {
     h.mock.seed_page("1001", "Onboarding", None, COMMENTED);
     let id = h.mock.seed_comment("1001", "<p>Link the template?</p>", CommentKind::Inline);
@@ -3516,7 +3364,6 @@ both_flavors!(an_edited_inline_comment_reaches_the_workspace, |mut h: Harness| a
     assert!(h.pull().await.is_empty(), "and then it is settled");
 });
 
-// A comment added to a page that did not change is found the same way.
 both_flavors!(a_new_comment_on_an_unchanged_page_is_pulled, |mut h: Harness| async move {
     h.mock.seed_page("1001", "Discussed", None, "<p>Body.</p>");
     h.pull().await;
@@ -3555,7 +3402,6 @@ async fn the_comment_check_covers_everything_since_the_last_one() {
     let id = h.mock.seed_comment("1001", "<p>Before.</p>", CommentKind::Footer);
     h.pull().await;
 
-    // Edited two days ago, by a workspace that last looked three days ago.
     h.mock.edit_comment_directly(&id, "<p>After.</p>");
     h.mock.age_comments(2 * 24 * 60);
     last_checked_minutes_ago(&h, 3 * 24 * 60);
@@ -3564,7 +3410,6 @@ async fn the_comment_check_covers_everything_since_the_last_one() {
     assert_eq!(outcome.comments_changed, ["1001"], "{outcome:?}");
     assert_eq!(outcome.fetched, 0, "the page body was not downloaded again");
 
-    // The check moved the mark to now: the old edit is not asked about again.
     let reads = comment_reads(&h, "1001");
     let outcome = h.engine.fetch(&mut h.ws, &Default::default()).await.expect("fetch");
     assert_eq!(outcome.comments_refreshed, 0, "{outcome:?}");
@@ -3581,7 +3426,6 @@ async fn a_workspace_from_before_the_check_reads_every_pages_comments_once() {
     let id = h.mock.seed_comment("1001", "<p>Before.</p>", CommentKind::Footer);
     h.pull().await;
 
-    // Edited long ago, as far as any search window goes.
     h.mock.edit_comment_directly(&id, "<p>After.</p>");
     h.mock.age_comments(400 * 24 * 60);
     h.ws.state().delete_meta(COMMENTS_CHECKED_AT_KEY).unwrap();
@@ -3641,8 +3485,6 @@ async fn too_many_comment_changes_to_list_means_reading_them_all() {
     assert!(outcome.comment_check_failed.is_none());
 }
 
-// Naming a page reads its comments whatever the search says — which is also
-// what sees a deletion, since a deleted comment is in no search result.
 both_flavors!(a_named_page_has_its_comments_read_again, |mut h: Harness| async move {
     h.mock.seed_page("1001", "Discussed", None, "<p>Body.</p>");
     h.mock.seed_page("1002", "Other", None, "<p>Body.</p>");
@@ -3651,7 +3493,6 @@ both_flavors!(a_named_page_has_its_comments_read_again, |mut h: Harness| async m
     h.pull().await;
     h.mock.age_comments(24 * 60);
     h.mock.delete_comment_directly(&gone);
-    // Even with the search out of order.
     h.mock.break_comment_search(true);
 
     let other_reads = comment_reads(&h, "1002");
@@ -3687,7 +3528,6 @@ async fn force_and_reset_read_comments_whatever_the_page_version() {
         h.mock.age_comments(24 * 60);
         h.mock.delete_comment_directly(&only);
 
-        // A plain pull has no way to see the deletion.
         assert!(h.pull().await.is_empty());
 
         let opts = PullOptions { force: !reset, reset, ..PullOptions::everything() };
@@ -3717,7 +3557,6 @@ async fn a_dry_run_reports_changed_comments_without_writing_them() {
     assert_eq!(comment_updates(&dry), ["1001"], "{dry:?}");
     assert!(h.read(".Discussed/comments.md").contains("Before."), "nothing was written");
 
-    // The fetch already happened; the state alone is enough to write from.
     let outcome = h
         .engine
         .pull(&mut h.ws, &PullOptions { no_fetch: true, ..PullOptions::everything() })
@@ -3763,7 +3602,6 @@ async fn a_failed_comment_listing_keeps_the_comments_already_here() {
     let id = h.mock.seed_comment("1001", "<p>Before.</p>", CommentKind::Footer);
     h.pull().await;
 
-    // With the page itself changing…
     h.mock.break_comment_listing("1001", true);
     h.mock.remote_edit("1001", "<p>Body, edited.</p>");
     h.mock.edit_comment_directly(&id, "<p>After.</p>");
@@ -3773,7 +3611,6 @@ async fn a_failed_comment_listing_keeps_the_comments_already_here() {
     assert!(outcome.failed[0].error.contains("comments could not be read"), "{outcome:?}");
     assert_eq!(h.ws.state().page_comments("1001").unwrap()[0].body_markdown.trim(), "Before.");
 
-    // …and without: the read that is still owed fails again, and is still owed.
     h.mock.age_comments(24 * 60);
     let outcome = h.engine.fetch(&mut h.ws, &Default::default()).await.expect("fetch");
     assert_eq!(outcome.failed.len(), 1, "{outcome:?}");
@@ -3834,8 +3671,6 @@ async fn comments_restored_from_the_cache_are_brought_up_to_date() {
     assert_eq!(h.mock.comment_listings().len(), before + 1, "only the page that changed");
     assert_eq!(h.ws.state().page_comments("1001").unwrap()[0].body_markdown.trim(), "After.");
 
-    // A cache that does not say how current its comments are — one written
-    // by an older confed — is not taken at its word.
     forget(&h);
     rusqlite::Connection::open(h.path(".pages.db"))
         .unwrap()
@@ -3923,15 +3758,12 @@ async fn reading_comments_does_not_cancel_a_body_still_owed() {
     h.mock.seed_comment("1001", "<p>A comment.</p>", CommentKind::Footer);
     h.pull().await;
 
-    // The page moves on, and its body cannot be fetched just now — during a
-    // pull that insists on reading the page's comments.
     h.mock.remote_edit("1001", "<p>Two.</p>");
     h.mock.break_page_fetch("1001", true);
     let opts = PullOptions { force: true, ..PullOptions::everything() };
     let outcome = h.engine.pull(&mut h.ws, &opts).await.expect("pull");
     assert!(outcome.warnings.iter().any(|w| w.contains("1001")), "{outcome:?}");
     assert_eq!(h.ws.state().pending_fetches().unwrap().len(), 1, "the body is still owed");
-    // And the old text is not passed off as the new version meanwhile.
     assert!(outcome.updated.is_empty(), "{outcome:?}");
     assert_eq!(h.ws.state().get_page("1001").unwrap().unwrap().version, 1);
     assert_eq!(h.status("1001"), PageState::Behind);
@@ -3957,7 +3789,6 @@ async fn a_page_is_not_written_before_its_body_arrives() {
     assert_eq!(outcome.warnings.len(), 1, "{outcome:?}");
     assert!(!h.path("Late.md").exists(), "no empty stand-in is written");
 
-    // Without a fetch, pull says why the page is still missing.
     let opts = PullOptions { no_fetch: true, ..PullOptions::everything() };
     let offline = h.engine.pull(&mut h.ws, &opts).await.expect("pull");
     assert!(offline.warnings[0].contains("has not been fetched yet"), "{offline:?}");
@@ -4036,12 +3867,6 @@ async fn attachments_are_cached_even_when_the_comments_could_not_be_read() {
     assert_eq!(h.ws.state().page_comments("1001").unwrap().len(), 1);
 }
 
-// ---------------------------------- attachments that change on their own ----
-//
-// Attaching a file to a page — or uploading one while writing a comment on
-// it — gives the attachment a version and leaves the page's alone, exactly as
-// a comment does. Deleting one leaves nothing for a search to find.
-
 use confed_core::sync::ATTACHMENTS_CHECKED_AT_KEY;
 
 /// How many times a page's attachments were asked of the server.
@@ -4076,8 +3901,6 @@ fn push_attachments() -> PushOptions {
     PushOptions { with_attachments: true, ..Default::default() }
 }
 
-// The report: a file attached in the browser, to a page nobody edited, has to
-// reach the workspace on a plain pull.
 both_flavors!(a_file_attached_on_the_server_is_pulled, |mut h: Harness| async move {
     h.mock.seed_page("1001", "Diagrams", None, "<p>See the files.</p>");
     h.mock.seed_page("1002", "Quiet", None, "<p>Body.</p>");
@@ -4085,7 +3908,6 @@ both_flavors!(a_file_attached_on_the_server_is_pulled, |mut h: Harness| async mo
     h.pull().await;
     assert!(listed_files(&h, "Diagrams.md").is_empty());
 
-    // Time passes; then a file is attached. The page stays at its version.
     h.mock.age_attachments(24 * 60);
     h.mock.attach_directly("1001", "report.pdf", b"quarterly numbers");
     assert_eq!(h.mock.page_version("1001"), Some(1));
@@ -4101,7 +3923,6 @@ both_flavors!(a_file_attached_on_the_server_is_pulled, |mut h: Harness| async mo
     assert_eq!(h.status("1001"), PageState::Unchanged, "an attachment is not a page edit");
     assert_eq!(attachment_reads(&h, "1002"), quiet_reads, "only that page is listed again");
 
-    // Nothing to push back, nothing more to pull, and the file is left alone.
     let plan = h.engine.plan_push(&h.ws, &push_attachments()).unwrap();
     assert!(plan.is_empty(), "{plan:?}");
     let written = std::fs::metadata(h.path("Diagrams.md")).unwrap().modified().unwrap();
@@ -4111,8 +3932,6 @@ both_flavors!(a_file_attached_on_the_server_is_pulled, |mut h: Harness| async mo
     assert_eq!(std::fs::metadata(h.path("Diagrams.md")).unwrap().modified().unwrap(), written);
 });
 
-// A file dropped into a comment is stored on the page: the comment and the
-// file both arrive, and the comment's reference to it resolves.
 both_flavors!(a_file_uploaded_in_a_comment_is_pulled, |mut h: Harness| async move {
     h.mock.seed_page("1001", "Discussed", None, "<p>Body.</p>");
     h.pull().await;
@@ -4136,8 +3955,6 @@ both_flavors!(a_file_uploaded_in_a_comment_is_pulled, |mut h: Harness| async mov
     assert!(h.pull().await.is_empty(), "and then it is settled");
 });
 
-// A deleted attachment is in no search result. Naming the page lists what it
-// has now: the entry leaves the frontmatter and the copy leaves the sidecar.
 both_flavors!(an_attachment_deleted_on_the_server_is_removed_here, |mut h: Harness| async move {
     h.mock.seed_page("1001", "Diagrams", None, "<p>See the files.</p>");
     h.mock.seed_page("1002", "Other", None, "<p>Body.</p>");
@@ -4148,11 +3965,9 @@ both_flavors!(an_attachment_deleted_on_the_server_is_removed_here, |mut h: Harne
     h.mock.age_attachments(24 * 60);
     h.mock.delete_attachment_directly(&gone);
 
-    // A plain pull has no way to see it…
     assert!(h.pull().await.is_empty());
     assert!(h.path(".Diagrams/old.png").exists());
 
-    // …naming the page does, even with the search out of order.
     h.mock.break_attachment_search(true);
     let other_reads = attachment_reads(&h, "1002");
     let outcome = pull_page(&mut h, "Diagrams.md").await;
@@ -4166,7 +3981,6 @@ both_flavors!(an_attachment_deleted_on_the_server_is_removed_here, |mut h: Harne
     assert_eq!(h.ws.state().page_attachments("1001").unwrap().len(), 1);
     assert_eq!(attachment_reads(&h, "1002"), other_reads, "a page not named is not listed");
 
-    // Nothing is left to do, in either direction.
     h.mock.break_attachment_search(false);
     let settled = pull_page(&mut h, "1001").await;
     assert!(settled.is_empty() && settled.warnings.is_empty(), "{settled:?}");
@@ -4323,7 +4137,6 @@ async fn a_failed_attachment_listing_keeps_the_attachments_already_here() {
     h.pull().await;
     h.mock.age_attachments(24 * 60);
 
-    // With the page itself changing…
     h.mock.break_attachment_listing("1001", true);
     h.mock.remote_edit("1001", "<p>Body, edited.</p>");
     h.mock.attach_directly("1001", "second.png", b"more bytes");
@@ -4334,7 +4147,6 @@ async fn a_failed_attachment_listing_keeps_the_attachments_already_here() {
     assert_eq!(h.ws.state().page_attachments("1001").unwrap().len(), 1);
     assert!(h.ws.state().removed_attachments("1001").unwrap().is_empty());
 
-    // …and without: the listing still owed fails again, and is still owed.
     let outcome = h.pull().await;
     assert_eq!(outcome.warnings.len(), 1, "{outcome:?}");
     assert!(outcome.warnings[0].contains("could not be listed again"), "{outcome:?}");
@@ -4366,7 +4178,6 @@ async fn a_failed_download_is_reported_and_retried() {
     assert_eq!(outcome.warnings.len(), 1, "{outcome:?}");
     assert!(outcome.warnings[0].contains(".Diagrams/big.bin: could not be downloaded"));
     assert!(h.path(".Diagrams/small.txt").exists());
-    // A file that never came down is not one somebody removed.
     assert!(h.engine.plan_push(&h.ws, &push_attachments()).unwrap().is_empty());
 
     h.mock.break_download("big.bin", false);
@@ -4403,8 +4214,6 @@ async fn a_locally_changed_attachment_is_not_overwritten_or_removed() {
     assert!(about("notes.txt").contains("deleted on the server"), "{outcome:?}");
     assert_eq!(listed_files(&h, "Diagrams.md"), ["chart.png"]);
 
-    // The newer version is still owed, and said again; the deleted one was
-    // settled by keeping the file, which is now simply a new local file.
     let again = pull_page(&mut h, "1001").await;
     assert_eq!(again.warnings.len(), 1, "{again:?}");
     assert!(again.warnings[0].contains("chart.png"), "{again:?}");
@@ -4502,15 +4311,11 @@ async fn an_attachment_not_downloaded_yet_is_not_deleted_by_a_push() {
     assert_eq!(remote.len(), 1, "the file is still on the server");
 }
 
-// A push is a visit to the page, so it lists what is attached there now —
-// which matters most on Data Center, where the push takes the page's new
-// version itself and no later fetch would think to look.
 both_flavors!(a_push_lists_the_attachments_of_the_page_it_pushed, |mut h: Harness| async move {
     h.mock.seed_page("1001", "Diagrams", None, "<p>Body.</p>");
     let gone = h.mock.attach_directly("1001", "old.png", b"old");
     h.pull().await;
 
-    // Attached and deleted by a colleague, longer ago than any search looks.
     h.mock.attach_directly("1001", "theirs.pdf", b"a colleague's file");
     h.mock.delete_attachment_directly(&gone);
     h.mock.age_attachments(24 * 60);
@@ -4524,7 +4329,6 @@ both_flavors!(a_push_lists_the_attachments_of_the_page_it_pushed, |mut h: Harnes
     assert!(h.path(".Diagrams/old.png").exists(), "a push removes nothing here");
     assert_eq!(h.status("1001"), PageState::Unchanged);
 
-    // The pull that follows does the file work.
     let outcome = h.pull().await;
     assert_eq!(updates(&outcome), [("1001", vec!["attachments"])], "{outcome:?}");
     assert_eq!((outcome.attachments_downloaded, outcome.attachments_removed), (1, 1));
@@ -4593,7 +4397,6 @@ async fn a_dry_run_reports_changed_attachments_without_touching_them() {
     assert!(!h.path(".Diagrams/new.png").exists(), "nothing was downloaded");
     assert_eq!(listed_files(&h, "Diagrams.md"), ["old.png"], "nothing was written");
 
-    // The fetch already happened; the state alone is enough to work from.
     let outcome = h
         .engine
         .pull(&mut h.ws, &PullOptions { no_fetch: true, ..PullOptions::everything() })
@@ -4673,7 +4476,6 @@ async fn fetching_a_named_page_lists_its_attachments() {
     assert_eq!(attachment_reads(&h, "1002"), 1, "the other page was listed once, when pulled");
     assert_eq!(h.ws.state().get_meta(ATTACHMENTS_CHECKED_AT_KEY).unwrap(), mark);
 
-    // Listed, not downloaded: that is the pull's part.
     let record = &h.ws.state().page_attachments("1001").unwrap()[0];
     assert!(!record.downloaded);
     assert!(!h.path(".Diagrams/report.pdf").exists());
@@ -4708,8 +4510,6 @@ async fn attachments_restored_from_the_cache_are_brought_up_to_date() {
     assert_eq!(h.mock.attachment_listings().len(), before + 1, "only the page that changed");
     assert_eq!(h.ws.state().page_attachments("1001").unwrap().len(), 2);
 
-    // A cache that does not say how current its lists are — one written by an
-    // older confed — is not taken at its word.
     forget(&h);
     rusqlite::Connection::open(h.path(".pages.db"))
         .unwrap()
@@ -4806,7 +4606,6 @@ async fn a_file_that_only_shares_a_deleted_attachments_name_is_left_alone() {
     std::fs::create_dir_all(h.path(".Diagrams")).unwrap();
     std::fs::write(h.path(".Diagrams/chart.png"), b"mine, never pushed").unwrap();
 
-    // Somebody attaches a file by that name, and deletes it again.
     let theirs = h.mock.attach_directly("1001", "chart.png", b"theirs");
     let kept = h.pull().await;
     assert_eq!(kept.warnings.len(), 1, "{kept:?}");
@@ -4892,8 +4691,6 @@ async fn a_pull_that_fails_after_a_rename_leaves_that_page_its_attachments() {
     h.pull().await;
     h.mock.age_attachments(24 * 60);
 
-    // The page is renamed, and a second page appears whose file cannot be
-    // written: a directory is in its way.
     h.mock.rename_page("1001", "After");
     h.mock.seed_page("1002", "Blocked", None, "<p>Body.</p>");
     std::fs::create_dir_all(h.path("Blocked.md/in-the-way")).unwrap();
@@ -4982,10 +4779,6 @@ async fn a_dot_named_attachment_is_pulled_and_not_taken_for_removed() {
     assert!(h.engine.plan_push(&h.ws, &push_attachments()).unwrap().is_empty());
 }
 
-// Somebody adds an inline comment in the browser. On Cloud the page version
-// does not move, so a base kept "per version" never gains the marker; a push
-// of an edit elsewhere on the page must not copy the stale, unmarked bytes
-// of the commented block over the server's.
 both_flavors!(
     a_push_keeps_a_marker_added_on_the_server_since_the_pull,
     |mut h: Harness| async move {
@@ -5004,8 +4797,6 @@ both_flavors!(
     }
 );
 
-// The same, with a pull in between: the pull that reads the new comment
-// also brings the base up to date with its marker.
 both_flavors!(a_pull_takes_in_a_marker_added_without_a_new_version, |mut h: Harness| async move {
     let storage = "<h5>Heading five</h5><p>Other paragraph.</p>";
     h.mock.seed_page("1001", "Notes", None, storage);
@@ -5024,11 +4815,6 @@ both_flavors!(a_pull_takes_in_a_marker_added_without_a_new_version, |mut h: Harn
     assert!(body.contains(&marker), "the other person's marker is kept: {body}");
 });
 
-// Marks are a display layer. With them switched off — or after one
-// `pull --no-comments`, which writes the file without them — an edit to a
-// commented paragraph still uploads it with its marker, placed from what
-// confed knows of the comment. Deleting the commented text drops the
-// marker, with a warning.
 both_flavors!(an_edit_keeps_a_marker_the_file_does_not_show, |h: Harness| async move {
     let storage = "<p>First paragraph has a commented phrase here.</p><p>Second.</p>";
     for no_comments_pull in [false, true] {
@@ -5075,9 +4861,6 @@ both_flavors!(an_edit_keeps_a_marker_the_file_does_not_show, |h: Harness| async 
     }
 });
 
-// A `new` mark whose post reached the server but whose answer was lost is
-// found on the page by the next push, not posted again; the mark takes the
-// comment's id.
 both_flavors!(a_lost_body_draft_post_is_not_posted_twice, |mut h: Harness| async move {
     h.mock.seed_page("1001", "Teams", None, "<p>The platform team owns it.</p>");
     h.pull().await;
@@ -5105,16 +4888,12 @@ both_flavors!(a_lost_body_draft_post_is_not_posted_twice, |mut h: Harness| async
     assert!(file.contains(&format!("platform team<!--/c {id}-->")), "{file}");
 });
 
-// A page renamed on the server onto the name of a sibling's file: the
-// sibling keeps its file and its unpushed edit; the renamed page gets a
-// name of its own.
 both_flavors!(a_server_rename_onto_a_siblings_file_takes_nothing, |mut h: Harness| async move {
     h.mock.seed_page("1001", "Planning", None, "<p>Plan body.</p>");
     h.mock.seed_page("1002", "Q3-Q4", None, "<p>Quarter body.</p>");
     h.pull().await;
     h.edit_body("Q3-Q4.md", "\nAn unpushed edit.\n");
 
-    // "Q3*Q4" sorts before "Q3-Q4", so by position alone it would win the name.
     h.mock.rename_page("1001", "Q3*Q4");
     let outcome = h.pull().await;
     let sibling = h.read("Q3-Q4.md");
@@ -5127,15 +4906,11 @@ both_flavors!(a_server_rename_onto_a_siblings_file_takes_nothing, |mut h: Harnes
     assert!(!h.path("Planning.md").exists());
 });
 
-// A new page whose name a tracked sibling's file already has — and that
-// sorts first — gets a name of its own; the sibling is neither copied nor
-// moved, and a second pull has nothing to do.
 both_flavors!(a_new_page_never_takes_a_tracked_siblings_name, |mut h: Harness| async move {
     h.mock.seed_page("1002", "nul", None, "<p>Device name.</p>");
     h.pull().await;
     assert!(h.path("nul-page.md").exists());
 
-    // "Nul-page" sorts before "nul", and is the same file name on macOS.
     h.mock.seed_page("1003", "Nul-page", None, "<p>New.</p>");
     let outcome = h.pull().await;
     assert!(outcome.warnings.is_empty(), "{outcome:?}");
@@ -5151,9 +4926,6 @@ both_flavors!(a_new_page_never_takes_a_tracked_siblings_name, |mut h: Harness| a
     assert!(h.pull().await.is_empty());
 });
 
-// A comment on the second of two occurrences: deleting that sentence
-// orphans the comment, with a warning; it is never moved onto the first
-// occurrence, not by the pull and not by a later edit.
 both_flavors!(deleting_the_commented_occurrence_orphans_the_comment, |mut h: Harness| async move {
     h.mock.seed_page(
         "1001",
@@ -5185,10 +4957,6 @@ both_flavors!(deleting_the_commented_occurrence_orphans_the_comment, |mut h: Har
     assert!(!body.contains("inline-comment-marker"), "{body}");
 });
 
-// The same, read back by `comment list --refresh` right after the push,
-// with the two paragraphs alike: the server has no marker for the comment
-// (Cloud may still call it open), so its text found elsewhere is not where
-// it is, and the remaining occurrence gets no mark.
 both_flavors!(
     a_refresh_does_not_place_a_comment_whose_marker_is_gone,
     |mut h: Harness| async move {
@@ -5212,11 +4980,6 @@ both_flavors!(
     }
 );
 
-// The same for a comment confed posted itself, on the second of two alike
-// paragraphs after another one: the text left looks enough like the
-// comment's surroundings to pass for it, but it is the other occurrence —
-// the push orphans the comment with a warning, and neither the push nor a
-// refresh puts it on the occurrence left.
 both_flavors!(
     a_posted_comment_whose_text_is_deleted_stays_off_the_page,
     |mut h: Harness| async move {
@@ -5259,10 +5022,6 @@ both_flavors!(
     }
 );
 
-// A label added or removed in Confluence leaves the page's version alone.
-// A pull that names the page (and `--force`, `--reset`) reads its labels
-// again and writes them into the file; status shows the page as changed on
-// the server meanwhile.
 both_flavors!(a_label_changed_on_the_server_reaches_the_file, |mut h: Harness| async move {
     use confed_api::ConfluenceClient;
     h.mock.seed_page("1001", "Doc", None, "<p>Body.</p>");
@@ -5281,7 +5040,6 @@ both_flavors!(a_label_changed_on_the_server_reaches_the_file, |mut h: Harness| a
     assert!(file.contains("- urgent") && !file.contains("- draft"), "{outcome:?}\n{file}");
     assert_eq!(h.status("1001"), PageState::Unchanged);
 
-    // Status sees a label change the fetch brought in, and --force takes it.
     h.mock.add_label(&id, "later").await.unwrap();
     let force = PullOptions { force: true, ..PullOptions::everything() };
     h.engine.pull(&mut h.ws, &force).await.expect("pull");
@@ -5289,8 +5047,6 @@ both_flavors!(a_label_changed_on_the_server_reaches_the_file, |mut h: Harness| a
     assert_eq!(h.status("1001"), PageState::Unchanged);
 });
 
-// A page renamed on the server can be pulled by the path its file has now:
-// the file moves to its new name and takes the change.
 both_flavors!(a_page_renamed_on_the_server_pulls_by_its_old_path, |mut h: Harness| async move {
     h.mock.seed_page("1001", "Home", None, "<p>Home.</p>");
     h.mock.seed_page("1002", "Delta", Some("1001"), "<p>Delta.</p>");
@@ -5305,10 +5061,6 @@ both_flavors!(a_page_renamed_on_the_server_pulls_by_its_old_path, |mut h: Harnes
     assert_eq!(h.status("1002"), PageState::Unchanged);
 });
 
-// One page removed on the server while it has local edits holds up nothing
-// else: the rest of the space is pulled, the page is named with why, and
-// the error (without `report_blocked`) names it too. Once its file is gone
-// as well, there is nothing left to lose and the page is forgotten.
 both_flavors!(a_blocked_page_is_named_and_holds_up_nothing_else, |mut h: Harness| async move {
     h.mock.seed_page("1001", "Alpha", None, "<p>Alpha.</p>");
     h.mock.seed_page("1002", "Beta", None, "<p>Beta.</p>");
@@ -5350,8 +5102,6 @@ both_flavors!(a_blocked_page_is_named_and_holds_up_nothing_else, |mut h: Harness
     assert!(h.ws.state().get_page("1002").unwrap().is_none());
 });
 
-// A page taken to the top of the space is placed beside a page that really
-// is at the top — not beside one in a folder, which would put it in there.
 both_flavors!(moving_to_the_top_never_lands_in_a_folder, |mut h: Harness| async move {
     h.mock.seed_page("1001", "Alpha", None, "<p>Alpha.</p>");
     h.mock.seed_page("1002", "Child", Some("1001"), "<p>Child.</p>");
@@ -5368,9 +5118,6 @@ both_flavors!(moving_to_the_top_never_lands_in_a_folder, |mut h: Harness| async 
     assert_eq!(h.mock.page_folder("1002"), None, "and not in the folder");
 });
 
-// A comment with a mention or a link to a page in the workspace reads as
-// Markdown in comments.md, the way the page body does — not as a raw
-// `confluence` block.
 both_flavors!(comment_bodies_are_converted_with_the_pages_context, |mut h: Harness| async move {
     h.mock.seed_user("8a8b81", "dana", "Dana");
     h.mock.seed_page("1001", "Notes", None, "<p>Body.</p>");
@@ -5388,8 +5135,6 @@ both_flavors!(comment_bodies_are_converted_with_the_pages_context, |mut h: Harne
     assert!(sidecar.contains("Dana"), "{sidecar}");
 });
 
-// A page left conflicted by one pull is still conflicted at the next, and
-// that pull says so (exit 4 from the CLI) rather than reading as up to date.
 both_flavors!(a_pull_lists_a_page_still_conflicted, |mut h: Harness| async move {
     h.mock.seed_page("1001", "Doc", None, "<p>Shared.</p>");
     h.mock.seed_page("1002", "Other", None, "<p>Other.</p>");
@@ -5406,8 +5151,6 @@ both_flavors!(a_pull_lists_a_page_still_conflicted, |mut h: Harness| async move 
     assert!(scoped.conflicted.is_empty(), "out of scope: {scoped:?}");
 });
 
-// Confluence cannot store a label with a space (Cloud splits it in two):
-// push refuses it before sending anything, naming the label and the file.
 both_flavors!(
     a_label_with_a_space_is_refused_before_anything_is_sent,
     |mut h: Harness| async move {
@@ -5427,9 +5170,6 @@ both_flavors!(
     }
 );
 
-// `only_attachment` (what `attach --rm --push` uses) pushes that file's
-// change and nothing else: not another staged deletion on the page, not the
-// page's own unpushed edit.
 both_flavors!(one_attachment_is_pushed_alone, |mut h: Harness| async move {
     h.mock.seed_page("1001", "Doc", None, "<p>Body.</p>");
     h.mock.attach_directly("1001", "a.txt", b"a");
@@ -5455,9 +5195,6 @@ both_flavors!(one_attachment_is_pushed_alone, |mut h: Harness| async move {
     assert_eq!(h.status("1001"), PageState::Modified, "the edit waits");
 });
 
-// A draft the server refuses is one failure, not the whole push: the page
-// edits and other comments pushed alongside are still reported, and the
-// refused draft is listed in `failed` (exit 8 from the CLI) and kept.
 both_flavors!(a_refused_draft_is_one_failure_not_the_whole_push, |mut h: Harness| async move {
     h.mock.seed_page("1001", "Teams", None, "<p>The platform team owns it.</p>");
     h.mock.seed_page("1002", "Other", None, "<p>Other.</p>");
@@ -5477,9 +5214,6 @@ both_flavors!(a_refused_draft_is_one_failure_not_the_whole_push, |mut h: Harness
     assert!(h.read("Teams.md").contains("<!--c new"), "the draft is kept");
 });
 
-// An archived page drops out of the listing of current pages, as on Cloud.
-// A workspace treats it as removed — as a fresh clone, which does not have
-// it, would: its file goes when clean, and it is named when it has edits.
 both_flavors!(an_archived_page_leaves_the_workspace, |mut h: Harness| async move {
     h.mock.seed_page("1001", "Old", None, "<p>Old.</p>");
     h.mock.seed_page("1002", "Edited", None, "<p>Edited.</p>");
@@ -5497,8 +5231,6 @@ both_flavors!(an_archived_page_leaves_the_workspace, |mut h: Harness| async move
     assert!(h.read("Edited.md").contains("Local work."));
 });
 
-// A workspace bound to part of a space (`--root`) lets go of a page that
-// leaves that part, as if it were removed — not a frozen copy.
 both_flavors!(a_page_that_leaves_the_scope_leaves_the_workspace, |mut h: Harness| async move {
     h.mock.seed_page("1001", "Root", None, "<p>Root.</p>");
     h.mock.seed_page("1002", "Inside", Some("1001"), "<p>Inside.</p>");
@@ -5522,10 +5254,6 @@ both_flavors!(a_page_that_leaves_the_scope_leaves_the_workspace, |mut h: Harness
     assert!(h.ws.state().get_page("1002").unwrap().is_none());
 });
 
-// Two new pages that link to each other, created in one push, both end up
-// with page links: the one created first gets its link once the other
-// exists. A relative `.md` link to nothing is a warning, in the dry run
-// too, naming the file and the link.
 both_flavors!(new_pages_linking_each_other_keep_their_links, |mut h: Harness| async move {
     h.mock.seed_page("1001", "Home", None, "<p>Home.</p>");
     h.pull().await;
@@ -5555,8 +5283,6 @@ both_flavors!(new_pages_linking_each_other_keep_their_links, |mut h: Harness| as
     assert!(h.pull().await.is_empty(), "nothing left to bring in");
 });
 
-// A comment across formatting keeps its place through a pull without
-// comments: the next pull with them shows its mark again.
 both_flavors!(
     a_comment_across_formatting_survives_a_pull_without_comments,
     |mut h: Harness| async move {
@@ -5581,8 +5307,6 @@ both_flavors!(
     }
 );
 
-// A label change alone is not a body change: no new version, no `body` op,
-// in the dry run or the push.
 both_flavors!(a_labels_only_change_saves_no_version, |mut h: Harness| async move {
     h.mock.seed_page("1001", "Doc", None, "<p>Body.</p>");
     h.pull().await;
@@ -5601,8 +5325,6 @@ both_flavors!(a_labels_only_change_saves_no_version, |mut h: Harness| async move
     assert_eq!(h.status("1001"), PageState::Unchanged);
 });
 
-// A `page_id` edited by hand is tampering, not a deletion: push --allow-delete
-// must not take the real page down.
 both_flavors!(a_hand_edited_page_id_is_tampering_not_a_deletion, |mut h: Harness| async move {
     h.mock.seed_page("1001", "Doc", None, "<p>Body.</p>");
     h.pull().await;
@@ -5619,8 +5341,6 @@ both_flavors!(a_hand_edited_page_id_is_tampering_not_a_deletion, |mut h: Harness
     assert!(outcome.skipped.iter().any(|s| s.reason.contains("page_id")), "{outcome:?}");
 });
 
-// A line named for a mark counts from the top of the file, frontmatter
-// included, as an editor numbers it.
 both_flavors!(mark_lines_count_from_the_top_of_the_file, |mut h: Harness| async move {
     h.mock.seed_page("1001", "Doc", None, "<p>First.</p><p>Second.</p>");
     h.pull().await;
@@ -5632,8 +5352,6 @@ both_flavors!(mark_lines_count_from_the_top_of_the_file, |mut h: Harness| async 
     assert!(err.to_string().contains(&format!("line {line}:")), "line {line}: {err}");
 });
 
-// A workspace bound to a page (`--root`) has the pages in a folder under it
-// too: a folder is a container on the way down, not the end of the subtree.
 both_flavors!(a_root_scope_reaches_through_folders, |mut h: Harness| async move {
     h.mock.seed_page("1001", "Root", None, "<p>Root.</p>");
     h.mock.seed_page("1002", "Filed", None, "<p>In a folder under Root.</p>");
@@ -5646,8 +5364,6 @@ both_flavors!(a_root_scope_reaches_through_folders, |mut h: Harness| async move 
     assert!(h.ws.state().get_page("1003").unwrap().is_none());
 });
 
-// With `.state.db` lost and rebuilt by a fetch, a page whose file is there is
-// listed once — as that file — not again as new on the server.
 both_flavors!(a_rebuilt_state_lists_each_page_once, |mut h: Harness| async move {
     h.mock.seed_page("1001", "Doc", None, "<p>Body.</p>");
     h.pull().await;
@@ -5663,9 +5379,6 @@ both_flavors!(a_rebuilt_state_lists_each_page_once, |mut h: Harness| async move 
     assert_eq!(listed, [("Doc.md".to_string(), PageState::Untracked)], "{listed:?}");
 });
 
-// The server stores an untouched macro with its parameters in another
-// order after a push: the file takes the server's text, and the macro is
-// not taken for edited and sent again by the next push.
 both_flavors!(a_macro_the_server_reorders_is_not_sent_again, |mut h: Harness| async move {
     h.mock.seed_page(
         "1001",
@@ -5687,7 +5400,6 @@ both_flavors!(a_macro_the_server_reorders_is_not_sent_again, |mut h: Harness| as
     h.push().await;
     assert_eq!(h.mock.calls().len(), calls, "nothing to send: {:?}", h.mock.calls());
 
-    // An edit elsewhere copies the macro as the server has it.
     h.mock.reorder_macro_parameters(false);
     let before = h.mock.page_body("1001").unwrap();
     let macro_end = before.find("<p>").unwrap();
@@ -5697,7 +5409,6 @@ both_flavors!(a_macro_the_server_reorders_is_not_sent_again, |mut h: Harness| as
     assert_eq!(&after[..macro_end], &before[..macro_end], "the macro is copied, not rewritten");
 });
 
-// Cloud names a page's author by account id; the file says who it is.
 #[tokio::test]
 async fn a_cloud_author_is_named_in_the_file() {
     let mut h = Harness::new(Flavor::Cloud);
@@ -5710,9 +5421,6 @@ async fn a_cloud_author_is_named_in_the_file() {
     assert_eq!(h.status("1001"), PageState::Unchanged);
 }
 
-// An edit of a page whose body was empty, typed after a blank line: the file
-// confed writes back drops leading blank lines, so the base must not count
-// them, or the page reads as modified after every push.
 both_flavors!(an_edit_after_a_blank_line_leaves_the_page_clean, |mut h: Harness| async move {
     h.mock.seed_page("1001", "Empty", None, "");
     h.pull().await;
@@ -5722,9 +5430,6 @@ both_flavors!(an_edit_after_a_blank_line_leaves_the_page_clean, |mut h: Harness|
     assert_eq!(h.status("1001"), PageState::Unchanged, "{}", h.read("Empty.md"));
 });
 
-// Cloud names the author of what a push creates by account id. The page's
-// frontmatter and the posted comment's mark show the name, as they do for
-// what a pull brings in.
 #[tokio::test]
 async fn what_a_push_creates_on_cloud_names_its_author() {
     let mut h = Harness::new(Flavor::Cloud);
@@ -5744,7 +5449,6 @@ async fn what_a_push_creates_on_cloud_names_its_author() {
     assert!(notes.contains("Test User: A remark."), "{notes}");
     assert!(!fresh.contains("acc-1") && !notes.contains("acc-1"), "no account id shown");
 
-    // Read back by a pull, or by `comment list --refresh`, they stay named.
     h.pull().await;
     let notes = h.read("Notes.md");
     assert!(notes.contains("Test User: A remark.") && !notes.contains("acc-1"), "pulled: {notes}");

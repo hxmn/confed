@@ -26,8 +26,7 @@ fn corpus_block_maps_are_snapshotted() {
     for fixture in corpus::load() {
         let converted = storage_to_markdown(&fixture.storage, &corpus::options())
             .unwrap_or_else(|e| panic!("{}: {e}", fixture.name));
-        // Kind + line range, not byte offsets: the point is the *shape* of the
-        // block decomposition, which is what a reviewer needs to eyeball.
+        // The snapshot shows the shape of the blocks, not offsets (ADR-0013#d142)
         let summary: Vec<String> = converted
             .block_map
             .blocks

@@ -252,7 +252,7 @@ impl TestSpace {
 impl Drop for TestSpace {
     fn drop(&mut self) {
         let (site, key) = (self.site.clone(), self.key.clone());
-        // Drop cannot await: the deletion runs on a runtime of its own.
+        // Drop cannot await, so the deletion gets its own runtime (ADR-0013#d274)
         let done = std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
             Ok::<_, std::io::Error>(runtime.block_on(async move {

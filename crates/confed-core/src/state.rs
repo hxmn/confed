@@ -323,8 +323,7 @@ impl StateDb {
     pub fn create(dir: &Path) -> Result<Self> {
         let path = dir.join(STATE_DB_FILENAME);
         let conn = Connection::open(&path)?;
-        // It holds page bodies and comments: the user's alone, as the
-        // credential file is.
+        // The state holds page bodies: private to the user (ADR-0013#d191)
         crate::session::restrict_permissions(&path)?;
         let db = Self::configure(conn, path)?;
         db.migrate()?;
@@ -374,8 +373,7 @@ impl StateDb {
         if !self.conn.is_autocommit() {
             return Ok(false);
         }
-        // IMMEDIATE takes the write lock now, so a second confed waits here
-        // (busy_timeout) instead of failing at the first write.
+        // IMMEDIATE makes a second confed wait instead of failing later (ADR-0013#d192)
         self.conn.execute_batch("BEGIN IMMEDIATE")?;
         Ok(true)
     }
@@ -389,7 +387,6 @@ impl StateDb {
         if ok {
             self.conn.execute_batch("COMMIT")?;
         } else {
-            // What the rolled-back writes said may have been read meanwhile.
             self.touch_index();
             self.conn.execute_batch("ROLLBACK")?;
         }
@@ -441,8 +438,6 @@ impl StateDb {
         Ok(self.conn.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))?)
     }
 
-    // ---- meta -------------------------------------------------------------
-
     pub fn get_meta(&self, key: &str) -> Result<Option<String>> {
         Ok(self
             .conn
@@ -451,7 +446,6 @@ impl StateDb {
     }
 
     pub fn set_meta(&self, key: &str, value: &str) -> Result<()> {
-        // The settings a conversion context is built from.
         if matches!(key, "base_url" | "flavor" | "space_key") {
             self.touch_index();
         }
@@ -476,8 +470,6 @@ impl StateDb {
         let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
-
-    // ---- base pages -------------------------------------------------------
 
     pub fn upsert_page(&self, page: &PageRecord) -> Result<()> {
         let before: Option<(String, String, Option<String>)> = self
@@ -627,8 +619,6 @@ impl StateDb {
         Ok(())
     }
 
-    // ---- remote pages -----------------------------------------------------
-
     pub fn upsert_remote(&self, page: &RemotePage) -> Result<()> {
         let before: Option<(String, i32)> = self
             .conn
@@ -679,8 +669,6 @@ impl StateDb {
         self.conn.execute("DELETE FROM remote_pages WHERE page_id = ?1", params![page_id])?;
         Ok(())
     }
-
-    // ---- attachments ------------------------------------------------------
 
     pub fn upsert_attachment(&self, a: &AttachmentRecord) -> Result<()> {
         self.conn.execute(
@@ -773,8 +761,6 @@ impl StateDb {
         Ok(())
     }
 
-    // ---- comments ---------------------------------------------------------
-
     pub fn upsert_comment(&self, c: &CommentRecord) -> Result<()> {
         self.conn.execute(
             "INSERT INTO comments
@@ -852,8 +838,6 @@ impl StateDb {
         Ok(())
     }
 
-    // ---- resolved people --------------------------------------------------
-
     /// Remember a person so their mentions render without another lookup.
     pub fn upsert_user(&self, user: &UserRecord) -> Result<()> {
         self.touch_index();
@@ -896,8 +880,6 @@ impl StateDb {
     pub fn get_user(&self, id: &str) -> Result<Option<UserRecord>> {
         Ok(self.all_users()?.into_iter().find(|u| u.id == id))
     }
-
-    // ---- fetch queue ------------------------------------------------------
 
     pub fn enqueue_fetch(&self, page_id: &str, needs: &[&str]) -> Result<()> {
         self.conn.execute(
@@ -987,8 +969,6 @@ impl StateDb {
                 .query_row("SELECT COUNT(*) FROM fetch_queue WHERE done = 1", [], |r| r.get(0))?;
         Ok((done as usize, total as usize))
     }
-
-    // ---- audit log --------------------------------------------------------
 
     pub fn log(
         &self,
@@ -1165,7 +1145,6 @@ fn compress(text: &str) -> Result<Vec<u8>> {
 }
 
 fn decompress(bytes: &[u8]) -> Result<String> {
-    // What the `*_meta` queries select in a body's place.
     if bytes.is_empty() {
         return Ok(String::new());
     }
@@ -1199,7 +1178,7 @@ mod tests {
 
     #[test]
     fn hashes_are_stored_as_lowercase_hex() {
-        // Stored hashes are compared with fresh ones, so their form must never change.
+        // Stored hashes are compared with fresh ones, so their form is fixed (ADR-0013#d193)
         assert_eq!(
             hash_str("abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
@@ -1268,7 +1247,6 @@ mod tests {
 
         let outer: Result<()> = db.atomically(|db| {
             db.upsert_page(&sample_page("1002"))?;
-            // delete_page is atomic on its own; here it joins the outer run.
             db.delete_page("1002")?;
             db.upsert_page(&sample_page("1003"))?;
             Err(ConfedError::Other("stopped".into()))
@@ -1292,7 +1270,6 @@ mod tests {
             .unwrap();
         assert!(db.get_page("1001").is_err());
         assert!(db.all_pages().is_err());
-        // What needs no body still reads.
         assert_eq!(db.page_index().unwrap().len(), 1);
     }
 
@@ -1314,7 +1291,6 @@ mod tests {
         assert_eq!(db.get_page("163842").unwrap().unwrap(), page);
         assert_eq!(db.get_page_by_path("Handbook/163842.md").unwrap().unwrap(), page);
 
-        // Upsert is idempotent and updates in place.
         let mut updated = page;
         updated.version = 8;
         updated.storage_body = "<p>changed</p>".into();
@@ -1367,7 +1343,6 @@ mod tests {
         db.note_removed_attachment("1", "old.png", Some("abc")).unwrap();
         db.note_removed_attachment("1", "never-downloaded.png", None).unwrap();
         db.note_removed_attachment("2", "other.png", None).unwrap();
-        // Noted twice, it is still one removal, with the later hash.
         db.note_removed_attachment("1", "old.png", Some("def")).unwrap();
 
         let removed = db.removed_attachments("1").unwrap();
@@ -1437,7 +1412,6 @@ mod tests {
         };
         db.upsert_remote(&remote).unwrap();
 
-        // A listing pass has no body; it must not wipe the one we already have.
         remote.storage_body = None;
         remote.storage_hash = None;
         remote.version = 4;
@@ -1461,11 +1435,9 @@ mod tests {
         assert_eq!(pending[0].0, "2");
         assert_eq!(db.fetch_queue_len().unwrap(), (1, 2));
 
-        // Re-enqueueing a done page resets it (its version changed again).
         db.enqueue_fetch("1", &["body"]).unwrap();
         assert_eq!(db.pending_fetches().unwrap().len(), 2);
 
-        // Reading a page's comments settles only an entry that wanted no more.
         db.enqueue_fetch("3", &["comments"]).unwrap();
         db.mark_comments_fetched("1").unwrap();
         db.mark_comments_fetched("3").unwrap();
@@ -1473,7 +1445,6 @@ mod tests {
             db.pending_fetches().unwrap().into_iter().map(|(id, _)| id).collect();
         assert_eq!(pending, ["1", "2"], "the body of page 1 is still owed");
 
-        // Half of what was asked for leaves the other half owed.
         db.enqueue_fetch("4", &["attachments", "comments"]).unwrap();
         db.mark_fetched("4", &["attachments"]).unwrap();
         assert_eq!(db.pending_fetch("4").unwrap(), Some(vec!["comments".to_string()]));
@@ -1483,7 +1454,6 @@ mod tests {
         assert_eq!(db.pending_fetch("1").unwrap(), Some(vec!["body".to_string()]));
         db.mark_fetched("nobody", &["comments"]).unwrap();
 
-        // Asking for more of a page keeps what it was already owed.
         db.enqueue_fetch("5", &["comments"]).unwrap();
         db.enqueue_fetch_also("5", &["attachments", "comments"]).unwrap();
         db.enqueue_fetch_also("6", &["attachments"]).unwrap();
@@ -1551,8 +1521,6 @@ mod migration_tests {
             conn.execute_batch(SCHEMA_V1).unwrap();
             conn.execute("INSERT INTO meta (key, value) VALUES ('schema_version', '1')", [])
                 .unwrap();
-            // Version 2 creates `users`, then adds this column — which is
-            // already there, so its second step fails after its first worked.
             conn.execute_batch("ALTER TABLE pages ADD COLUMN render_key TEXT").unwrap();
         }
         assert!(StateDb::open(dir.path()).is_err());
@@ -1578,7 +1546,6 @@ mod migration_tests {
     fn a_v1_database_gains_the_v2_tables_without_losing_pages() {
         let dir = tempfile::tempdir().unwrap();
         {
-            // Build the schema as version 1 left it.
             let conn = Connection::open(dir.path().join(STATE_DB_FILENAME)).unwrap();
             conn.execute_batch(SCHEMA_V1).unwrap();
             conn.execute("INSERT INTO meta (key, value) VALUES ('schema_version', '1')", [])
@@ -1604,7 +1571,6 @@ mod migration_tests {
         assert_eq!(page.render_key, "", "an unknown fingerprint means 'render it again'");
         assert_eq!(page.storage_body, "<p>Kept.</p>");
 
-        // The people cache exists and works.
         db.upsert_user(&UserRecord {
             id: "key-1".into(),
             id_attr: "userkey".into(),

@@ -74,9 +74,7 @@ impl ApiError {
     pub fn from_status(status: u16, body: String, context: &str) -> Self {
         match status {
             401 => ApiError::Auth(format!("{context}: HTTP {status}: {}", truncate(&body))),
-            // Cloud answers a wrong or revoked API token with a 403 that says
-            // the caller cannot use Confluence at all: the credential, not a
-            // permission.
+            // Cloud's 403 for a bad token means the credential, not a permission (SPEC-0001#s1)
             403 if body.contains("caller cannot access Confluence")
                 || body.contains("not permitted to use Confluence") =>
             {
@@ -84,23 +82,18 @@ impl ApiError {
             }
             403 => ApiError::Forbidden(format!("{context}: HTTP {status}: {}", truncate(&body))),
             404 => ApiError::NotFound(format!("{context}: {}", truncate(&body))),
-            // Confluence answers some writes to deleted content with a 400 that
-            // says so, rather than a 404.
+            // Confluence answers some writes to deleted content with a 400 (SPEC-0001#s2)
             400 if body.contains("content.doesnt.exist") => {
                 ApiError::NotFound(format!("{context}: {}", truncate(&body)))
             }
-            // Cloud answers an account id nobody has with a 400 too: a person
-            // not found, as a group or space would be.
+            // Cloud answers an unknown account id with a 400 (SPEC-0001#s3)
             400 if body.contains("User not found") || body.contains("No user found") => {
                 ApiError::NotFound(format!("{context}: {}", truncate(&body)))
             }
-            // A stale version, in the server's own words; judged from the body
-            // as it came, before it is prefixed and cut short for the message.
             409 | 400 if is_stale_version(status, &body) => {
                 ApiError::Conflict(format!("{context}: {}", truncate(&body)))
             }
-            // A gateway that still cannot reach Confluence after the retries:
-            // the network, from where confed stands, not a server answer.
+            // A gateway that still fails after retries is a network error (ADR-0013#d1)
             502..=504 => ApiError::network(format!(
                 "{context}: HTTP {status} from a gateway in front of Confluence"
             )),
@@ -126,9 +119,7 @@ impl ApiError {
 
 impl From<reqwest::Error> for ApiError {
     fn from(e: reqwest::Error) -> Self {
-        // reqwest's own message is only the outermost layer ("error sending
-        // request for url …"); why — a refused certificate, a reset, a name
-        // that does not resolve — is further down the chain.
+        // reqwest's own message hides the cause further down the chain (ADR-0013#d2)
         let detail = with_causes(&e);
         let message = if e.is_timeout() {
             format!("request timed out: {detail}")
@@ -226,9 +217,7 @@ fn truncate(body: &str) -> String {
     if trimmed.is_empty() {
         return "(the server sent no body)".to_string();
     }
-    // A web page — a site's own 404, a login page, a proxy's error — is
-    // never put in a message whole: its title says what it is. Often it
-    // means the address is not Confluence's (on Cloud, the `/wiki` left off).
+    // A web page is named by its title, never quoted whole (ADR-0013#d3)
     let head = trimmed.get(..trimmed.len().min(200)).unwrap_or(trimmed).to_ascii_lowercase();
     if head.starts_with("<!doctype html") || head.starts_with("<html") {
         let lower = trimmed.to_ascii_lowercase();
@@ -344,7 +333,6 @@ mod tests {
         let stale = r#"{"statusCode":400,"message":"Version must be incremented when updating a page. Current Version is: 5. Version in request: 5"}"#;
         let err = ApiError::from_status(400, stale.into(), "PUT rest/api/content/1001");
         assert!(matches!(err, ApiError::Conflict(_)), "{err:?}");
-        // The same words inside a body too long to keep whole.
         let long = format!(
             r#"{{"statusCode":400,"data":{{"padding":"{}"}},"message":"Version must be incremented"}}"#,
             "x".repeat(2000)
@@ -361,17 +349,14 @@ mod tests {
     #[test]
     fn only_a_stale_version_is_a_conflict() {
         assert!(is_stale_version(409, "anything"));
-        // Data Center's words for it.
         assert!(is_stale_version(
             400,
             r#"{"statusCode":400,"message":"Version must be incremented when updating a page. Current Version is: 5. Version in request: 5"}"#
         ));
-        // Cloud's.
         assert!(is_stale_version(
             400,
             r#"{"errors":[{"status":400,"code":"INVALID_REQUEST_PARAMETER","title":"Version number must be greater than the current version"}]}"#
         ));
-        // A 400 that mentions a version and is about something else.
         assert!(!is_stale_version(
             400,
             r#"{"statusCode":400,"message":"Unsupported macro version for macro 'code'"}"#

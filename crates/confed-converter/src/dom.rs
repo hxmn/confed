@@ -196,7 +196,6 @@ pub fn parse_fragment(src: &str) -> ConvertResult<Vec<Node>> {
                 let name = e.name().as_ref().to_owned();
                 match stack.iter().rposition(|el| el.name == name) {
                     Some(idx) => {
-                        // Auto-close anything left open inside it.
                         while stack.len() > idx + 1 {
                             let mut inner = stack.pop().expect("len > idx + 1");
                             inner.span.1 = start;
@@ -206,8 +205,7 @@ pub fn parse_fragment(src: &str) -> ConvertResult<Vec<Node>> {
                         el.span.1 = end;
                         push(&mut stack, &mut roots, Node::Element(el));
                     }
-                    // A close tag with nothing open: keep the bytes as text so
-                    // spans still reconstruct the document.
+                    // A stray close tag stays as text so spans still cover the document (ADR-0013#d74)
                     None => push(
                         &mut stack,
                         &mut roots,
@@ -238,7 +236,6 @@ pub fn parse_fragment(src: &str) -> ConvertResult<Vec<Node>> {
         }
     }
 
-    // Unclosed elements run to the end of the fragment.
     while let Some(mut el) = stack.pop() {
         el.span.1 = src.len();
         push(&mut stack, &mut roots, Node::Element(el));
@@ -271,7 +268,7 @@ fn skip_subtree(reader: &mut Reader<&[u8]>, len: usize) -> usize {
 
 /// Whether any element under `el` was too deep to parse.
 pub fn contains_deep(el: &Element) -> bool {
-    // A stack, not recursion: this is the check that keeps recursion safe.
+    // A stack: this check is what makes recursion safe elsewhere (ADR-0013#d75)
     let mut pending: Vec<&Element> = vec![el];
     while let Some(next) = pending.pop() {
         for child in &next.children {
@@ -320,10 +317,6 @@ fn decode_attrs(e: &quick_xml::events::BytesStart<'_>) -> Vec<(String, String)> 
     }
     out
 }
-
-// ---------------------------------------------------------------------------
-// Entities
-// ---------------------------------------------------------------------------
 
 /// Named entities Confluence emits that XML does not define: every HTML 4
 /// entity, plus the HTML5 names for invisible and spacing characters. Each
@@ -633,10 +626,7 @@ pub fn unescape(input: &str) -> String {
             i += ch_len;
             continue;
         }
-        // Longest entity name is `NegativeVeryThinSpace`; cap the scan so a lone `&`
-        // in prose does not cost a linear search of the rest of the document.
-        // Scanning bytes (not chars) is safe because an entity name is ASCII —
-        // a multi-byte character just ends the scan.
+        // The scan is capped so a lone `&` stays cheap (ADR-0013#d76)
         let limit = (i + 32).min(bytes.len());
         let semi = (i + 1..limit).find(|&j| bytes[j] == b';');
         match semi {
@@ -723,10 +713,7 @@ pub fn check_well_formed(fragment: &str) -> Result<(), String> {
     let mut reader = Reader::from_str(fragment);
     {
         let cfg = reader.config_mut();
-        // The names are matched here rather than by the reader, which knows
-        // nothing of void elements: a bare `<br>` would leave it waiting for a
-        // `</br>` and refuse the `</p>` that really closes the paragraph — the
-        // same input [`parse_fragment`] reads without complaint.
+        // The reader knows no void elements and would refuse a bare `<br>` (ADR-0013#d77)
         cfg.check_end_names = false;
         cfg.allow_unmatched_ends = true;
         cfg.allow_dangling_amp = true;
@@ -747,7 +734,7 @@ pub fn check_well_formed(fragment: &str) -> Result<(), String> {
             }
             Ok(Event::End(e)) => {
                 let name = e.name().as_ref().to_owned();
-                // `</br>` closes nothing: browsers read it as another break.
+                // Browsers read `</br>` as a break (ADR-0013#d78)
                 if is_void(&name) {
                     continue;
                 }
@@ -877,7 +864,6 @@ mod tests {
         assert!(check_well_formed("<p>one<br>two<br></br>three</p>").is_ok());
         assert!(check_well_formed("<table><tr><td>a<br>b</td></tr></table>").is_ok());
         assert!(check_well_formed("<p><img src=\"x.png\">caption</p>").is_ok());
-        // Still strict about everything that is not void.
         assert!(check_well_formed("<p><strong>a<br></p>").is_err());
         assert!(check_well_formed("<ac:link>x").is_err(), "prefixed names are never void");
     }

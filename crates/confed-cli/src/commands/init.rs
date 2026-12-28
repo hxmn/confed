@@ -60,7 +60,7 @@ impl Borrowed {
             )
         })?;
         let root = ws.root().to_path_buf();
-        // Opening the store would create it, in somebody else's workspace.
+        // Opening the store would create it in somebody else's workspace (ADR-0013#d36)
         let session = match SessionStore::exists(&root) {
             true => ws.session()?,
             false => None,
@@ -80,7 +80,7 @@ impl Borrowed {
     /// prompt instead; without a terminal that is an error with a way out.
     fn secret(&self, interactive: bool) -> Result<Option<Secret>> {
         let root = self.root.display();
-        // A keyring read can raise a password dialog nobody is there to answer.
+        // A keyring read can raise a dialog nobody is there to answer (ADR-0013#d37)
         if self.session.secret_backend == SecretBackend::Keyring && !interactive {
             return Err(ConfedError::usage_with_hint(
                 format!("the credential of {root} is in the OS keyring, and reading it may prompt"),
@@ -113,14 +113,13 @@ pub fn prepare(ctx: &mut Context, args: &InitArgs) -> Result<InitInput> {
 pub fn prepare_with(ctx: &mut Context, args: &InitArgs, known: Known) -> Result<InitInput> {
     let from = known.from.as_ref();
 
-    // A stored base URL is this directory's own setting, which --from overrides.
     let explicit_base = ctx
         .resolver
         .lookup(&config::BASE_URL, ctx.global.base_url.as_deref())
         .filter(|r| matches!(r.source, Source::Flag | Source::Env))
         .map(|r| r.value);
     if let Some(from) = from {
-        // The borrowed token must not be sent anywhere but where it came from.
+        // A borrowed token goes only where it came from (ADR-0013#d38)
         for asked in known.base_url.iter().chain(explicit_base.iter()) {
             if !same_instance(asked, &from.base_url) {
                 return Err(ConfedError::usage_with_hint(
@@ -158,7 +157,7 @@ pub fn prepare_with(ctx: &mut Context, args: &InitArgs, known: Known) -> Result<
     let flavor_hint =
         flag_flavor.or(from.map(|f| f.flavor)).or_else(|| confed_api::guess_flavor(&base_url));
 
-    // Cloud always needs an email alongside the API token; DC uses a bearer PAT.
+    // Cloud needs an email beside the token; Data Center takes a bearer PAT (SPEC-0001#s17)
     let username = match ctx.resolver.lookup(&config::USERNAME, ctx.global.username.as_deref()) {
         Some(resolved) => Some(resolved.value),
         None => match from.and_then(|f| f.session.username.clone()) {
@@ -191,7 +190,6 @@ pub fn prepare_with(ctx: &mut Context, args: &InitArgs, known: Known) -> Result<
         return Err(ConfedError::Auth("no token was provided".into()));
     }
 
-    // A borrowed credential is kept the way its workspace keeps it.
     let credential_store = args
         .credential_store
         .as_deref()
@@ -232,7 +230,7 @@ pub async fn initialize(
     input: InitInput,
     dir: &std::path::Path,
 ) -> Result<Output> {
-    // Refuse to silently re-bind a directory to a different space.
+    // A directory is never silently bound to a different space (ADR-0013#d39)
     if let Ok(existing) = Workspace::open(dir) {
         if let Ok(bound) = existing.space_key() {
             let requested = input.space.as_deref();
@@ -245,7 +243,7 @@ pub async fn initialize(
         }
     }
 
-    // Verify before storing anything: a bad token should not leave state behind.
+    // Verified first: a bad token must leave no state behind (ADR-0013#d40)
     let Connected { flavor, auth_method, client, user } = connect(ctx, &input).await?;
 
     let space_key = resolve_space(ctx, &client, input.space.clone()).await?;
@@ -277,7 +275,6 @@ pub async fn initialize(
     let agent_docs = if args.no_agent_docs {
         Vec::new()
     } else {
-        // A directory being re-initialized may already name a rules page.
         let rules = crate::commands::agent_docs::current_rules(&ws).unwrap_or(None);
         crate::commands::agent_docs::write(
             dir,
@@ -472,7 +469,6 @@ mod tests {
         let err = Borrowed::load(dir.path()).err().unwrap();
         assert_eq!(err.exit_code(), confed_core::ExitCode::Usage);
 
-        // A workspace with no credential is refused without creating one.
         Workspace::create(dir.path()).unwrap();
         let err = Borrowed::load(dir.path()).err().unwrap();
         assert!(err.to_string().contains("no stored credential"), "{err}");

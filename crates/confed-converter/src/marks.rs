@@ -138,10 +138,6 @@ pub struct PlacedMark {
     pub note: String,
 }
 
-// ---------------------------------------------------------------------------
-// Grammar
-// ---------------------------------------------------------------------------
-
 /// One marker, parsed from the inside of an HTML comment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Marker {
@@ -156,7 +152,6 @@ pub fn parse_marker(comment: &str) -> Option<Marker> {
         Some(rest) => (true, rest),
         None => (false, inner.strip_prefix('c')?),
     };
-    // `c` must be a whole word: `<!--comment-->` is not a mark.
     if !rest.starts_with(char::is_whitespace) {
         return None;
     }
@@ -236,10 +231,6 @@ pub fn preview(author: Option<&str>, body_markdown: &str, replies: usize) -> Str
     sanitize_note(&out)
 }
 
-// ---------------------------------------------------------------------------
-// Strip
-// ---------------------------------------------------------------------------
-
 /// Take the mark layer out of a body.
 ///
 /// Fenced code blocks are left alone: a mark inside one is literal text (and is
@@ -248,8 +239,7 @@ pub fn strip(body: &str) -> Stripped {
     let mut out = String::with_capacity(body.len());
     let mut marks: Vec<Mark> = Vec::new();
     let mut issues = Vec::new();
-    // Openers awaiting their closer. Numeric ids may repeat (a comment split
-    // across blocks), so the latest opener wins; `new` nests by a stack.
+    // The latest opener wins, since numeric ids may repeat (ADR-0013#d85)
     let mut pending: HashMap<MarkId, Vec<(usize, usize, String)>> = HashMap::new();
 
     let mut fence: Option<(char, usize)> = None;
@@ -294,13 +284,11 @@ fn strip_line(
 ) {
     let mut rest = line;
     while !rest.is_empty() {
-        // Inline code is opaque: copy a balanced backtick span through.
         if rest.starts_with('`') {
             let ticks = rest.chars().take_while(|&c| c == '`').count();
             let run = &rest[..ticks];
             if let Some(close) = rest[ticks..].find(run).map(|i| i + ticks) {
                 let mut end = close + ticks;
-                // The closing run must be exactly as long as the opener.
                 while rest[end..].starts_with('`') {
                     end += 1;
                 }
@@ -318,8 +306,6 @@ fn strip_line(
             out.push_str(rest);
             break;
         };
-        // Copy everything up to the comment, but re-check that stretch for a
-        // code span that would swallow the comment.
         if let Some(tick) = rest[..lt].find('`') {
             out.push_str(&rest[..tick]);
             rest = &rest[tick..];
@@ -391,7 +377,6 @@ fn fence_open(line: &str) -> Option<(char, usize)> {
     if len < 3 {
         return None;
     }
-    // A backtick fence's info string cannot contain backticks.
     if first == '`' && line[len..].contains('`') {
         return None;
     }
@@ -402,10 +387,6 @@ fn is_fence_close(line: &str, ch: char, len: usize) -> bool {
     let run = line.chars().take_while(|&c| c == ch).count();
     run >= len && line[run..].trim().is_empty()
 }
-
-// ---------------------------------------------------------------------------
-// Apply
-// ---------------------------------------------------------------------------
 
 /// Write marks into a clean body. Offsets are bytes into `body`; closers sort
 /// before openers at the same offset so adjacent spans do not nest by accident.
@@ -421,16 +402,13 @@ fn is_fence_close(line: &str, ch: char, len: usize) -> bool {
 /// not a mark, and would corrupt a raw ```` ```confluence ```` block.
 pub fn apply(body: &str, marks: &[PlacedMark]) -> String {
     let opaque = opaque_ranges(body);
-    // (offset, closers before openers, nesting order, text)
     let mut inserts: Vec<(usize, u8, (i64, i64), String)> = Vec::with_capacity(marks.len() * 2);
     for (index, m) in marks.iter().enumerate() {
         let (start, end) = (m.start.min(body.len()), m.end.min(body.len()));
         if start > end || !body.is_char_boundary(start) || !body.is_char_boundary(end) {
             continue;
         }
-        // Line breaks at a span's edges belong to no span. Left in, an edge
-        // after a blank line would be read as the next block's first line and
-        // stepped into it — into a fence's opening backticks, say.
+        // A break at a span's edge would step the mark into the next block (ADR-0013#d86)
         let is_break = |c: char| c == '\n' || c == '\r';
         let start =
             start + (body[start..end].len() - body[start..end].trim_start_matches(is_break).len());
@@ -441,8 +419,7 @@ pub fn apply(body: &str, marks: &[PlacedMark]) -> String {
         if opaque.iter().any(|r| r.blocks(start, end)) {
             continue;
         }
-        // Spans nest: at one offset the longest span opens first, and a span
-        // that opened later closes first.
+        // Spans nest: longest opens first, latest opened closes first (ADR-0013#d87)
         let index = index as i64;
         inserts.push((start, 1, (-(end as i64), index), open_marker(&m.id, &m.note)));
         inserts.push((end, 0, (-(start as i64), -index), close_marker(&m.id)));
@@ -487,7 +464,7 @@ impl Opaque {
 /// back out.
 fn opaque_ranges(body: &str) -> Vec<Opaque> {
     let mut out = Vec::new();
-    let mut fence: Option<(char, usize, usize)> = None; // (char, len, start offset)
+    let mut fence: Option<(char, usize, usize)> = None;
     let mut offset = 0;
     for line in body.split_inclusive('\n') {
         let line_start = offset;
@@ -598,8 +575,6 @@ pub(crate) fn normalize_line_starts(body: &str) -> String {
         let newline = &line[content_only.len()..];
         let prefix = &content_only[..prefix_len];
 
-        // A continuation line: the markers belong at the end of the previous
-        // line, before any hard-break backslash or trailing spaces.
         let prev_is_text = out.last().is_some_and(|p| {
             let t = p.trim_end_matches(['\n', '\r']);
             !t.trim().is_empty() && !t.trim_end().ends_with("-->")
@@ -616,7 +591,6 @@ pub(crate) fn normalize_line_starts(body: &str) -> String {
             continue;
         }
 
-        // First line of a block: step one character into the content.
         let skip = first_char_span(rest);
         if skip == 0 {
             out.push(line.to_string());
@@ -661,7 +635,6 @@ fn content_prefix_len(line: &str) -> usize {
             i += after.len() - after.trim_start_matches(' ').len();
             continue;
         }
-        // `- `, `* `, `+ `, `1. `, `1) `, then an optional task box.
         let after_bullet = match trimmed.chars().next() {
             Some('-' | '*' | '+') if trimmed[1..].starts_with(' ') => Some(&trimmed[1..]),
             Some(c) if c.is_ascii_digit() => {
@@ -726,7 +699,6 @@ fn first_char_span(s: &str) -> usize {
         }
         '!' if rest[1..].starts_with('[') => balanced_link(rest).unwrap_or(1),
         '<' => rest.find('>').map(|i| i + 1).unwrap_or(1),
-        // A backslash escape is one unit with the character it escapes.
         '\\' => 1 + rest[1..].chars().next().map(char::len_utf8).unwrap_or(0),
         c => c.len_utf8(),
     };
@@ -739,10 +711,6 @@ fn balanced_link(s: &str) -> Option<usize> {
     let end = s[close..].find(')')? + close + 1;
     Some(end)
 }
-
-// ---------------------------------------------------------------------------
-// Placement from a sentinel-carrying render
-// ---------------------------------------------------------------------------
 
 /// First code point of the private-use range the renderer uses for sentinels.
 pub(crate) const SENTINEL_BASE: u32 = 0xE000;
@@ -774,9 +742,8 @@ fn sentinel_index(c: char) -> Option<usize> {
 /// `canonical` exactly; marks that would change how the block parses are
 /// nudged outside emphasis delimiters, and dropped if that does not help.
 pub(crate) fn place(canonical: &str, with_sentinels: &str, table: &[Sentinel]) -> String {
-    // 1. Take the sentinels out, remembering where each one was.
     let mut plain = String::with_capacity(with_sentinels.len());
-    let mut found: Vec<(usize, usize)> = Vec::new(); // (offset in `plain`, sentinel index)
+    let mut found: Vec<(usize, usize)> = Vec::new();
     for c in with_sentinels.chars() {
         match sentinel_index(c) {
             Some(i) if i < table.len() => found.push((plain.len(), i)),
@@ -787,11 +754,9 @@ pub(crate) fn place(canonical: &str, with_sentinels: &str, table: &[Sentinel]) -
         return canonical.to_string();
     }
 
-    // 2. Map offsets in `plain` to offsets in `canonical`.
     let mapped: Vec<(usize, usize)> =
         found.iter().map(|&(off, i)| (map_offset(&plain, canonical, off), i)).collect();
 
-    // 3. Fold sentinels into spans: first opener and last closer per id.
     let mut spans: Vec<PlacedMark> = Vec::new();
     for &(off, i) in &mapped {
         let s = &table[i];
@@ -819,7 +784,6 @@ pub(crate) fn place(canonical: &str, with_sentinels: &str, table: &[Sentinel]) -
         return canonical.to_string();
     }
 
-    // 4. Insert, checking that the block still reads the same.
     let shape = inline_shape(canonical);
     let attempt = apply(canonical, &spans);
     if inline_shape(&attempt) == shape {
@@ -830,7 +794,6 @@ pub(crate) fn place(canonical: &str, with_sentinels: &str, table: &[Sentinel]) -
     if inline_shape(&attempt) == shape {
         return attempt;
     }
-    // Keep whichever marks survive on their own.
     let kept: Vec<PlacedMark> = nudged
         .into_iter()
         .filter(|p| inline_shape(&apply(canonical, std::slice::from_ref(p))) == shape)
@@ -854,7 +817,6 @@ fn map_offset(from: &str, to: &str, offset: usize) -> usize {
     let byte_at = |chars: &[&str], n: usize| {
         chars[..n.min(chars.len())].iter().map(|c| c.len()).sum::<usize>()
     };
-    // The character index in `from` at `offset`.
     let mut acc = 0;
     let mut from_idx = from_chars.len();
     for (i, c) in from_chars.iter().enumerate() {
@@ -865,9 +827,7 @@ fn map_offset(from: &str, to: &str, offset: usize) -> usize {
         acc += c.len();
     }
 
-    // Characters `to` has that `from` does not (an escaping backslash, emphasis
-    // delimiters) belong with what follows them: a sentinel at that boundary
-    // goes before the insertion, not after.
+    // Inserted characters belong with what follows them (ADR-0013#d88)
     let mut insert_start: Option<usize> = None;
     for op in diff.ops() {
         match *op {
@@ -893,8 +853,6 @@ fn map_offset(from: &str, to: &str, offset: usize) -> usize {
             }
             DiffOp::Replace { old_index, old_len, new_index, new_len } => {
                 if from_idx < old_index + old_len {
-                    // Inside a replaced stretch: land at its start if the
-                    // sentinel was at its start, otherwise at its end.
                     let at = if from_idx == old_index { new_index } else { new_index + new_len };
                     return byte_at(&to_chars, at);
                 }
@@ -1136,8 +1094,6 @@ mod tests {
 
     #[test]
     fn whatever_apply_writes_strips_back_to_the_clean_body() {
-        // Every offset pair on a body with each opaque construct: the layer
-        // must always come back out, leaving fences byte-identical.
         let body = "Intro `co de` and <b>bold</b>.\n\n```confluence\n<p>(<code>x</code>)</p>\n```\n\n- tail\n";
         let offsets: Vec<usize> = (0..=body.len()).filter(|&i| body.is_char_boundary(i)).collect();
         for &start in &offsets {
@@ -1158,7 +1114,6 @@ mod tests {
             apply("x text y\n", &[m("1", 2, 6), m("2", 2, 6)]),
             "x <!--c 1--><!--c 2-->text<!--/c 2--><!--/c 1--> y\n"
         );
-        // A span inside another, sharing an edge, still nests.
         assert_eq!(
             apply("x text y\n", &[m("1", 2, 4), m("2", 2, 6)]),
             "x <!--c 2--><!--c 1-->te<!--/c 1-->xt<!--/c 2--> y\n"
@@ -1225,8 +1180,6 @@ mod tests {
     #[test]
     fn placement_survives_whitespace_pushed_out_of_emphasis() {
         let t = table("1", "");
-        // The marker sat inside <strong> around " bold "; the canonical render
-        // moved the spaces outside the delimiters.
         let canonical = "a **bold** b";
         let with = "a **\u{E000} bold \u{E001}** b";
         let placed = place(canonical, with, &t);
@@ -1275,7 +1228,6 @@ mod tests {
 
     #[test]
     fn a_marker_never_starts_a_line() {
-        // At a block's first line it steps one character in.
         assert_eq!(
             apply(
                 "first week\n",
@@ -1283,7 +1235,6 @@ mod tests {
             ),
             "f<!--c 1-->irst week<!--/c 1-->\n"
         );
-        // Past emphasis delimiters, so the emphasis still parses.
         assert_eq!(
             apply(
                 "**bold** x\n",
@@ -1291,7 +1242,6 @@ mod tests {
             ),
             "**b<!--c 1-->old**<!--/c 1--> x\n"
         );
-        // Past a whole code span.
         assert_eq!(
             apply(
                 "`code` x\n",
@@ -1299,12 +1249,10 @@ mod tests {
             ),
             "`code`<!--c 1--><!--/c 1--> x\n"
         );
-        // In a list item the content starts after the bullet.
         assert_eq!(
             apply("- item\n", &[PlacedMark { id: c("1"), start: 2, end: 6, note: String::new() }]),
             "- i<!--c 1-->tem<!--/c 1-->\n"
         );
-        // At a continuation line it goes to the end of the previous line.
         assert_eq!(
             apply(
                 "one\ntwo\n",
@@ -1312,7 +1260,6 @@ mod tests {
             ),
             "one<!--c 1-->\ntwo<!--/c 1-->\n"
         );
-        // …before a hard break, so the break survives.
         assert_eq!(
             apply(
                 "one\\\ntwo\n",
@@ -1320,7 +1267,6 @@ mod tests {
             ),
             "one<!--c 1-->\\\ntwo<!--/c 1-->\n"
         );
-        // A closer that ended at a line break moves back too.
         assert_eq!(
             apply(
                 "one\ntwo\n",

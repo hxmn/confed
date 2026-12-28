@@ -13,11 +13,8 @@ use std::fmt::Write;
 
 pub fn run(args: &CommandsArgs) -> Result<Output> {
     let mut root = Cli::command();
-    // Building it resolves what the definition leaves implied: how many
-    // values a flag takes, and which flags every command inherits.
     root.build();
 
-    // The subtree asked for, or all of it.
     let mut at = &root;
     let mut path = vec![root.get_name().to_string()];
     for name in &args.path {
@@ -120,7 +117,6 @@ fn multiple(arg: &Arg) -> bool {
 
 fn values(arg: &Arg) -> Vec<String> {
     match arg.get_action() {
-        // A switch: clap lists true and false, which nobody types.
         ArgAction::SetTrue | ArgAction::SetFalse | ArgAction::Count => Vec::new(),
         _ => arg.get_possible_values().iter().map(|v| v.get_name().to_string()).collect(),
     }
@@ -141,7 +137,6 @@ fn positional(arg: &Arg) -> Value {
 }
 
 fn flag(arg: &Arg) -> Value {
-    // A switch takes no value; anything else names the one it takes.
     let takes_value = arg.get_action().takes_values();
     let mut out = json!({
         "long": arg.get_long().map(|long| format!("--{long}")),
@@ -251,7 +246,6 @@ mod tests {
         );
         assert!(op["help"].as_str().unwrap().contains("space:read"));
 
-        // Every command is there, and none that clap added.
         let names: Vec<&str> = all["commands"]
             .as_array()
             .unwrap()
@@ -272,7 +266,6 @@ mod tests {
         assert_eq!(group["commands"][0]["path"], "confed admin group");
         let create = named(&group["commands"][0]["commands"], "name", "create");
         assert_eq!(named(&create["flags"], "long", "--members-from")["value"], "GROUP");
-        // An alias names its command.
         assert_eq!(tree(&["i", "create"])["commands"][0]["path"], "confed instance create");
 
         let err = run(&CommandsArgs { path: vec!["admin".into(), "nosuch".into()] }).unwrap_err();

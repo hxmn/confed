@@ -58,8 +58,7 @@ impl CloudClient {
             caps.max_request_concurrency = concurrency;
         }
         Ok(Self {
-            // Cloud counts requests against a rate limit: kept to about five a
-            // second, a long pull avoids 429s instead of only surviving them.
+            // Cloud's rate limit: about five requests a second avoids 429s (SPEC-0001#s22)
             http: Http::new(base_url, auth, caps.max_request_concurrency)?
                 .with_pacing(DEFAULT_REQUEST_INTERVAL),
             base_url: base_url.trim_end_matches('/').to_string(),
@@ -193,7 +192,7 @@ impl CloudClient {
                 Err(e)
             }
             Err(_) => {
-                // Some tenants insist on the full update payload (version + body).
+                // Some tenants insist on the full update payload (SPEC-0001#s23)
                 let current: v2::Comment =
                     self.http.get_json(&path, &[("body-format", "storage".to_string())]).await?;
                 let version = current.version.as_ref().and_then(|v| v.number).unwrap_or(1);
@@ -231,7 +230,6 @@ impl CloudClient {
             .map(|c| {
                 let mut reply = c.into_domain(kind, page);
                 reply.parent_comment_id.get_or_insert_with(|| id.clone());
-                // A reply has no selection of its own.
                 reply.anchor = None;
                 reply
             })
@@ -273,14 +271,13 @@ impl ConfluenceClient for CloudClient {
     }
 
     async fn whoami(&self) -> ApiResult<User> {
-        // v2 has no current-user endpoint; v1 is the only way to identify ourselves.
+        // v2 has no current-user endpoint (SPEC-0001#s24)
         let user: v2::CurrentUser = self.http.get_json("rest/api/user/current", &[]).await?;
         Ok(user.into_domain())
     }
 
     async fn lookup_user(&self, reference: &UserReference) -> ApiResult<User> {
-        // Cloud identifies everybody by account id; the other forms only appear
-        // in content migrated from Server, which Cloud resolves the same way.
+        // Cloud identifies everybody by account id (SPEC-0001#s25)
         let query = match reference {
             UserReference::AccountId(id) => ("accountId", id.clone()),
             UserReference::UserKey(key) => ("key", key.clone()),
@@ -359,8 +356,7 @@ impl ConfluenceClient for CloudClient {
         .await
         {
             Ok(raw) => raw,
-            // A v2 route answers a wrong or revoked token with 404, as if the
-            // space were not there: ask who we are, and say so if nobody.
+            // v2 answers a bad token with 404, as if the space were missing (SPEC-0001#s26)
             Err(ApiError::NotFound(missing)) => {
                 return Err(match self.whoami().await {
                     Err(auth @ ApiError::Auth(_)) => auth,
@@ -414,8 +410,7 @@ impl ConfluenceClient for CloudClient {
             "title": new.title,
             "body": storage_body(&new.body_storage),
         });
-        // A page with no parent goes at the top of the space, where its file
-        // is: without `root-level`, Cloud puts it under the space's home page.
+        // Without `root-level` Cloud puts the page under the home page (SPEC-0001#s27)
         let route = match &new.parent_id {
             Some(parent) => {
                 payload["parentId"] = json!(parent.as_str());
@@ -434,10 +429,7 @@ impl ConfluenceClient for CloudClient {
         if page.body_storage.is_empty() {
             page.body_storage = new.body_storage.clone();
         }
-        // The page exists from here on: a label the server refuses must not
-        // turn its creation into an error, or the caller would never learn
-        // the page's id and create it again. The page comes back with the
-        // labels it has, and the next push adds the rest.
+        // A refused label must not hide the id of the page just created (ADR-0013#d67)
         let mut added = Vec::new();
         for label in &new.labels {
             match self.add_label(&page.summary.id, label).await {
@@ -493,7 +485,7 @@ impl ConfluenceClient for CloudClient {
     }
 
     async fn move_page(&self, id: &PageId, parent: &PageId, pos: Position) -> ApiResult<()> {
-        // v2 has no reorder/move endpoint; the v1 move API is still served on Cloud.
+        // v2 has no move endpoint; v1's is still served (SPEC-0001#s28)
         let (position, target) = match pos {
             Position::Append => ("append", parent.to_string()),
             Position::Before(sibling) => ("before", sibling.to_string()),
@@ -547,7 +539,7 @@ impl ConfluenceClient for CloudClient {
     }
 
     async fn add_label(&self, id: &PageId, label: &str) -> ApiResult<()> {
-        // v2 exposes no label write API.
+        // v2 has no label write API (SPEC-0001#s29)
         let _: serde_json::Value = self
             .http
             .post_json(&format!("rest/api/content/{id}/label"), &json!([{ "name": label }]))
@@ -584,7 +576,7 @@ impl ConfluenceClient for CloudClient {
         file: &Path,
         existing: Option<&AttachmentId>,
     ) -> ApiResult<Attachment> {
-        // v1 multipart: v2 is read-only for attachments.
+        // v2 is read-only for attachments (SPEC-0001#s30)
         let path = match existing {
             Some(id) => format!("rest/api/content/{page}/child/attachment/{id}/data"),
             None => format!("rest/api/content/{page}/child/attachment"),
@@ -605,7 +597,7 @@ impl ConfluenceClient for CloudClient {
         space: &SpaceId,
         minutes: u64,
     ) -> ApiResult<ContentActivity> {
-        // As for comments: v2 lists attachments page by page only.
+        // v2 lists attachments page by page only (SPEC-0001#s31)
         let key = self.search_key(space, "attachments").await?;
         v1::recent_attachment_activity(&self.http, &key, minutes).await
     }
@@ -627,9 +619,7 @@ impl ConfluenceClient for CloudClient {
         )
         .await?;
 
-        // Cloud lists only the top of each thread under the page: replies are
-        // each comment's `children`, footer replies to any depth, inline ones
-        // one level deep.
+        // Cloud lists only thread roots; replies are each comment's children (SPEC-0001#s32)
         let mut out: Vec<Comment> = Vec::new();
         for (kind, roots) in [(CommentKind::Footer, footer), (CommentKind::Inline, inline)] {
             let mut pending: Vec<Comment> =
@@ -653,8 +643,7 @@ impl ConfluenceClient for CloudClient {
         space: &SpaceId,
         minutes: u64,
     ) -> ApiResult<CommentActivity> {
-        // v2 lists comments page by page only; CQL, still served by v1, is the
-        // one query that spans the space.
+        // v2 lists comments page by page only (SPEC-0001#s33)
         let key = self.search_key(space, "comments").await?;
         v1::recent_comment_activity(&self.http, &key, minutes).await
     }
@@ -665,8 +654,7 @@ impl ConfluenceClient for CloudClient {
         body: &str,
         reply_to: Option<&CommentId>,
     ) -> ApiResult<Comment> {
-        // A reply names its parent and nothing else: Cloud refuses `pageId`
-        // beside `parentCommentId` (400 "Must specify one and only one").
+        // Cloud refuses `pageId` beside `parentCommentId` (SPEC-0001#s34)
         let payload = match reply_to {
             Some(parent) => {
                 json!({ "parentCommentId": parent.as_str(), "body": storage_body(body) })
@@ -690,8 +678,7 @@ impl ConfluenceClient for CloudClient {
         anchor: &InlineAnchor,
         body: &str,
     ) -> ApiResult<Comment> {
-        // Cloud matches the selection against text with plain spaces where
-        // the page has non-breaking ones, and refuses one holding U+00A0.
+        // Cloud refuses a selection holding U+00A0 (SPEC-0001#s35)
         let selection = anchor.text.replace('\u{a0}', " ");
         let payload = json!({
             "pageId": page.as_str(),
@@ -705,7 +692,6 @@ impl ConfluenceClient for CloudClient {
         let created: v2::Comment =
             match self.http.post_json("api/v2/inline-comments", &payload).await {
                 Ok(created) => created,
-                // A bare 400 that names nothing: say what was refused.
                 Err(ApiError::Server { status: 400, body })
                     if body.contains("Can not create inline comment") =>
                 {
@@ -735,8 +721,7 @@ impl ConfluenceClient for CloudClient {
         parent: &CommentId,
         body: &str,
     ) -> ApiResult<Comment> {
-        // An inline thread's replies live in the inline API, and name only
-        // their parent.
+        // Inline replies live in the inline API and name only their parent (SPEC-0001#s36)
         let payload = json!({ "parentCommentId": parent.as_str(), "body": storage_body(body) });
         let created: v2::Comment = self.http.post_json("api/v2/inline-comments", &payload).await?;
         let mut comment = created.into_domain(CommentKind::Inline, page);
@@ -749,8 +734,7 @@ impl ConfluenceClient for CloudClient {
     }
 
     async fn resolve_comment(&self, id: &CommentId) -> ApiResult<()> {
-        // The id does not say which kind the comment is: an inline thread, or
-        // a footer comment, which Cloud resolves too, through its own route.
+        // A comment id does not say which kind it is (SPEC-0001#s37)
         match self.resolve_in(CommentKind::Inline, id).await {
             Err(ApiError::NotFound(_)) | Err(ApiError::Server { status: 400, .. }) => {
                 self.resolve_in(CommentKind::Footer, id).await
@@ -772,9 +756,7 @@ impl ConfluenceClient for CloudClient {
     }
 
     async fn delete_comment(&self, id: &CommentId, kind: CommentKind) -> ApiResult<()> {
-        // Deleting a comment leaves its replies on Cloud: they go first,
-        // deepest first. A reply nobody can list is still not a reason to
-        // keep the comment asked to go.
+        // Deleting a comment on Cloud leaves its replies (SPEC-0001#s38)
         let page = PageId::new("");
         let mut thread: Vec<CommentId> = Vec::new();
         let mut pending = vec![id.clone()];
@@ -801,7 +783,7 @@ impl ConfluenceClient for CloudClient {
     }
 
     async fn search_cql(&self, cql: &str, limit: usize) -> ApiResult<Vec<SearchResult>> {
-        // CQL search never made it to v2.
+        // v2 has no CQL search (SPEC-0001#s39)
         let limit = limit.max(1);
         let raw: Vec<v1::SearchResult> = collect_offset(
             &self.http,
@@ -835,7 +817,7 @@ impl ConfluenceClient for CloudClient {
     }
 
     async fn get_page_at_version(&self, id: &PageId, version: u32) -> ApiResult<Page> {
-        // v2 can list versions but cannot return a historical body.
+        // v2 cannot return a historical body (SPEC-0001#s40)
         let content: v1::Content = self
             .http
             .get_json(
@@ -967,7 +949,6 @@ mod tests {
         c.remember_space("DOCS", "500");
         assert_eq!(c.cached_numeric("DOCS").as_deref(), Some("500"));
         assert_eq!(c.cached_key("500").as_deref(), Some("DOCS"));
-        // Empty halves are never cached.
         c.remember_space("", "600");
         assert!(c.cached_key("600").is_none());
     }
@@ -977,7 +958,6 @@ mod tests {
         let c = client();
         let id = SpaceId { key: "DOCS".into(), numeric: Some("500".into()) };
         assert_eq!(c.numeric_space_id(&id).await.unwrap(), "500");
-        // …and it seeded the cache for the key-only form.
         assert_eq!(c.numeric_space_id(&SpaceId::from_key("DOCS")).await.unwrap(), "500");
     }
 

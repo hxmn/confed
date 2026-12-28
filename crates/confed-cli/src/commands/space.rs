@@ -53,13 +53,9 @@ async fn create(ctx: &mut Context, args: &SpaceCreateArgs) -> Result<Output> {
     ))
 }
 
-// -------------------------------------------------------------- checking ---
-
 /// The space to create, from the arguments: its key checked, its name given
 /// or asked for.
 pub fn new_space(ctx: &Context, args: &SpaceCreateArgs, flavor: Flavor) -> Result<NewSpace> {
-    // A `~` key is a personal space's: [`check`] says whether it is taken
-    // before calling it invalid.
     if !args.key.starts_with('~') {
         validate_key(&args.key, flavor)?;
     }
@@ -204,8 +200,6 @@ pub async fn check(client: &dyn ConfluenceClient, new: &NewSpace, dry_run: bool)
     let permission = if dry_run { Some(client.probe_create_space().await?) } else { None };
     Ok(Checks { taken_by, permission })
 }
-
-// ------------------------------------------------------------- reporting ---
 
 /// The browser URL of a space.
 pub fn space_url(client: &dyn ConfluenceClient, key: &str) -> String {

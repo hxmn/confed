@@ -79,7 +79,7 @@ impl CloudClient {
 
 fn refused(status: u16, body: &str, key: &str) -> ApiError {
     let said = server_message(body);
-    // Cloud's "you may not create spaces" is a 404.
+    // Cloud's "you may not create spaces" is a 404 (SPEC-0001#s41)
     let reason =
         if status == 404 { Some(SpaceRefusal::NoPermission) } else { space_refusal(status, body) };
     match reason {

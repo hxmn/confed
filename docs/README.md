@@ -76,7 +76,7 @@ what shipped. Where the two disagree, the documents in this directory describe t
 implementation and say so explicitly. The first command reference draft is in
 [`design/archive/`](design/archive/04-command-reference.md); [commands.md](commands.md)
 replaced it. Decisions are in
-[`adrs/`](adrs/), finished plans in
+[`adrs/`](adrs/), observed server behaviour in [`specs/`](specs/), finished plans in
 [`plans/`](plans/README.md), end-to-end scenarios in [`scenarios/`](scenarios/), and what is
 still to build in [`backlog/`](backlog/). [TERMS.md](TERMS.md) defines the words used, and
 [CONVENTIONS.md](CONVENTIONS.md) the rules for changing the repository.

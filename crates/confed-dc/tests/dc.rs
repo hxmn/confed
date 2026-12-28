@@ -49,7 +49,6 @@ async fn whoami_also_works_with_basic_auth() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/confluence/rest/api/user/current"))
-        // base64("tester:hunter2")
         .and(header("authorization", "Basic dGVzdGVyOmh1bnRlcjI="))
         .respond_with(
             ResponseTemplate::new(200).set_body_json(json!({ "displayName": "Test User" })),
@@ -70,7 +69,6 @@ async fn get_space_captures_the_numeric_id_alongside_the_key() {
         .and(query_param("spaceKey", "DOCS"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "results": [{
-                // Data Center returns space ids as JSON numbers, not strings.
                 "id": 500, "key": "DOCS", "name": "Documentation", "type": "global",
                 "homepage": { "id": "1000", "type": "page", "title": "Home" }
             }],
@@ -500,12 +498,6 @@ async fn footer_comments_are_created_as_child_content() {
     assert_eq!(comment.parent_comment_id, Some(CommentId::new("10")));
 }
 
-// --------------------------------------------- inline comments (private API) ----
-//
-// Data Center has no public API for inline comments; confed uses the plugin API
-// the page view calls. These replay the requests captured from DC 9.5.4 in
-// `fixtures/dc-inline`.
-
 const TEST_PAGE: &str = "900000099218";
 
 fn fixture(name: &str) -> serde_json::Value {
@@ -559,7 +551,6 @@ async fn an_inline_comment_is_created_the_way_the_page_view_does_it() {
         .and(header("x-atlassian-token", "no-check"))
         .and(move |req: &Request| {
             let sent: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
-            // Everything the server validates matches the browser's request.
             [
                 "originalSelection",
                 "body",
@@ -1074,7 +1065,6 @@ async fn a_comment_is_edited_and_deleted_through_rest_v1() {
 #[tokio::test]
 async fn version_history_without_the_version_endpoint() {
     let server = MockServer::start().await;
-    // Unmatched requests answer 404, as the missing endpoint does.
     Mock::given(method("GET"))
         .and(path("/confluence/rest/api/content/1001"))
         .and(query_param("expand", "version"))
@@ -1186,7 +1176,6 @@ async fn an_inline_comment_with_a_mention_and_a_page_link() {
 #[tokio::test]
 async fn people_are_found_by_name_with_their_userkey() {
     let server = MockServer::start().await;
-    // No user search endpoint (404): the general search answers instead.
     Mock::given(method("GET"))
         .and(path("/confluence/rest/api/search"))
         .and(query_param("cql", "type = user and user.fullname ~ \"Danny\""))
@@ -1204,11 +1193,6 @@ async fn people_are_found_by_name_with_their_userkey() {
     assert_eq!(people[0].user_key.as_deref(), Some("8a8b81"));
     assert_eq!(people[0].display_name, "Kimball Danny");
 }
-
-// ------------------------------------------------ comments that changed ----
-//
-// A comment has its own version: editing one leaves the page's alone, so the
-// page listing cannot show it. CQL is asked instead.
 
 fn comment_hit(id: &str, container: Option<(&str, &str)>) -> serde_json::Value {
     let mut content =
@@ -1237,13 +1221,9 @@ async fn recent_comment_activity_names_the_pages_commented_on() {
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "results": [
                 comment_hit("2001", Some(("1001", "page"))),
-                // A second comment on the same page names it once.
                 comment_hit("2002", Some(("1001", "page"))),
-                // A comment on a blog post is not a page comment.
                 comment_hit("2003", Some(("7001", "blogpost"))),
-                // A hit that does not say where it is gets asked.
                 comment_hit("2004", None),
-                // And a server that ignored `type = comment` is not believed.
                 { "content": { "id": "1003", "type": "page", "title": "Onboarding" } },
             ],
             "start": 0, "limit": 100, "size": 5, "_links": {}
@@ -1292,7 +1272,6 @@ async fn a_comment_that_cannot_be_placed_means_any_page_may_have_changed() {
         })))
         .mount(&server)
         .await;
-    // Deleted since the search listed it: nothing to read anywhere.
     Mock::given(method("GET"))
         .and(path("/confluence/rest/api/content/2004"))
         .respond_with(ResponseTemplate::new(404).set_body_string("No content found"))
@@ -1301,7 +1280,6 @@ async fn a_comment_that_cannot_be_placed_means_any_page_may_have_changed() {
     let space = SpaceId::from_key("DOCS");
     let c = client(&server);
 
-    // …but one the server knows and cannot place is a change with no address.
     let unplaced = Mock::given(method("GET"))
         .and(path("/confluence/rest/api/content/2005"))
         .respond_with(
@@ -1326,7 +1304,6 @@ async fn a_comment_that_cannot_be_placed_means_any_page_may_have_changed() {
 #[tokio::test]
 async fn more_comment_changes_than_can_be_listed_are_reported_as_such() {
     let server = MockServer::start().await;
-    // A full page of hits for every request: the search never runs dry.
     Mock::given(method("GET"))
         .and(path("/confluence/rest/api/search"))
         .respond_with(|req: &Request| {
@@ -1358,11 +1335,6 @@ async fn more_comment_changes_than_can_be_listed_are_reported_as_such() {
     assert_eq!(activity, CommentActivity::Unbounded);
 }
 
-// --------------------------------------------- attachments that changed ----
-//
-// An attachment has its own version too: a file attached to a page, or
-// uploaded while writing a comment on it, leaves the page's alone.
-
 fn attachment_hit(id: &str, file: &str, container: Option<(&str, &str)>) -> serde_json::Value {
     let mut content = json!({ "id": id, "type": "attachment", "status": "current", "title": file });
     if let Some((page, kind)) = container {
@@ -1389,13 +1361,9 @@ async fn recent_attachment_activity_names_the_pages_attached_to() {
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "results": [
                 attachment_hit("3001", "diagram.png", Some(("1001", "page"))),
-                // A second file on the same page names it once.
                 attachment_hit("3002", "notes.txt", Some(("1001", "page"))),
-                // A file on a blog post is not a page's.
                 attachment_hit("3003", "photo.jpg", Some(("7001", "blogpost"))),
-                // A hit that does not say where it is gets asked.
                 attachment_hit("3004", "report.pdf", None),
-                // And a server that ignored `type = attachment` is not believed.
                 comment_hit("2001", Some(("1003", "page"))),
             ],
             "start": 0, "limit": 100, "size": 5, "_links": {}
@@ -1434,8 +1402,6 @@ async fn an_attachment_search_that_fails_is_an_error_not_an_empty_answer() {
         .unwrap_err();
     assert!(matches!(err, ApiError::Server { status: 400, .. }), "got {err:?}");
 }
-
-// ------------------------------------------------- moves between spaces ---
 
 #[tokio::test]
 async fn a_move_to_another_space_uses_the_move_endpoint_for_every_position() {
@@ -1487,7 +1453,6 @@ async fn a_refused_move_keeps_its_meaning() {
 async fn the_move_probe_names_no_real_page_in_a_write() {
     use confed_api::Probe;
     use wiremock::matchers::body_string_contains;
-    // The endpoint is there: its resource looked for content 0, and said so.
     let server = MockServer::start().await;
     Mock::given(method("PUT"))
         .and(path("/confluence/rest/api/content/0/move/append/0"))
@@ -1499,7 +1464,6 @@ async fn the_move_probe_names_no_real_page_in_a_write() {
         .await;
     assert_eq!(client(&server).probe_move(&PageId::new("1001")).await.unwrap(), Probe::Available);
 
-    // No REST route: the web action is asked about page 0, which cannot move.
     let no_route = || {
         ResponseTemplate::new(404).set_body_json(json!({
             "statusCode": 404,
@@ -1521,7 +1485,6 @@ async fn the_move_probe_names_no_real_page_in_a_write() {
         Probe::WebAction
     );
 
-    // The XSRF check refuses no-check, and the page view gives no session.
     let refused = MockServer::start().await;
     Mock::given(method("PUT")).respond_with(ResponseTemplate::new(405)).mount(&refused).await;
     Mock::given(method("POST"))
@@ -1541,7 +1504,6 @@ async fn the_move_probe_names_no_real_page_in_a_write() {
         Probe::WebActionRefused
     );
 
-    // No such action: Struts says so.
     let neither = MockServer::start().await;
     Mock::given(method("PUT")).respond_with(ResponseTemplate::new(405)).mount(&neither).await;
     Mock::given(method("POST"))
@@ -1624,8 +1586,6 @@ async fn without_the_rest_endpoint_data_center_moves_through_the_web_action() {
     use wiremock::matchers::body_string_contains;
     let server = server_without_the_move_endpoint().await;
     mount_page_view(&server).await;
-    // The form a 9.5 browser sends: the new parent by title, ASYNC, the
-    // session's token with the session's cookie.
     Mock::given(method("POST"))
         .and(path("/confluence/pages/movepage.action"))
         .and(header("X-Requested-With", "XMLHttpRequest"))
@@ -1642,7 +1602,6 @@ async fn without_the_rest_endpoint_data_center_moves_through_the_web_action() {
         .expect(1)
         .mount(&server)
         .await;
-    // The task runs a while before it is done.
     let polls = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
     let counter = polls.clone();
     Mock::given(method("GET"))
@@ -1777,8 +1736,6 @@ async fn restrictions_operations_and_archived_spaces_are_read() {
     assert_eq!(archived[0].status.as_deref(), Some("archived"));
 }
 
-// ------------------------------------------------------- administration ---
-
 /// The applinks manifest a server reports its version through.
 async fn mount_version(server: &MockServer, version: &str) {
     Mock::given(method("GET"))
@@ -1858,7 +1815,6 @@ async fn an_older_server_is_refused_before_anything_is_sent() {
     assert!(matches!(err, ApiError::Unsupported { .. }), "{err}");
     assert!(err.to_string().contains("needs Data Center 8.4 or later"), "{err}");
 
-    // 9.0 has users and groups, but not yet space permissions.
     let server = MockServer::start().await;
     mount_version(&server, "9.0.1").await;
     let err = client(&server).space_permissions("DOCS").await.unwrap_err();
@@ -1868,7 +1824,6 @@ async fn an_older_server_is_refused_before_anything_is_sent() {
 #[tokio::test]
 async fn a_group_is_created_with_its_entity_type() {
     let server = MockServer::start().await;
-    // Without `"type": "group"` the server answers 400: missing type id property.
     Mock::given(method("POST"))
         .and(path("/confluence/rest/api/admin/group"))
         .and(body_json(json!({ "type": "group", "name": "writers" })))
@@ -1948,7 +1903,6 @@ async fn group_membership_goes_through_the_user_group_endpoint() {
 #[tokio::test]
 async fn space_permissions_name_groups_users_and_anonymous() {
     let server = MockServer::start().await;
-    // As a 9.1 server answers: a user by userkey only.
     Mock::given(method("GET"))
         .and(path("/confluence/rest/api/space/DOCS/permissions"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([
@@ -2021,8 +1975,6 @@ async fn granting_to_a_user_puts_by_their_userkey() {
         .unwrap();
     c.revoke_space_permissions("DOCS", &confed_api::Subject::Anonymous, &ops[..1]).await.unwrap();
 }
-
-// -------------------------------------------------------- creating spaces ---
 
 #[tokio::test]
 async fn a_space_is_created_with_a_plain_description_and_read_back_for_its_home_page() {
@@ -2100,7 +2052,6 @@ async fn a_private_space_goes_to_the_private_endpoint_and_refusals_are_named() {
     new.private = false;
     let e = client(&server).create_space(&new).await.unwrap_err();
     assert_eq!(reason(e), SpaceRefusal::NoPermission);
-    // The probe sends a key no server takes, and reads the same 403.
     assert_eq!(client(&server).probe_create_space().await.unwrap(), confed_api::Probe::Unavailable);
 }
 

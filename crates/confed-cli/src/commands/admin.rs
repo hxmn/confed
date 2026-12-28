@@ -50,8 +50,6 @@ pub async fn run(ctx: &mut Context, command: &AdminCommand) -> Result<Output> {
     }
 }
 
-// ----------------------------------------------------------------- users ---
-
 async fn user(ctx: &mut Context, action: &str, command: &AdminUserCommand) -> Result<Output> {
     match command {
         AdminUserCommand::Create {
@@ -151,8 +149,7 @@ async fn user(ctx: &mut Context, action: &str, command: &AdminUserCommand) -> Re
         }
         AdminUserCommand::Groups { user } => {
             let client = ctx.build_client()?;
-            // Somebody the server does not know is named as such (exit 6,
-            // `kind` unknown_user), not a raw answer. Cloud says so with a 400.
+            // Cloud answers an unknown user with a 400 (SPEC-0001#s13)
             let groups = admin(&client)?.user_groups(user).await.map_err(|e| match e {
                 confed_api::ApiError::NotFound(_) => unknown_user(user),
                 e => e.into(),
@@ -184,13 +181,10 @@ fn read_password_line() -> Result<Secret> {
     Ok(Secret::new(password))
 }
 
-// ---------------------------------------------------------------- groups ---
-
 async fn group(ctx: &mut Context, action: &str, command: &AdminGroupCommand) -> Result<Output> {
     let client = ctx.build_client()?;
     match command {
         AdminGroupCommand::List { matching, limit } => {
-            // A match is looked for in every group, then cut to the limit.
             let fetch = if matching.is_some() { None } else { *limit };
             let mut groups = admin(&client)?.list_groups(fetch).await?;
             if let Some(text) = matching {
@@ -215,8 +209,6 @@ async fn group(ctx: &mut Context, action: &str, command: &AdminGroupCommand) -> 
             ))
         }
         AdminGroupCommand::Create { name, members_from, dry_run } => {
-            // Whose members to copy is read first: a source that is not
-            // there stops the command before the group is made.
             let copied = match members_from {
                 Some(source) => Some((source, members_of(&client, source, name).await?)),
                 None => None,
@@ -236,7 +228,7 @@ async fn group(ctx: &mut Context, action: &str, command: &AdminGroupCommand) -> 
                 )
             };
             if *dry_run {
-                // A member listing answers only for a group that is there.
+                // A member listing answers only for a group that exists (SPEC-0001#s14)
                 match admin(&client)?.group_members(name, Some(1)).await {
                     Ok(_) => return Err(exists(name)),
                     Err(confed_api::ApiError::NotFound(_)) => {}
@@ -263,7 +255,6 @@ async fn group(ctx: &mut Context, action: &str, command: &AdminGroupCommand) -> 
             let Some((source, users)) = copied else {
                 return Ok(Output::new(result, human));
             };
-            // A new group has nobody in it: there is no need to ask.
             let changed = change_members(&client, name, &users, true, Some(Vec::new())).await?;
             result["members_from"] = json!(source);
             changed.report(&mut result, true);
@@ -431,8 +422,6 @@ async fn change_members(
         let member = before.iter().any(|m| is_user(m, user));
         let outcome = match (add, member) {
             (true, true) | (false, false) => {
-                // Nothing to send. Somebody who is not in the group may be
-                // nobody at all, which only the server can say.
                 let known = match member {
                     true => Ok(()),
                     false => user_known(client, user).await,
@@ -450,15 +439,13 @@ async fn change_members(
         };
         match outcome {
             Ok(()) => done.changed.push(user.clone()),
-            // The group is there: what was not found is the user.
             Err(confed_api::ApiError::NotFound(_)) => {
                 done.failed.push((user.clone(), unknown_user(user)));
             }
             Err(e) => done.failed.push((user.clone(), e.into())),
         }
     }
-    // Cloud's membership listing trails a change by a second or few: read
-    // it back until it shows the change, for a few seconds at most.
+    // Cloud's membership listing trails a change by a few seconds (SPEC-0001#s15)
     let shows = |members: &[User]| {
         done.changed.iter().all(|user| members.iter().any(|m| is_user(m, user)) == add)
     };
@@ -538,7 +525,6 @@ async fn membership(
     add: bool,
 ) -> Result<Output> {
     let mut done = change_members(&client, group, users, add, None).await?;
-    // One user, and it failed: that is the command's own failure.
     if users.len() == 1 && !done.failed.is_empty() {
         return Err(done.failed.remove(0).1);
     }
@@ -548,8 +534,6 @@ async fn membership(
     done.describe(&mut human, group, add);
     Ok(done.finish(Output::new(result, human)))
 }
-
-// ----------------------------------------------------------- permissions ---
 
 async fn perms(ctx: &mut Context, action: &str, command: &AdminPermsCommand) -> Result<Output> {
     let (subject, target) = match command {
@@ -666,8 +650,6 @@ async fn perms(ctx: &mut Context, action: &str, command: &AdminPermsCommand) -> 
                     .iter()
                     .find(|r| r.id == *role || r.name.eq_ignore_ascii_case(role))
                     .ok_or_else(|| {
-                        // A role the space does not have is not found (6), as
-                        // an unknown group or user is.
                         ConfedError::refused(
                             "unknown_role",
                             ExitCode::NotFound,
@@ -684,7 +666,6 @@ async fn perms(ctx: &mut Context, action: &str, command: &AdminPermsCommand) -> 
                     })?;
                 let sentence = format!("give {who} the {} role in {space}", found.name);
                 if *dry_run {
-                    // What the real run is refused, the dry run is too.
                     if matches!(who, Subject::Anonymous)
                         && client.flavor() == confed_api::Flavor::Cloud
                     {
@@ -714,8 +695,6 @@ async fn perms(ctx: &mut Context, action: &str, command: &AdminPermsCommand) -> 
             if *dry_run {
                 return Ok(planned(action, vec![format!("grant {who} {listed} in {space}")]));
             }
-            // A subject the server cannot find is named, with its kind, as
-            // `perms copy --as` names it.
             admin(&client)?.grant_space_permissions(&space, &who, &operations).await.map_err(
                 |e| match e {
                     confed_api::ApiError::NotFound(_) => no_such_subject(&who, e),
@@ -738,8 +717,6 @@ async fn perms(ctx: &mut Context, action: &str, command: &AdminPermsCommand) -> 
             let who = parse_subject(subject)?;
             if *role {
                 require_roles(mode, "take a space role away")?;
-                // A subject with no role has none to take away: said, and
-                // nothing is sent.
                 let holds = admin(&client)?
                     .space_role_assignments(&space)
                     .await?
@@ -811,7 +788,6 @@ async fn copy(
         ));
     }
     let client = ctx.build_client()?;
-    // Whoever --as names has to be there before anything is granted.
     if let Some(subject) = &grantee {
         subject_exists(&client, subject).await?;
     }
@@ -825,7 +801,6 @@ async fn copy(
         read_destination: true,
     };
     let mut copied = copy_permissions(&client, &request).await?;
-    // One subject, and it failed: that is the command's own failure.
     if only.is_some() && !copied.failed.is_empty() {
         return Err(copied.failed.remove(0));
     }
@@ -1154,8 +1129,6 @@ pub(crate) async fn copy_permissions(
         });
     }
 
-    // A role is said by its name, as the browser shows it; its id is what
-    // the request carries.
     let roles = match items.iter().any(|i| i.role.is_some()) {
         true => api.space_roles(from).await.unwrap_or_default(),
         false => Vec::new(),
@@ -1183,7 +1156,6 @@ pub(crate) async fn copy_permissions(
             }
         }
     }
-    // What it came to, read back: a dry run changed nothing to read.
     let after = match request.dry_run {
         true => None,
         false => Some(space_grants(api, mode, to).await?),
@@ -1609,8 +1581,6 @@ fn holding_json(holding: &Holding, role: Option<String>) -> Value {
     }
     entry
 }
-
-// --------------------------------------------------------------- helpers ---
 
 /// Ask on a terminal unless --yes; without one, go ahead, as `comment rm` does.
 fn confirmed(ctx: &Context, question: &str) -> Result<bool> {

@@ -92,7 +92,6 @@ pub async fn run_with_fetch(ctx: &mut Context, args: &StatusArgs) -> Result<Outp
         let client = ctx.build_client()?;
         let engine = ctx.engine(client)?;
         let ws = ctx.workspace_mut()?;
-        // A fetch writes the state: one at a time, as every command that does.
         let _lock = ws.lock()?;
         stale = engine.fetch(ws, &Default::default()).await?.staleness_warnings();
     }
@@ -315,8 +314,6 @@ fn render_long(
         }
     }
 
-    // A file moved by hand whose content is as it was: in no section above,
-    // but not where pull would put it.
     let moved: Vec<&PageStatus> = scan
         .pages
         .iter()

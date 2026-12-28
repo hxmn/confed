@@ -211,7 +211,7 @@ fn draw_plan(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let block = Block::default().borders(Borders::ALL).title(" Push plan ");
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
-    // The plan scrolls; the line saying how to confirm it never does.
+    // The confirmation line must never scroll away (ADR-0013#d273)
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Min(1), Constraint::Length(1)])

@@ -35,7 +35,6 @@ pub async fn run(
     let key = new.key.clone();
     let rel = instance::default_dir(&key);
 
-    // The folder the clone needs, before the server is asked anything.
     let dir = instance.root().join(&rel);
     let folder_taken =
         !args.no_clone && dir.read_dir().map(|mut d| d.next().is_some()).unwrap_or(false);
@@ -70,8 +69,6 @@ pub async fn run(
         if let Some(plan) = &permissions {
             output.result["permissions"] = plan.preview();
         }
-        // A taken key's folder is that space's own workspace, as a rule: one
-        // refusal says it all.
         if folder_taken && checks.taken_by.is_none() {
             let e = folder_error();
             if output.exit == ExitCode::Ok {

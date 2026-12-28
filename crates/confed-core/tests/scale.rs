@@ -20,7 +20,6 @@ fn status_on_five_thousand_pages() {
     let dir = tempfile::tempdir().unwrap();
     let ws = Workspace::create(dir.path()).unwrap();
     ws.state().set_meta("space_key", "DOCS").unwrap();
-    // A page body of a realistic size: about 8 KB of storage.
     let body: String =
         (0..120).map(|i| format!("<p>Paragraph {i} of the page, a line of text.</p>")).collect();
 

@@ -25,8 +25,6 @@ const CHILD_PAGE: &str = "1002";
 const ROOT_FILE: &str = "Team Handbook.md";
 const CHILD_FILE: &str = "Team Handbook/Onboarding.md";
 
-// ------------------------------------------------------------ the fixture ---
-
 /// A Data Center instance holding a two-page space: `Team Handbook` and its
 /// child `Onboarding`.
 async fn dc_server() -> MockServer {
@@ -57,7 +55,6 @@ async fn dc_server() -> MockServer {
         .mount(&server)
         .await;
 
-    // A page's labels, read on their own when a pull or fetch names it: none.
     Mock::given(method("GET"))
         .and(path_regex(r"^/rest/api/content/[0-9]+/label$"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -97,8 +94,6 @@ async fn dc_server() -> MockServer {
         mount_empty_collection(&server, &format!("/rest/api/content/{id}/child/comment")).await;
     }
 
-    // CQL search, as `confed log` (no page) and `confed search` use it. The
-    // server does the ordering: the child was edited most recently.
     Mock::given(method("GET"))
         .and(path("/rest/api/search"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -111,8 +106,6 @@ async fn dc_server() -> MockServer {
         .mount(&server)
         .await;
 
-    // `push` updates the root page; the response echoes what was sent so the
-    // test can assert the edit really left the machine.
     Mock::given(method("PUT"))
         .and(path(format!("/rest/api/content/{ROOT_PAGE}")))
         .respond_with(|req: &Request| {
@@ -203,8 +196,6 @@ async fn mount_whoami(server: &MockServer, status: u16, body: Value) {
         .await;
 }
 
-// ------------------------------------------------------- running the tool ---
-
 /// A `confed` invocation rooted at `dir`, with a clean environment and a closed
 /// stdin (so a stray prompt would fail rather than hang).
 fn confed(dir: &Path, args: &[&str]) -> Command {
@@ -285,8 +276,6 @@ fn read(dir: &Path, relative: &str) -> String {
         .unwrap_or_else(|e| panic!("reading {relative}: {e}"))
 }
 
-// ------------------------------------------------------------------ tests ---
-
 #[tokio::test]
 async fn init_creates_the_workspace_and_reports_it_in_the_envelope() {
     let server = dc_server().await;
@@ -312,8 +301,6 @@ async fn init_creates_the_workspace_and_reports_it_in_the_envelope() {
         assert!(dir.path().join(name).exists(), "`confed init` did not create {name}");
     }
 
-    // The agent contract names the space it was generated for, and the confed
-    // that generated it, so an agent can tell when it has gone out of date.
     let claude = read(dir.path(), "CLAUDE.md");
     assert!(claude.contains(SPACE), "the agent contract does not name the space");
     assert_eq!(claude, read(dir.path(), "AGENTS.md"), "both agent files must be identical");
@@ -330,20 +317,17 @@ async fn init_creates_the_workspace_and_reports_it_in_the_envelope() {
         "the agent contract does not say how to read what changed after an upgrade"
     );
 
-    // Credentials and local state must never be committed.
     let gitignore = read(dir.path(), ".gitignore");
     for entry in [".state.db", ".session.db", ".confed.lock"] {
         assert!(gitignore.contains(entry), ".gitignore is missing {entry}");
     }
 
-    // The token must not appear in anything confed printed.
     assert!(!stdout(&output).contains("pat-token"), "the token leaked into stdout");
     assert!(!stderr(&output).contains("pat-token"), "the token leaked into stderr");
 }
 
 #[tokio::test]
 async fn init_over_plain_http_warns_unless_the_server_is_this_machine() {
-    // The test server is on 127.0.0.1: loopback, so no warning.
     let server = dc_server().await;
     let dir = tempfile::tempdir().unwrap();
     let output = init(dir.path(), &server);
@@ -372,7 +356,6 @@ async fn the_stored_token_is_never_sent_to_another_server() {
     let dir = tempfile::tempdir().unwrap();
     assert_eq!(exit_code(&init(dir.path(), &server)), 0);
 
-    // The token comes from `.session.db`, the base URL from the environment.
     let mut cmd = confed(dir.path(), &["pull", "--json"]);
     cmd.env("CONFED_BASE_URL", other.uri());
     let output = run(cmd);
@@ -381,7 +364,6 @@ async fn the_stored_token_is_never_sent_to_another_server() {
     let seen = other.received_requests().await.unwrap_or_default();
     assert!(seen.is_empty(), "the other server was contacted: {seen:?}");
 
-    // With a token of its own, another server may be used on purpose.
     let mut cmd = confed_authed(dir.path(), &["whoami", "--json"]);
     cmd.env("CONFED_BASE_URL", other.uri());
     assert_eq!(exit_code(&run(cmd)), 0);
@@ -520,7 +502,6 @@ async fn pull_materializes_the_hierarchy_and_status_is_then_clean() {
     assert_eq!(paths, [ROOT_FILE, CHILD_FILE]);
     assert_eq!(value["result"]["dry_run"], json!(false));
 
-    // Children live in a directory named after their parent.
     assert!(dir.path().join(ROOT_FILE).exists());
     assert!(dir.path().join(CHILD_FILE).exists());
 
@@ -561,7 +542,6 @@ async fn log_without_a_page_reports_recent_activity_across_the_space() {
 
     let pages = result["pages"].as_array().expect("pages is a list");
     assert_eq!(pages.len(), 2);
-    // Newest first, as the server returned them.
     assert_eq!(pages[0]["title"], json!("Onboarding"));
     assert_eq!(pages[0]["page_id"], json!(CHILD_PAGE));
     assert_eq!(pages[0]["when"], json!("2026-08-30T09:00:00Z"));
@@ -570,7 +550,6 @@ async fn log_without_a_page_reports_recent_activity_across_the_space() {
     assert_eq!(pages[0]["local_path"], json!(CHILD_FILE), "a pulled page says where to edit it");
     assert_eq!(pages[1]["title"], json!("Team Handbook"));
 
-    // Version and author only arrive when search is asked to expand them.
     let requests = server.received_requests().await.unwrap_or_default();
     let search = requests
         .iter()
@@ -584,7 +563,6 @@ async fn log_without_a_page_reports_recent_activity_across_the_space() {
         .unwrap_or_default();
     assert!(expand.contains("content.version"), "search was not expanded: {expand}");
 
-    // The human rendering names the page and where it lives.
     let output = run(confed_authed(dir.path(), &["log"]));
     assert_eq!(exit_code(&output), 0, "stderr: {}", stderr(&output));
     let text = stdout(&output);
@@ -599,13 +577,11 @@ async fn a_local_log_spans_the_space_and_needs_no_credentials() {
     assert_eq!(exit_code(&init(dir.path(), &server)), 0);
     assert_eq!(exit_code(&run(confed_authed(dir.path(), &["pull", "--json"]))), 0);
 
-    // Something worth logging: an edit pushed back to the root page.
     let mut content = read(dir.path(), ROOT_FILE);
     content.push_str("\nAn extra paragraph.\n");
     std::fs::write(dir.path().join(ROOT_FILE), content).unwrap();
     assert_eq!(exit_code(&run(confed_authed(dir.path(), &["push", "--json"]))), 0);
 
-    // No token in the environment: --local must answer from `.state.db` alone.
     let output = run(confed(dir.path(), &["log", "--local", "--json"]));
     assert_eq!(exit_code(&output), 0, "stderr: {}", stderr(&output));
     let value = envelope(&output, "log");
@@ -618,7 +594,6 @@ async fn a_local_log_spans_the_space_and_needs_no_credentials() {
         "a space-wide log says which page each entry is about: {entries:?}"
     );
 
-    // Scoped back down to one page, the entries are only that page's.
     let output = run(confed(dir.path(), &["log", CHILD_FILE, "--local", "--json"]));
     assert_eq!(exit_code(&output), 0, "stderr: {}", stderr(&output));
     let value = envelope(&output, "log");
@@ -653,12 +628,10 @@ async fn an_edited_page_shows_as_modified_and_diff_signals_it_with_exit_code_10(
     assert_eq!(edited["base_version"], json!(3));
     assert_eq!(edited["remote_version"], json!(3));
 
-    // `diff` is local-only, so it needs no credentials at all.
     let output = run(confed(dir.path(), &["diff", "--exit-code"]));
     assert_eq!(exit_code(&output), 10, "differences must exit 10: {}", stderr(&output));
     assert!(stdout(&output).contains("An extra paragraph"), "{}", stdout(&output));
 
-    // Without --exit-code, a diff is still a success.
     let output = run(confed(dir.path(), &["diff", "--json"]));
     assert_eq!(exit_code(&output), 0);
     let value = envelope(&output, "diff");
@@ -667,7 +640,6 @@ async fn an_edited_page_shows_as_modified_and_diff_signals_it_with_exit_code_10(
     assert_eq!(pages[0]["path"], json!(ROOT_FILE));
     assert!(pages[0]["additions"].as_u64().unwrap() > 0);
 
-    // And a clean tree exits 0 even with --exit-code.
     let output = run(confed(dir.path(), &["diff", "--exit-code", CHILD_FILE]));
     assert_eq!(exit_code(&output), 0, "an unmodified page has no differences");
 }
@@ -700,7 +672,6 @@ async fn a_dry_run_push_reports_the_page_without_sending_anything() {
         "--dry-run must not mutate anything"
     );
 
-    // The real push does send it.
     let output = run(confed_authed(dir.path(), &["push", "--json", "-m", "from the test"]));
     assert_eq!(exit_code(&output), 0, "stderr: {}", stderr(&output));
     let value = envelope(&output, "push");
@@ -722,7 +693,6 @@ async fn a_dry_run_push_reports_the_page_without_sending_anything() {
     assert!(storage.contains("An extra paragraph"), "the edit reached the server: {storage}");
     assert!(storage.contains("Welcome to the team"), "untouched content survives: {storage}");
 
-    // After a successful push the tree is clean again and the base has advanced.
     let value = envelope(&run(confed_authed(dir.path(), &["status", "--json"])), "status");
     assert_eq!(value["result"]["clean"], json!(true));
     assert!(read(dir.path(), ROOT_FILE).contains("version: 4"));
@@ -842,7 +812,6 @@ async fn attach_rm_deletes_on_the_server_or_says_it_did_not() {
     assert_eq!(exit_code(&init(dir.path(), &server)), 0);
     assert_eq!(exit_code(&run(confed_authed(dir.path(), &["pull", "--json"]))), 0);
 
-    // A path is not a file name: nothing outside the sidecar can be removed.
     std::fs::write(dir.path().join("notes.txt"), "keep").unwrap();
     for name in ["../notes.txt", "/etc/hostname", "..", "a/b.png"] {
         let output = run(confed_authed(dir.path(), &["attach", ROOT_FILE, "--rm", name]));
@@ -850,7 +819,6 @@ async fn attach_rm_deletes_on_the_server_or_says_it_did_not() {
     }
     assert!(dir.path().join("notes.txt").exists());
 
-    // Removing something that is not an attachment is an error, not a success.
     let output = run(confed_authed(dir.path(), &["attach", ROOT_FILE, "--rm", "ghost.png"]));
     assert_ne!(exit_code(&output), 0, "a no-op must not exit 0: {}", stdout(&output));
     assert!(stderr(&output).contains("ghost.png"), "stderr: {}", stderr(&output));
@@ -869,7 +837,6 @@ async fn attach_rm_deletes_on_the_server_or_says_it_did_not() {
         "push names the file it uploaded"
     );
 
-    // Without --push the file goes locally and the report says only that.
     let output =
         run(confed_authed(dir.path(), &["attach", ROOT_FILE, "--rm", "diagram.png", "--json"]));
     assert_eq!(exit_code(&output), 0, "stderr: {}", stderr(&output));
@@ -884,12 +851,10 @@ async fn attach_rm_deletes_on_the_server_or_says_it_did_not() {
         "nothing was deleted yet"
     );
 
-    // The dry run names the file the deletion is waiting on.
     let dry = envelope(&run(confed_authed(dir.path(), &["push", "--dry-run", "--json"])), "push");
     let held = dry["result"]["skipped"].to_string();
     assert!(held.contains("diagram.png") && held.contains("--allow-delete"), "{dry}");
 
-    // A plain push reports the refusal rather than exiting clean.
     let value = envelope(&run(confed_authed(dir.path(), &["push", "--json"])), "push");
     assert!(value["result"]["attachments_deleted"].as_array().unwrap().is_empty());
     let blocked = value["result"]["skipped"]
@@ -900,7 +865,6 @@ async fn attach_rm_deletes_on_the_server_or_says_it_did_not() {
         .unwrap_or_else(|| panic!("the refusal is reported: {}", value["result"]));
     assert!(blocked["reason"].as_str().unwrap().contains("--allow-delete"));
 
-    // And `--allow-delete` applies it, as the message said it would.
     let value =
         envelope(&run(confed_authed(dir.path(), &["push", "--allow-delete", "--json"])), "push");
     assert_eq!(
@@ -913,7 +877,6 @@ async fn attach_rm_deletes_on_the_server_or_says_it_did_not() {
         "the request really left the machine"
     );
 
-    // With --push, --rm does the whole job itself.
     assert_eq!(
         exit_code(&run(confed_authed(
             dir.path(),
@@ -990,8 +953,6 @@ async fn pull_adopts_the_files_of_a_workspace_whose_state_was_rebuilt() {
         .expect("the file is still listed");
     assert_eq!(page["state"], json!("untracked"));
 
-    // pull takes every file back on the version it names: the edit is kept,
-    // as a local change, and the other pages are unchanged.
     let output = run(confed_authed(dir.path(), &["pull", "--json"]));
     assert_eq!(exit_code(&output), 0, "{}", stderr(&output));
     let value = envelope(&output, "pull");
@@ -1019,7 +980,6 @@ async fn commands_outside_a_workspace_exit_7_and_say_how_to_fix_it() {
     assert!(error["message"].as_str().unwrap().contains(".state.db"), "{error}");
     assert!(error["hint"].as_str().unwrap().contains("confed init"), "{error}");
 
-    // The human rendering says the same thing on stderr, and prints nothing on stdout.
     let output = run(confed(dir.path(), &["status"]));
     assert_eq!(exit_code(&output), 7);
     assert!(stdout(&output).is_empty(), "errors belong on stderr");
@@ -1031,7 +991,6 @@ async fn commands_outside_a_workspace_exit_7_and_say_how_to_fix_it() {
 async fn a_missing_value_fails_fast_with_exit_2_instead_of_prompting() {
     let dir = tempfile::tempdir().unwrap();
 
-    // No CONFED_TOKEN, no --token, no TTY: this must fail, not wait for input.
     let output = run(confed(dir.path(), &["--json", "whoami"]));
     assert_eq!(exit_code(&output), 2, "stderr: {}", stderr(&output));
 
@@ -1043,12 +1002,10 @@ async fn a_missing_value_fails_fast_with_exit_2_instead_of_prompting() {
     assert!(hint.contains("--token"), "the hint names the flag: {hint}");
     assert!(hint.contains("CONFED_TOKEN"), "the hint names the env var: {hint}");
 
-    // `--non-interactive` without `--json` behaves the same, on stderr.
     let output = run(confed(dir.path(), &["--non-interactive", "whoami"]));
     assert_eq!(exit_code(&output), 2);
     assert!(stderr(&output).contains("CONFED_TOKEN"), "{}", stderr(&output));
 
-    // `init` reports the missing base URL the same way.
     let output = run(confed(dir.path(), &["init", "--json"]));
     assert_eq!(exit_code(&output), 2, "stderr: {}", stderr(&output));
     let value = envelope(&output, "init");
@@ -1131,7 +1088,6 @@ async fn help_and_a_bare_invocation_behave_like_a_normal_cli() {
         assert!(help.contains(command), "`--help` does not mention `{command}`");
     }
 
-    // No subcommand at all is a usage error, and clap says so on stderr.
     let output = run(env::confed_command());
     assert_eq!(exit_code(&output), 2, "a bare invocation is a usage error");
     assert!(stderr(&output).contains("Usage"), "{}", stderr(&output));
@@ -1158,7 +1114,6 @@ async fn the_command_tree_is_printed_for_a_program_with_no_workspace_and_no_netw
         assert!(names.contains(&name), "{name} in {names:?}");
     }
 
-    // One command, read with --select: no script, and no help text to parse.
     let output = run(confed(
         dir.path(),
         &["commands", "admin", "perms", "copy", "--select", "commands.0.flags.*.long"],
@@ -1320,7 +1275,6 @@ async fn status_fetch_warns_about_a_page_it_could_not_read() {
     assert_eq!(exit_code(&init(dir.path(), &server)), 0);
     assert_eq!(exit_code(&run(confed_authed(dir.path(), &["pull"]))), 0);
 
-    // The listing now has a newer version of the root, which will not load.
     Mock::given(method("GET"))
         .and(path("/rest/api/content"))
         .and(query_param("spaceKey", SPACE))
@@ -1353,8 +1307,6 @@ async fn status_fetch_warns_about_a_page_it_could_not_read() {
 
 #[tokio::test]
 async fn version_reports_the_compatibility_contract_and_the_release_notes() {
-    // Deliberately not a workspace: an agent must be able to ask what confed is
-    // before it has one.
     let dir = tempfile::tempdir().unwrap();
 
     let output = run(confed(dir.path(), &["version", "--json"]));
@@ -1367,8 +1319,6 @@ async fn version_reports_the_compatibility_contract_and_the_release_notes() {
     assert!(result["state_schema"].as_u64().unwrap() >= 1);
     assert_eq!(result["changelog"], json!([]), "the notes are printed only on request");
 
-    // --changelog answers from notes compiled into the binary, so it works with
-    // no workspace, no network and no checkout.
     let output = run(confed(dir.path(), &["version", "--changelog", "--json"]));
     assert_eq!(exit_code(&output), 0, "stderr: {}", stderr(&output));
     let value = envelope(&output, "version");
@@ -1377,13 +1327,11 @@ async fn version_reports_the_compatibility_contract_and_the_release_notes() {
     assert!(entry["date"].is_string(), "a released section carries its date");
     assert!(!entry["notes"].as_str().unwrap().is_empty());
 
-    // Nothing has been released after the build being tested.
     let output =
         run(confed(dir.path(), &["version", "--changelog", "--since", env!("CARGO_PKG_VERSION")]));
     assert_eq!(exit_code(&output), 0);
     assert!(stderr(&output).contains("nothing newer"), "{}", stderr(&output));
 
-    // A --since that is not a version is a usage error, not an empty answer.
     let output =
         run(confed(dir.path(), &["version", "--changelog", "--since", "latest", "--json"]));
     assert_eq!(exit_code(&output), 2);
@@ -1402,12 +1350,10 @@ async fn a_hand_written_claude_md_keeps_its_text_through_init_and_doctor_fix() {
     assert!(after_init.starts_with(own), "{after_init}");
     assert!(after_init.contains("# confed workspace"), "the contract is added: {after_init}");
 
-    // The contract is current, so no command warns about it.
     let output = run(confed(dir.path(), &["status", "--json"]));
     let value = envelope(&output, "status");
     assert!(!value["warnings"].to_string().contains("CLAUDE.md"), "{value}");
 
-    // Put back as it was: doctor --fix adds the contract again, and keeps the text.
     std::fs::write(dir.path().join("CLAUDE.md"), own).unwrap();
     let output = run(confed_authed(dir.path(), &["doctor", "--fix", "--json"]));
     envelope(&output, "doctor");
@@ -1415,7 +1361,6 @@ async fn a_hand_written_claude_md_keeps_its_text_through_init_and_doctor_fix() {
     assert!(fixed.starts_with(own), "{fixed}");
     assert_eq!(fixed.matches("# confed workspace").count(), 1, "{fixed}");
 
-    // And a second fix replaces the block, not adds another.
     run(confed_authed(dir.path(), &["doctor", "--fix", "--json"]));
     assert_eq!(read(dir.path(), "CLAUDE.md"), fixed);
 }
@@ -1426,7 +1371,6 @@ async fn doctor_reports_an_agent_contract_written_by_another_confed_and_fixes_it
     let dir = tempfile::tempdir().unwrap();
     assert_eq!(exit_code(&init(dir.path(), &server)), 0);
 
-    // What an upgrade leaves behind: a contract describing an older confed.
     let stale = format!(
         "<!-- confed:agent-docs version=0.0.1 -->\n# confed workspace\n\nrules for {SPACE}\n"
     );
@@ -1500,7 +1444,6 @@ async fn fetch_refreshes_remote_state_without_touching_working_files() {
 
     assert!(!dir.path().join(ROOT_FILE).exists(), "`fetch` must not write page files");
 
-    // The pages are now known but not materialized.
     let value = envelope(&run(confed(dir.path(), &["status", "--json"])), "status");
     assert_eq!(value["result"]["clean"], json!(false));
     for page in value["result"]["pages"].as_array().unwrap() {
@@ -1561,7 +1504,6 @@ async fn confluence_markup_is_saved_and_can_be_diffed() {
     assert_eq!(exit_code(&init(dir.path(), &server)), 0);
     assert_eq!(exit_code(&run(confed_authed(dir.path(), &["pull", "--json"]))), 0);
 
-    // The sidecar holds the markup Confluence stores, not a rendering of it.
     let markup = read(dir.path(), ".Team Handbook/storage.xml");
     assert!(markup.contains('<'), "expected Confluence markup, got: {markup:?}");
 
@@ -1569,7 +1511,6 @@ async fn confluence_markup_is_saved_and_can_be_diffed() {
     content.push_str("\nA sentence added locally.\n");
     std::fs::write(dir.path().join(ROOT_FILE), content).unwrap();
 
-    // The Markdown diff shows Markdown; the markup diff shows tags.
     let markdown = run(confed(dir.path(), &["diff"]));
     assert_eq!(exit_code(&markdown), 0, "stderr: {}", stderr(&markdown));
     let markdown = String::from_utf8_lossy(&markdown.stdout).to_string();
@@ -1600,18 +1541,14 @@ async fn the_credential_store_can_be_switched_from_the_command_line() {
     let value = envelope(&output, "config");
     assert_eq!(value["result"]["credential_store"], json!("sqlite"));
 
-    // Asking twice is a no-op rather than an error.
     let again = run(confed(dir.path(), &["config", "--no-keychain", "--json"]));
     assert_eq!(exit_code(&again), 0);
     assert_eq!(envelope(&again, "config")["result"]["changed"], json!(false));
 
-    // With the credential in the database, ordinary commands still authenticate
-    // without any token in the environment.
     let pull = run(confed(dir.path(), &["pull", "--json"]));
     assert_eq!(exit_code(&pull), 0, "stderr: {}", stderr(&pull));
     assert!(read(dir.path(), ROOT_FILE).contains("Team Handbook"));
 
-    // And the token never appears in output.
     for output in [&output, &again, &pull] {
         let text = format!("{}{}", String::from_utf8_lossy(&output.stdout), stderr(output));
         assert!(!text.contains("pat-token"), "the token leaked into output");
@@ -1648,8 +1585,6 @@ async fn mkdocs_scaffolds_a_site_over_the_workspace() {
     }
     assert!(value["result"]["pages_in_nav"].as_u64().unwrap() >= 1);
 
-    // docs/ points back at the pages rather than copying them, so a pull is
-    // enough to update the site.
     let link = dir.path().join("docs").join(ROOT_FILE);
     assert!(link.symlink_metadata().unwrap().file_type().is_symlink(), "docs/ holds symlinks");
     assert_eq!(
@@ -1658,14 +1593,12 @@ async fn mkdocs_scaffolds_a_site_over_the_workspace() {
         "the link resolves to the real page"
     );
 
-    // The navigation follows confed's hierarchy, and dependencies go through uv.
     let config = read(dir.path(), "mkdocs.yml");
     assert!(config.contains("docs_dir: docs"));
     assert!(config.contains("nav:"));
     assert!(read(dir.path(), "Makefile").contains("$(UV) run mkdocs serve"));
     assert!(read(dir.path(), "pyproject.toml").contains("mkdocs-material"));
 
-    // The build output stays out of git.
     let gitignore = read(dir.path(), ".gitignore");
     for entry in ["site/", ".venv/", "docs/"] {
         assert!(gitignore.contains(entry), "{entry} is not ignored");
@@ -1692,7 +1625,6 @@ async fn mkdocs_refuses_to_replace_a_docs_folder_it_did_not_make() {
     assert_eq!(read(dir.path(), "docs/Style guide.md"), "# Unpushed edit\n");
     assert_eq!(read(dir.path(), "docs/.Style guide/notes.txt"), "kept\n");
 
-    // A docs/ of symlinks, as mkdocs makes it, is rebuilt as before.
     std::fs::remove_dir_all(dir.path().join("docs")).unwrap();
     assert_eq!(exit_code(&run(confed(dir.path(), &["mkdocs", "--json"]))), 0);
     assert_eq!(exit_code(&run(confed(dir.path(), &["mkdocs", "--force", "--json"]))), 0);
@@ -1731,7 +1663,6 @@ async fn an_inline_anchor_must_name_one_place_before_anything_is_sent() {
     assert_eq!(exit_code(&run(confed_authed(dir.path(), &["pull"]))), 0);
     let before = read(dir.path(), ROOT_FILE);
 
-    // "e" occurs many times in "Welcome to the team."
     let output = run(confed_authed(
         dir.path(),
         &["comment", "add", ROOT_FILE, "--anchor", "e", "-m", "x", "--push", "--json"],
@@ -1778,8 +1709,6 @@ async fn an_inline_comment_on_data_center_leaves_the_tree_clean() {
         .mount(&server)
         .await;
 
-    // Before the POST the page is version 3; after it, version 4 with the
-    // selection wrapped in the new marker — what Data Center does.
     let posted = Arc::new(AtomicBool::new(false));
     let seen = posted.clone();
     let wrapped = format!(
@@ -1888,7 +1817,6 @@ async fn page_paths_resolve_from_the_current_directory() {
         stderr(&output)
     );
 
-    // Scopes too: `diff Onboarding.md` from the subdirectory is that page.
     std::fs::write(
         sub.join("Onboarding.md"),
         read(dir.path(), CHILD_FILE).replace("First week checklist.", "Edited."),
@@ -1970,8 +1898,6 @@ async fn rm_previews_and_deletes_only_what_it_names() {
     assert!(dir.path().join(CHILD_FILE).exists(), "a dry run removes nothing");
     assert!(mutations(&server).await.is_empty());
 
-    // Unattended, only --yes confirms: without it nothing is removed, here
-    // or there.
     let output = run(confed_authed(dir.path(), &["rm", CHILD_FILE, "--push", "--json"]));
     assert_eq!(exit_code(&output), 2, "{}", stdout(&output));
     assert!(dir.path().join(CHILD_FILE).exists(), "the file is untouched");
@@ -1987,7 +1913,6 @@ async fn rm_previews_and_deletes_only_what_it_names() {
         "only the named page; the edited root was not pushed"
     );
 
-    // The id still works where the server or the history can answer.
     let local = run(confed_authed(dir.path(), &["log", "--local", CHILD_PAGE, "--json"]));
     assert_eq!(exit_code(&local), 0, "{}", stderr(&local));
     let live = run(confed_authed(dir.path(), &["comment", "list", CHILD_PAGE, "--json"]));
@@ -2032,7 +1957,6 @@ async fn an_anchor_inside_a_raw_table_is_drafted_in_the_sidecar() {
     let pending = dry["result"]["comments_pending"].to_string();
     assert!(pending.contains(anchor), "the dry run lists the draft: {dry}");
 
-    // A multi-line comment cannot be a one-line mark either; it is not squashed.
     let output = run(confed_authed(
         dir.path(),
         &["comment", "add", CHILD_FILE, "--anchor", "Intro.", "-m", "line one\nline two", "--json"],
@@ -2041,8 +1965,6 @@ async fn an_anchor_inside_a_raw_table_is_drafted_in_the_sidecar() {
     let sidecar = read(dir.path(), "Team Handbook/.Onboarding/comments.md");
     assert!(sidecar.contains("line one\nline two"), "{sidecar}");
 }
-
-// ------------------------------------- comments that change on their own ----
 
 /// A space whose root page has one footer comment, which `edited` rewrites the
 /// way the web UI does: the comment gets a new version and text, the page
@@ -2143,7 +2065,6 @@ async fn a_comment_edited_on_the_server_is_pulled_though_its_page_did_not_change
     let sidecar = ".Team Handbook/comments.md";
     assert!(read(dir.path(), sidecar).contains("Фраза 1."));
 
-    // Nothing changed: the search is asked, no page's comments are.
     let reads = comment_reads(&server).await;
     let quiet = run(confed_authed(dir.path(), &["pull", "--json"]));
     assert_eq!(exit_code(&quiet), 0, "stderr: {}", stderr(&quiet));
@@ -2154,7 +2075,6 @@ async fn a_comment_edited_on_the_server_is_pulled_though_its_page_did_not_change
         server.received_requests().await.unwrap().iter().filter(|r| is_comment_search(r)).count();
     assert_eq!(searches, 1, "the first pull fetched everything; the second one asked");
 
-    // The comment is edited in the browser. The page is still version 3.
     edited.store(true, Ordering::SeqCst);
     let output = run(confed_authed(dir.path(), &["pull", "--json"]));
     assert_eq!(exit_code(&output), 0, "stderr: {}", stderr(&output));
@@ -2184,7 +2104,6 @@ async fn a_comment_edited_on_the_server_is_pulled_though_its_page_did_not_change
     let status = envelope(&run(confed_authed(dir.path(), &["status", "--json"])), "status");
     assert_eq!(status["result"]["clean"], json!(true), "a comment is not a page edit: {status}");
 
-    // Naming the page reads its comments whatever the search says.
     for args in [
         &["pull", "--page", ROOT_PAGE, "--json"][..],
         &["pull", "--force", "--page", ROOT_PAGE, "--json"][..],
@@ -2198,7 +2117,6 @@ async fn a_comment_edited_on_the_server_is_pulled_though_its_page_did_not_change
         assert_eq!(comment_reads(&server).await, before + 1, "{args:?}");
     }
 
-    // And so does asking for the comments themselves.
     let before = comment_reads(&server).await;
     let output =
         run(confed_authed(dir.path(), &["comment", "list", ROOT_FILE, "--refresh", "--json"]));
@@ -2291,8 +2209,6 @@ async fn a_refused_reply_is_a_partial_failure() {
     assert!(text.contains("Agreed."), "still queued: {text}");
 }
 
-// ------------------------------------------------------- the rules page ---
-
 /// The top of an agent file: everything above the generated contract.
 fn above_the_contract(file: &str) -> &str {
     file.split("# confed workspace").next().unwrap_or_default()
@@ -2308,7 +2224,6 @@ async fn a_rules_page_heads_both_agent_files_and_unsetting_it_takes_it_out() {
     assert_eq!(exit_code(&run(confed_authed(dir.path(), &["pull"]))), 0);
     let plain = read(dir.path(), "CLAUDE.md");
 
-    // Purely local: no credentials in the environment, nothing sent.
     let output =
         run(confed(dir.path(), &["config", "--set", "rules_page_id", CHILD_PAGE, "--json"]));
     assert_eq!(exit_code(&output), 0, "stderr: {}", stderr(&output));
@@ -2331,7 +2246,6 @@ async fn a_rules_page_heads_both_agent_files_and_unsetting_it_takes_it_out() {
     );
     assert!(above_the_contract(&claude).contains("First week checklist."), "{claude}");
 
-    // The setting reads back, the rest of confed is unbothered, and doctor agrees.
     let value = envelope(
         &run(confed(dir.path(), &["config", "--get", "rules_page_id", "--json"])),
         "config",
@@ -2352,7 +2266,6 @@ async fn a_rules_page_heads_both_agent_files_and_unsetting_it_takes_it_out() {
     assert_eq!(check["status"], json!("pass"), "{check}");
     assert!(check["detail"].as_str().unwrap().contains("\"Onboarding\""), "{check}");
 
-    // A path names the page as well as its id does.
     let output =
         run(confed(dir.path(), &["config", "--set", "rules_page_id", ROOT_FILE, "--json"]));
     let value = envelope(&output, "config");
@@ -2424,11 +2337,9 @@ async fn a_pull_that_changes_the_rules_page_refreshes_the_copy_and_says_so() {
         stdout(&output)
     );
 
-    // Nothing moved on the server: nothing to say.
     let value = envelope(&run(confed_authed(dir.path(), &["pull", "--json"])), "pull");
     assert_eq!(value["warnings"], json!([]), "{value}");
 
-    // An unpushed edit of the working file is not a rule yet.
     let file = dir.path().join(CHILD_FILE);
     let local = std::fs::read_to_string(&file).unwrap();
     std::fs::write(&file, format!("{local}\nA local draft.\n")).unwrap();
@@ -2554,7 +2465,6 @@ async fn choosing_the_rules_page_from_a_list_needs_a_terminal() {
         assert!(text.contains("confed config --set rules_page_id <PAGE ID>"), "{args:?}: {text}");
     }
 
-    // Every other setting still needs its value, and says which.
     let output = run(confed(dir.path(), &["config", "--set", "concurrency", "--json"]));
     assert_eq!(exit_code(&output), 2);
     let value = envelope(&output, "config");
@@ -2563,8 +2473,6 @@ async fn choosing_the_rules_page_from_a_list_needs_a_terminal() {
         "{value}"
     );
 }
-
-// ---------------------------------- attachments that change on their own ----
 
 /// What the root page's attachments are on the server at a point in the story.
 const NOT_ATTACHED: u8 = 0;
@@ -2684,7 +2592,6 @@ async fn a_file_attached_on_the_server_is_pulled_though_its_page_did_not_change(
     };
     assert_eq!(listed(dir.path()), json!([]));
 
-    // Nothing changed: the search is asked, no page's attachments are.
     let reads = attachment_reads(&server).await;
     let quiet = run(confed_authed(dir.path(), &["pull", "--json"]));
     assert_eq!(exit_code(&quiet), 0, "stderr: {}", stderr(&quiet));
@@ -2700,7 +2607,6 @@ async fn a_file_attached_on_the_server_is_pulled_though_its_page_did_not_change(
         .count();
     assert_eq!(searches, 1, "the first pull fetched everything; the second one asked");
 
-    // A file is attached in the browser. The page is still version 3.
     stage.store(ATTACHED, Ordering::SeqCst);
     let output = run(confed_authed(dir.path(), &["pull", "--json"]));
     assert_eq!(exit_code(&output), 0, "stderr: {}", stderr(&output));
@@ -2729,8 +2635,6 @@ async fn a_file_attached_on_the_server_is_pulled_though_its_page_did_not_change(
         "an attachment is not a page edit: {status}"
     );
 
-    // Naming the page lists its attachments whatever the search says, and
-    // downloads nothing it already has.
     for args in [
         &["pull", "--page", ROOT_PAGE, "--json"][..],
         &["pull", "--force", "--page", ROOT_PAGE, "--json"][..],
@@ -2747,8 +2651,6 @@ async fn a_file_attached_on_the_server_is_pulled_though_its_page_did_not_change(
         }
     }
 
-    // The file is deleted in the browser. No search returns what is gone, so
-    // a plain pull cannot know; naming the page finds out.
     stage.store(DELETED, Ordering::SeqCst);
     let value = envelope(&run(confed_authed(dir.path(), &["pull", "--json"])), "pull");
     assert_eq!(value["result"]["updated"], json!([]), "{value}");
@@ -2800,8 +2702,6 @@ async fn a_failed_attachment_search_is_a_warning_not_silence() {
     assert_eq!(value["warnings"].as_array().map(Vec::len), Some(1), "{value}");
 }
 
-// ------------------------------------------------------- cloning, borrowed ---
-
 /// One more space on the server: `get_space` answers for it, and it has no pages.
 async fn mount_space(server: &MockServer, key: &str, name: &str) {
     Mock::given(method("GET"))
@@ -2851,7 +2751,6 @@ async fn mount_space_list(server: &MockServer) {
                 "results": results, "start": start, "limit": 100, "size": 0, "_links": {}
             }))
         })
-        // Below the per-key mocks, which answer `get_space`.
         .with_priority(10)
         .mount(server)
         .await;
@@ -2910,7 +2809,6 @@ async fn clone_root_syncs_only_the_subtree() {
         envelope(&run(confed(&part, &["config", "--get", "scope_root", "--json"])), "config");
     assert_eq!(config["result"]["value"], json!(CHILD_PAGE), "{config}");
 
-    // A stored rate is read back too.
     assert_eq!(exit_code(&run(confed(&part, &["config", "--set", "rate", "2", "--json"]))), 0);
     let config = envelope(&run(confed(&part, &["config", "--get", "rate", "--json"])), "config");
     assert_eq!(config["result"]["value"], json!("2"), "{config}");
@@ -2944,7 +2842,6 @@ async fn clone_from_reuses_the_credential_of_another_workspace() {
     std::fs::create_dir(&first).unwrap();
     assert_eq!(exit_code(&init(&first, &server)), 0);
 
-    // No token, no base URL, no terminal.
     let output =
         run(confed(parent.path(), &["clone", SPACE, "second", "--from", "first", "--json"]));
     assert_eq!(exit_code(&output), 0, "stderr: {}", stderr(&output));
@@ -2956,11 +2853,9 @@ async fn clone_from_reuses_the_credential_of_another_workspace() {
     let second = parent.path().join("second");
     assert!(read(&second, ROOT_FILE).contains("Team Handbook"));
 
-    // The new workspace holds its own copy: it authenticates by itself.
     let pull = run(confed(&second, &["pull", "--json"]));
     assert_eq!(exit_code(&pull), 0, "stderr: {}", stderr(&pull));
 
-    // Without --from nothing is borrowed silently: no terminal, no token, exit 2.
     let third = run(confed(
         parent.path(),
         &["clone", SPACE, "third", "--base-url", &server.uri(), "--json"],
@@ -2991,7 +2886,6 @@ async fn clone_from_refuses_another_instance_or_flavor() {
         assert_no_token(&[&output]);
     }
 
-    // A space URL on another host is the same mistake.
     let output = run(confed(
         parent.path(),
         &["clone", "https://wiki.example.test/display/DOCS", "--from", "first", "--json"],
@@ -2999,7 +2893,6 @@ async fn clone_from_refuses_another_instance_or_flavor() {
     assert_eq!(exit_code(&output), 2, "stderr: {}", stderr(&output));
     assert!(stdout(&output).contains("belongs to"), "{}", stdout(&output));
 
-    // The same instance spelled with a trailing slash is not another one.
     let output = run(confed(
         parent.path(),
         &["clone", SPACE, "second", "--from", "first", "--base-url", &format!("{}/", server.uri())],
@@ -3048,7 +2941,6 @@ async fn clone_all_clones_every_space_and_reports_each() {
     std::fs::create_dir(&docs).unwrap();
     assert_eq!(exit_code(&init(&docs, &server)), 0);
     assert_eq!(exit_code(&run(confed(&docs, &["pull"]))), 0);
-    // Something that is not a workspace is in OPS's way.
     std::fs::create_dir(root.path().join("OPS")).unwrap();
     std::fs::write(root.path().join("OPS/notes.txt"), "mine").unwrap();
 
@@ -3068,7 +2960,6 @@ async fn clone_all_clones_every_space_and_reports_each() {
         assert!(root.path().join("ENG").join(name).exists(), "ENG has no {name}");
     }
 
-    // Run again with --pull: what is cloned is brought up to date.
     let again = run(confed(
         root.path(),
         &["clone", "--all", "--from", SPACE, "--pull", "--exclude", "ops", "--json"],
@@ -3078,7 +2969,6 @@ async fn clone_all_clones_every_space_and_reports_each() {
     assert_eq!(spaces.keys().collect::<Vec<_>>(), ["DOCS", "ENG"]);
     assert!(spaces.values().all(|s| s["status"] == json!("pulled")), "{spaces:?}");
 
-    // --include names spaces of either type; one the server does not list fails.
     let named = run(confed(
         root.path(),
         &["clone", "--all", "--from", SPACE, "--include", "ENG", "--include", "NOPE", "--json"],
@@ -3089,7 +2979,6 @@ async fn clone_all_clones_every_space_and_reports_each() {
     assert_eq!(spaces["NOPE"]["status"], json!("failed"));
     assert_eq!(spaces["NOPE"]["code"], json!("NOT_FOUND"));
 
-    // The human summary says the same.
     let human = run(confed(root.path(), &["clone", "--all", "--from", SPACE, "--exclude", "OPS"]));
     assert_eq!(exit_code(&human), 0, "stderr: {}", stderr(&human));
     let text = stdout(&human);
@@ -3301,7 +3190,6 @@ async fn moving_into_a_folder_keeps_the_name() {
     assert_eq!(value["result"]["title_changed"], json!(false), "{value}");
     assert!(read(dir.path(), "Archive/Onboarding.md").contains("title: Onboarding"));
 
-    // An existing folder without the slash means the same.
     let output =
         run(confed(dir.path(), &["mv", "Archive/Onboarding.md", "Team Handbook", "--json"]));
     assert_eq!(exit_code(&output), 0, "{}", stderr(&output));
@@ -3316,7 +3204,6 @@ async fn local_moves_and_removals_need_no_credentials() {
     let dir = tempfile::tempdir().unwrap();
     assert_eq!(exit_code(&init(dir.path(), &server)), 0);
     assert_eq!(exit_code(&run(confed_authed(dir.path(), &["pull"]))), 0);
-    // No credential left, and nothing listening.
     std::fs::remove_file(dir.path().join(".session.db")).unwrap();
     drop(server);
 
@@ -3341,7 +3228,6 @@ async fn local_moves_and_removals_need_no_credentials() {
         "the next push has a deletion to send: {status}"
     );
 
-    // Attaching a file and drafting a comment only write files too.
     let file = dir.path().join("diagram.txt");
     std::fs::write(&file, "Фраза 1.").unwrap();
     let output = run(confed(dir.path(), &["attach", ROOT_FILE, file.to_str().unwrap(), "--json"]));
@@ -3395,7 +3281,6 @@ async fn ctrl_c_stops_a_pull_between_pages_and_keeps_its_outcome() {
     let server = dc_server().await;
     let dir = tempfile::tempdir().unwrap();
     assert_eq!(exit_code(&init(dir.path(), &server)), 0);
-    // The child page's body is slow, so the Ctrl-C lands while it is read.
     Mock::given(method("GET"))
         .and(path(format!("/rest/api/content/{CHILD_PAGE}")))
         .respond_with({
@@ -3418,7 +3303,6 @@ async fn ctrl_c_stops_a_pull_between_pages_and_keeps_its_outcome() {
     assert_eq!(value["result"]["interrupted"], json!(true), "{value}");
     assert!(value["warnings"].to_string().contains("interrupted"), "{value}");
 
-    // The next pull finishes the job.
     let output = run(confed_authed(dir.path(), &["pull", "--json"]));
     assert_eq!(exit_code(&output), 0, "stderr: {}", stderr(&output));
     assert!(dir.path().join(CHILD_FILE).exists());

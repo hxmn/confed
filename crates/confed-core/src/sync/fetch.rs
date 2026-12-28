@@ -59,8 +59,6 @@ pub fn contained_pages(ws: &Workspace) -> Result<std::collections::HashSet<Strin
         .collect())
 }
 
-// ---------------------------------------------------------------- fetch ----
-
 #[derive(Clone, Debug, Default)]
 pub struct FetchOptions {
     /// Restrict to these page ids; empty means the whole space.
@@ -354,8 +352,6 @@ impl ExtraCheck {
     }
 }
 
-// ----------------------------------------------------------------- pull ----
-
 /// An author as the workspace shows them: by name where the id is a person
 /// it knows (Cloud's account ids), else as the server gave it.
 pub(super) fn author_name(ws: &Workspace, author: Option<String>) -> Option<String> {
@@ -496,9 +492,6 @@ impl SyncEngine {
             summaries.iter().map(|s| s.id.0.clone()).collect();
         if let Some(root) = &scope.root {
             let mut children: HashMap<String, Vec<String>> = HashMap::new();
-            // A page in a folder (whiteboard, database) is under that folder,
-            // and the folder under a page — or another container, or the top:
-            // what each sits under is asked once per container.
             let mut containers: Vec<(String, String)> = Vec::new();
             for s in summaries {
                 let parent = match (&s.parent_id, &s.container_id) {
@@ -571,20 +564,16 @@ impl SyncEngine {
         opts: &FetchOptions,
     ) -> Result<(FetchOutcome, ExtrasRead)> {
         let mut outcome = FetchOutcome::default();
-        // Taken before anything is asked, so nothing that changes while this
-        // fetch runs falls between it and the next one.
+        // Taken first, so nothing falls between two fetches (ADR-0013#d200)
         let started = now();
-        // Losing the cache costs bandwidth, not correctness, so a store that
-        // will not open is a reason to fetch more, not to fail.
+        // A lost cache costs bandwidth, not correctness (ADR-0013#d201)
         let cache = ws.page_store().ok();
         let state = ws.state();
 
         let pending = state.pending_fetches()?;
         outcome.resumed = !pending.is_empty();
 
-        // A page's version says nothing about its attachments or its comments,
-        // so each has a mark of its own: when they were last known to be
-        // current. The cache carries both too, for what is restored from it.
+        // A page's version says nothing of its attachments or comments (SPEC-0001#s53)
         let mut checks = [
             ExtraCheck::new(Extra::Attachments, state, cache.as_ref())?,
             ExtraCheck::new(Extra::Comments, state, cache.as_ref())?,
@@ -592,8 +581,6 @@ impl SyncEngine {
 
         self.progress.stage("Listing pages", None);
         let mut summaries = self.client.list_pages(&self.space).await?;
-        // Cloud names a page's author by account id: the page records the
-        // person's name instead, looked up once per person.
         let authors: Vec<String> = summaries.iter().filter_map(|s| s.author.clone()).collect();
         self.name_authors(ws, authors).await?;
         for summary in &mut summaries {
@@ -603,9 +590,7 @@ impl SyncEngine {
             .iter()
             .filter_map(|s| Some((s.title.clone(), s.container_parent.clone()?)))
             .collect();
-        // Which pages sit in a folder (or whiteboard, database): they list
-        // with no parent page, but are not at the top of the space, and a
-        // page placed beside one would land in its container.
+        // A page in a folder lists with no parent page (SPEC-0001#s54)
         let contained: Vec<&str> = summaries
             .iter()
             .filter(|s| s.container_parent.is_some())
@@ -614,12 +599,8 @@ impl SyncEngine {
         state.set_meta(CONTAINED_PAGES_KEY, &serde_json::to_string(&contained)?)?;
         let mut live: std::collections::HashSet<String> =
             summaries.iter().map(|s| s.id.0.clone()).collect();
-        // A workspace bound to part of the space records only that part:
-        // the rest of the listing is neither stored nor taken for deleted.
         let scope = ws.scope()?;
-        // A tracked page that has left the part — moved out of the root's
-        // subtree, its label taken off — is gone from this workspace, as if
-        // removed: a frozen copy nothing updates would be worse.
+        // A page that left the scope would only be a frozen copy (ADR-0013#d202)
         let mut left_scope: Vec<String> = Vec::new();
         if !scope.is_whole_space() {
             let keep = self.scoped_ids(&scope, &summaries).await?;
@@ -630,18 +611,13 @@ impl SyncEngine {
                 .map(|r| r.page_id)
                 .collect();
             summaries.retain(|s| keep.contains(&s.id.0));
-            // What sits in a folder is said for the pages in scope only.
             outcome.under_containers = summaries
                 .iter()
                 .filter_map(|s| Some((s.title.clone(), s.container_parent.clone()?)))
                 .collect();
         }
 
-        // A page missing from one listing is not yet gone: the listing pages
-        // through a live collection, and a page trashed earlier in the order
-        // between two requests shifts the rest, so one is skipped. Each such
-        // page — there are few — is asked for by itself, and only one the
-        // server says is gone is marked deleted.
+        // A page missing from one listing is not yet gone (ADR-0013#d203)
         let vanished: Vec<String> = state
             .remote_index()?
             .into_iter()
@@ -654,8 +630,7 @@ impl SyncEngine {
             let gone = match self.client.get_page(&PageId::new(&page_id), BodyFormat::Storage).await
             {
                 Ok(page) => {
-                    // Archived too: it leaves the listing of current pages, and a
-                    // fresh clone does not have it.
+                    // An archived page leaves the listing of current pages (SPEC-0001#s55)
                     matches!(
                         page.summary.status,
                         confed_api::PageStatus::Trashed
@@ -665,7 +640,6 @@ impl SyncEngine {
                         && page.summary.space_key != self.space.key)
                 }
                 Err(confed_api::ApiError::NotFound(_)) => true,
-                // Not known to be gone; the next fetch asks again.
                 Err(e) => {
                     tracing::debug!(
                         target: "confed::sync",
@@ -684,9 +658,7 @@ impl SyncEngine {
         for id in &left_scope {
             live.remove(id);
         }
-        // …and more than half of what it tracks is far more likely another
-        // site behind the same URL, or an outage that answers 200, than a
-        // space emptied. Nothing is marked, so the next pull removes nothing.
+        // Losing half a space at once is an outage, not a deletion (ADR-0013#d204)
         if !opts.allow_mass_delete
             && gone_ids.len() >= MASS_DELETE_MIN
             && gone_ids.len() * 2 > tracked
@@ -708,9 +680,7 @@ impl SyncEngine {
             ));
         }
 
-        // What the listing says about every page goes in as one write: a
-        // first fetch of a large space is thousands of rows, and a fetch
-        // stopped halfway leaves the previous listing whole.
+        // One write, so an interrupted fetch keeps the last listing whole (ADR-0013#d205)
         let listed: Result<()> = state.atomically(|state| {
             for summary in &summaries {
                 if !opts.pages.is_empty() && !opts.pages.contains(&summary.id.0) {
@@ -727,8 +697,6 @@ impl SyncEngine {
                     .as_ref()
                     .is_some_and(|r| r.version == summary.version && r.storage_body.is_some());
 
-                // Anything already downloaded at this version is served from the
-                // cache, so the listing above is the only request its body costs.
                 let cached_body = if have_current_body {
                     None
                 } else {
@@ -738,7 +706,6 @@ impl SyncEngine {
                 };
                 let needs_body = !have_current_body && cached_body.is_none();
 
-                // Metadata is cheap and always current after a listing.
                 state.upsert_remote(&RemotePage {
                     page_id: summary.id.0.clone(),
                     title: summary.title.clone(),
@@ -746,7 +713,7 @@ impl SyncEngine {
                     position: summary.position,
                     version: summary.version,
                     status: summary.status.as_str().to_string(),
-                    // A listing without labels (Cloud's) keeps the ones stored.
+                    // Cloud's listing carries no labels (SPEC-0001#s56)
                     labels: summary
                         .labels
                         .clone()
@@ -768,9 +735,6 @@ impl SyncEngine {
 
                 let voucher = if cached_body.is_some() {
                     outcome.from_cache += 1;
-                    // Restore the snapshots taken alongside that body, so a rebuilt
-                    // state database does not have to ask for those either. They are
-                    // exactly as current as the cache says they are.
                     let extras = cache
                         .as_ref()
                         .and_then(|c| c.extras(&summary.id.0, summary.version).ok().flatten());
@@ -785,8 +749,6 @@ impl SyncEngine {
                         None => Voucher::Nobody,
                     }
                 } else if existing.as_ref().is_some_and(|r| r.deleted) {
-                    // A page back in the listing after being gone from it — restored,
-                    // or a restriction lifted — was out of the search's sight meanwhile.
                     Voucher::Nobody
                 } else {
                     Voucher::State
@@ -797,15 +759,13 @@ impl SyncEngine {
                 outcome.unchanged += 1;
             }
 
-            // Pages that vanished from the listing were deleted or trashed.
             for remote in state.remote_index()? {
                 if !remote.deleted && !live.contains(&remote.page_id) {
                     state.mark_remote_deleted(&remote.page_id)?;
                     outcome.deleted_on_remote.push(remote.page_id);
                 }
             }
-            // Nothing is owed for a page that is gone: asking again would fail on
-            // every fetch from here on.
+            // A page that is gone would fail every later fetch (ADR-0013#d206)
             for (id, _) in state.pending_fetches()? {
                 if !live.contains(&id) {
                     state.mark_fetch_done(&id)?;
@@ -815,10 +775,7 @@ impl SyncEngine {
         });
         listed?;
 
-        // Attachments and comments of the pages whose body is current. Adding
-        // or changing either leaves the page's version alone, so the listing
-        // cannot show it: ask the server which pages had one touched since the
-        // mark, and read those again — and every page no mark vouches for.
+        // Attachments and comments leave the page's version alone (SPEC-0001#s57)
         let whole_space = opts.pages.is_empty() && opts.since.is_none();
         let mut reread: BTreeMap<String, Vec<&str>> = BTreeMap::new();
         for check in &mut checks {
@@ -826,7 +783,6 @@ impl SyncEngine {
             let mut again: BTreeSet<&String> = check.uncovered.iter().collect();
             check.checked = whole_space;
             if !opts.pages.is_empty() {
-                // Pages asked for by name are read, not reasoned about.
                 again.extend(&check.covered);
             } else if let (true, Some(mark)) =
                 (whole_space && !check.covered.is_empty(), check.oldest_mark)
@@ -866,8 +822,6 @@ impl SyncEngine {
                 reread.entry(id.clone()).or_default().push(extra.name());
             }
         }
-        // A page queued for its body is queued for everything on it; one
-        // queued for less keeps what it is still owed.
         let queued: HashMap<String, Vec<String>> = state.pending_fetches()?.into_iter().collect();
         for (id, mut needs) in reread {
             let owed = queued.get(&id).map(Vec::as_slice).unwrap_or_default();
@@ -881,8 +835,7 @@ impl SyncEngine {
             }
             state.enqueue_fetch(&id, &needs)?;
         }
-        // Everything these checks found is in the queue, which outlives an
-        // interrupted run, so the marks can move now.
+        // The queue outlives an interrupted run, so the marks can move (ADR-0013#d207)
         for check in checks.iter().filter(|c| c.checked) {
             state.set_meta(check.extra.mark_key(), &started)?;
         }
@@ -896,8 +849,7 @@ impl SyncEngine {
             summaries.iter().map(|s| (s.id.0.clone(), s.title.clone())).collect();
         self.progress.stage("Fetching", Some(work.len()));
         let tally = self.run_fetches(ws, work, &titles).await?;
-        // Pages asked for by name have their labels read too: a label changes
-        // without a new version, so the listing cannot show it.
+        // A label change makes no new version (SPEC-0001#s58)
         if !opts.pages.is_empty() && !tally.interrupted {
             for error in self.refresh_labels(ws, &opts.pages).await? {
                 outcome.failed.push(FailedPage {
@@ -915,8 +867,6 @@ impl SyncEngine {
         outcome.comments_changed = tally.comments_changed;
         outcome.failed.extend(tally.failed);
 
-        // The cache's copies are as current as the state's once nothing is
-        // left in the queue.
         if ws.state().pending_fetches()?.is_empty() {
             if let Ok(cache) = ws.page_store() {
                 for check in checks.iter().filter(|c| c.checked) {
@@ -931,7 +881,6 @@ impl SyncEngine {
         outcome.attachment_check_failed = attachments.failed;
         outcome.comment_check_failed = comments.failed;
         if tally.interrupted {
-            // What was not read stays queued; the next fetch picks it up.
             outcome.interrupted = true;
             self.progress.finish();
             return Ok((outcome, tally.read));
@@ -964,8 +913,7 @@ impl SyncEngine {
             }
         }
         while let Some(result) = inflight.next().await {
-            // Once a stop is asked for, what is in flight is stored and nothing
-            // new is started. What was not read stays queued for the next fetch.
+            // A stop finishes what is in flight and starts nothing new (ADR-0013#d208)
             if !crate::interrupt::requested() {
                 if let Some(item) = work.next() {
                     inflight.push(self.fetch_one(item));
@@ -1005,7 +953,6 @@ impl SyncEngine {
                 Ok((id, Fetched::Extras { attachments, comments })) => {
                     let title = title_of(&id);
                     self.progress.item(&title);
-                    // One transaction for the page, as for a page read whole.
                     let began = ws.state().begin()?;
                     let stored: Result<()> = (|| {
                         let mut read: Vec<&str> = Vec::new();
@@ -1045,8 +992,6 @@ impl SyncEngine {
                             }
                             None => {}
                         }
-                        // Only what was read is settled: whatever failed, and a
-                        // body still waited for, stay in the queue.
                         ws.state().mark_fetched(&id, &read)?;
                         Ok(())
                     })();
@@ -1068,9 +1013,7 @@ impl SyncEngine {
         tally.interrupted = crate::interrupt::requested();
         tally.attachments_changed.sort();
         tally.comments_changed.sort();
-        // A new inline comment puts its marker into the body, on Cloud without
-        // a new version: the base takes it in, or the next push of an edit
-        // anywhere on the page would drop it.
+        // A new inline comment changes Cloud's body without a new version (SPEC-0001#s59)
         for id in &tally.comments_changed {
             if let Err(e) = self.adopt_server_markers(ws, id).await {
                 tracing::warn!(
@@ -1178,8 +1121,6 @@ impl SyncEngine {
         item: FetchWork,
     ) -> std::result::Result<(String, Fetched), (FetchWork, ConfedError)> {
         let page_id = PageId::new(&item.page_id);
-        // A list that cannot be read is reported beside whatever else came
-        // through, in the words the user would get for the request alone.
         let said = |e: confed_api::ApiError| ConfedError::from(e).to_string();
         let attachments = async { self.client.list_attachments(&page_id).await.map_err(said) };
         let comments = async { self.client.list_comments(&page_id).await.map_err(said) };
@@ -1241,8 +1182,7 @@ impl SyncEngine {
             cache.put_body(id, summary.version, &fetched.page.body_storage)?;
         }
 
-        // The body is in. A list that could not be read is still owed, and the
-        // queue is what remembers that for the next fetch.
+        // A list that could not be read stays owed (ADR-0013#d209)
         let mut owed: Vec<&str> = Vec::new();
         match &fetched.attachments {
             Ok(attachments) => {
@@ -1251,7 +1191,6 @@ impl SyncEngine {
             Err(_) => owed.push(Extra::Attachments.name()),
         }
         match &fetched.comments {
-            // The body moved, so every anchor is placed afresh.
             Ok(comments) => {
                 self.store_comments(ws, id, comments, false)?;
             }
@@ -1263,8 +1202,7 @@ impl SyncEngine {
             ws.state().enqueue_fetch(id, &owed)?;
         }
 
-        // The cache takes a snapshot only of what was read: one with a half
-        // missing would restore as "this page has none".
+        // Half a snapshot would restore as "this page has none" (ADR-0013#d210)
         if let Ok(cache) = ws.page_store() {
             match (&fetched.attachments, &fetched.comments) {
                 (Ok(attachments), Ok(comments)) => cache.put_extras(
@@ -1275,8 +1213,6 @@ impl SyncEngine {
                         comments: serde_json::to_string(comments)?,
                     },
                 )?,
-                // The comments already cached are kept beside these, as the
-                // ones in the state are.
                 (Ok(attachments), Err(_)) => cache.put_attachments(
                     id,
                     summary.version,
@@ -1307,9 +1243,7 @@ impl SyncEngine {
         let before = state.page_attachments(id)?;
         let mut after: Vec<AttachmentRecord> = Vec::with_capacity(listed.len());
         for attachment in listed {
-            // The name becomes a path in the sidecar. One that cannot be a
-            // file there is not tracked: it could be neither downloaded nor,
-            // later, safely removed.
+            // A name that cannot be a file is not tracked (ADR-0013#d211)
             if !attachments::is_storable(&attachment.filename) {
                 tracing::warn!(
                     target: "confed::sync",
@@ -1318,9 +1252,7 @@ impl SyncEngine {
                 );
                 continue;
             }
-            // One name, one file: a server that lists a name twice is not
-            // followed into storing two — nor, where file names ignore case,
-            // two names that differ only in it.
+            // Two names differing in case are one file on some systems (ADR-0013#d212)
             let same_file = |a: &AttachmentRecord| {
                 a.filename == attachment.filename
                     || (!attachments::NAMES_ARE_CASE_SENSITIVE
@@ -1338,8 +1270,7 @@ impl SyncEngine {
                 continue;
             }
             let same = before.iter().find(|b| b.attachment_id == attachment.id.0);
-            // A file deleted and attached again is a new attachment under an
-            // old name: the copy in the sidecar is still the old one's.
+            // A re-attached file is new, though its name is not (ADR-0013#d213)
             let known = same.or_else(|| {
                 before.iter().find(|b| {
                     b.filename == attachment.filename
@@ -1361,15 +1292,12 @@ impl SyncEngine {
             });
         }
 
-        // All or nothing: half of this would lose which copies are confed's.
         state.atomically(|state| {
             state.clear_page_attachments(id)?;
             for record in &after {
                 state.upsert_attachment(record)?;
                 state.forget_removed_attachment(id, &record.filename)?;
             }
-            // A name that could never be a file in the sidecar has no copy
-            // there to remove: what it points at is something else's.
             for gone in before.iter().filter(|b| {
                 attachments::is_storable(&b.filename)
                     && !after.iter().any(|a| a.filename == b.filename)
@@ -1424,9 +1352,7 @@ impl SyncEngine {
                 }
             }
         }
-        // A comment whose marker the page as last synced does not have is
-        // not on the page, whatever the server calls it: Cloud says `open`
-        // for a while after a push took its marker away.
+        // Cloud says `open` for a while after its marker is gone (SPEC-0001#s60)
         if let Some(stored) = state.get_page(id)?.map(|p| p.storage_body) {
             for record in &mut after {
                 let Some(mut anchor) = record
@@ -1444,7 +1370,6 @@ impl SyncEngine {
             }
         }
 
-        // Replaced whole or not at all: a half-written set would lose threads.
         state.atomically(|state| {
             state.clear_page_comments(id)?;
             for record in &after {
@@ -1483,8 +1408,6 @@ impl SyncEngine {
     /// those blocks stay as Confluence markup, which is honest and lossless.
     pub(super) async fn resolve_mentioned_users(&self, ws: &mut Workspace) -> Result<()> {
         let mut wanted: Vec<(String, String)> = Vec::new();
-        // People mentioned in page bodies, and in comments: a comment renders
-        // a mention the way the page does.
         let remote = ws.state().all_remote()?;
         let ids: Vec<String> = remote.iter().map(|r| r.page_id.clone()).collect();
         let mut bodies: Vec<String> = remote.into_iter().filter_map(|r| r.storage_body).collect();
@@ -1495,7 +1418,6 @@ impl SyncEngine {
                 bodies.extend(comment.body_storage);
             }
         }
-        // Comment authors, by name, as page authors are.
         self.name_authors(ws, authors).await?;
         for body in &bodies {
             for (attr, id) in confed_converter::user_references(body) {

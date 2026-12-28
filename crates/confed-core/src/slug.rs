@@ -25,8 +25,7 @@ pub fn slugify(title: &str) -> String {
     let mut out = String::with_capacity(normalized.len());
     let mut pending_space = false;
     for ch in normalized.chars() {
-        // Whitespace is tested first: newlines and tabs are also control
-        // characters, and they should collapse into a space rather than a dash.
+        // Newlines and tabs are control characters too, but become spaces (ADR-0013#d188)
         let mapped = if ch.is_whitespace() {
             pending_space = true;
             continue;
@@ -42,8 +41,7 @@ pub fn slugify(title: &str) -> String {
         out.push(mapped);
     }
 
-    // A leading dot would hide the file (and collide with the sidecar convention);
-    // trailing dots and spaces are invalid on Windows.
+    // Leading dots hide a file; trailing dots and spaces break Windows (ADR-0013#d189)
     let mut slug = out.trim().trim_start_matches('.').trim().to_string();
     while slug.ends_with('.') || slug.ends_with(' ') {
         slug.pop();
@@ -54,8 +52,7 @@ pub fn slugify(title: &str) -> String {
     if slug.is_empty() {
         return "untitled".to_string();
     }
-    // Windows reserves a device name with any extension too: `CON.txt` is
-    // the console as much as `CON` is.
+    // Windows reserves device names with any extension (ADR-0013#d190)
     let (stem, rest) = slug.split_at(slug.find('.').unwrap_or(slug.len()));
     if RESERVED.iter().any(|r| r.eq_ignore_ascii_case(stem.trim_end())) {
         return format!("{}-page{rest}", stem.trim_end());
@@ -173,7 +170,6 @@ mod tests {
         assert_eq!(slugify("trailing dots..."), "trailing dots");
         assert_eq!(slugify("trailing space "), "trailing space");
         assert_eq!(slugify("CON"), "CON-page");
-        // …with any extension, too.
         assert_eq!(slugify("CON.txt"), "CON-page.txt");
         assert_eq!(slugify("aux.tar.gz"), "aux-page.tar.gz");
         assert_eq!(slugify("Com1.md"), "Com1-page.md");
@@ -207,7 +203,6 @@ mod tests {
         let mut alloc = SlugAllocator::new();
         assert_eq!(alloc.allocate("Plan", "163841"), "Plan");
         assert_eq!(alloc.allocate("Plan", "163842"), "Plan~163842");
-        // Same page asking again keeps its name.
         assert_eq!(alloc.allocate("Plan", "163841"), "Plan");
 
         let mut again = SlugAllocator::new();

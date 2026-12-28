@@ -161,8 +161,6 @@ pub async fn push(
         return Ok(output);
     }
 
-    // A space whose plan was refused is not pushed, but it is not left out
-    // either: it stays in the report with its errors, and the exit follows it.
     let (refused, planned): (Vec<_>, Vec<_>) = planned.into_iter().partition(|run| {
         let pushed = with_work.iter().any(|m| m.space_key == run.member.space_key);
         !pushed
@@ -172,7 +170,6 @@ pub async fn push(
                 .map_or(true, |o| !matches!(o.exit, ExitCode::Ok | ExitCode::Differences))
     });
 
-    // Show it all, then ask — or be told.
     let mut preview = report(ctx, planned, json!({ "dry_run": true }));
     for run in &refused {
         preview.human.push_str(&format!(
@@ -223,7 +220,6 @@ pub async fn doctor(
     let mut checks: Vec<Check> = Vec::new();
     checks.push(Check::pass("instance root", root.display().to_string()));
 
-    // --- the root's own files -------------------------------------------
     let gitignore = std::fs::read_to_string(root.join(".gitignore")).unwrap_or_default();
     let missing: Vec<&str> = instance::IGNORED_PATTERNS
         .iter()
@@ -288,7 +284,6 @@ pub async fn doctor(
         ));
     }
 
-    // --- every member --------------------------------------------------
     let mut spaces: BTreeMap<String, confed_core::workspace::Workspace> = BTreeMap::new();
     for member in instance.members()? {
         match instance.open_workspace(&member) {
@@ -341,7 +336,6 @@ pub async fn doctor(
             .push(Check::fail("journal", format!("{list}; `confed instance resume` finishes it")));
     }
 
-    // --- the server: where each tracked page really is ------------------
     let clients = connection.map(|c| c.clients(ctx)).transpose()?;
     if let Some(client) = clients.as_ref().map(|c| &c.shared) {
         if args.probe_move {
@@ -397,8 +391,6 @@ pub async fn doctor(
     let root_report = doctor::report(ctx, checks);
     let failed = root_report.exit != ExitCode::Ok;
 
-    // --- and `doctor` in each space ---------------------------------------
-    // The probe is asked once, in the root; never in every space.
     let single = DoctorArgs { fix: args.fix, offline: args.offline, probe_move: false };
     let single = &single;
     let runs = each_space(ctx, &instance, &members, clients.as_ref(), |mut child| async move {

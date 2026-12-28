@@ -57,7 +57,7 @@ pub fn resolve_under_base(base: &Url, link: &str) -> ApiResult<Url> {
     if prefix.is_empty() || joined.path().starts_with(prefix) {
         return Ok(joined);
     }
-    // The link dropped the context path (`/wiki`, `/confluence`, …); put it back.
+    // Download links can omit the context path (SPEC-0001#s11)
     Ok(base.join(link.trim_start_matches('/'))?)
 }
 
@@ -161,8 +161,6 @@ mod tests {
         assert_eq!(space_key_from_display_url(""), None);
     }
 }
-
-// ------------------------------------------------------- space creation ---
 
 /// What a refusal to create a space says, in the server's words: the
 /// validation messages Data Center lists (`data.errors[].message.translation`),
