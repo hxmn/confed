@@ -50,7 +50,7 @@ test-sync:
 test-cli:
 	$(CARGO) test -p confed --test cli
 
-## test-live-cloud: the live Cloud tests, one at a time (needs CONFED_LIVE_CLOUD_*; docs/testing-live.md)
+## test-live-cloud: the live Cloud tests, one at a time (needs CONFED_LIVE_CLOUD_*; docs/scenarios/SCENARIO-0001-live-cloud.md)
 test-live-cloud:
 	$(CARGO) test -p confed-cloud --test live -- --ignored --test-threads=1 --nocapture
 	$(CARGO) test -p confed --test 'live_*' -- --ignored --test-threads=1 --nocapture

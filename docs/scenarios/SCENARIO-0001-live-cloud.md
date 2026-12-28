@@ -1,4 +1,4 @@
-# Testing against a live Confluence Cloud site
+# SCENARIO-0001: A live Confluence Cloud site
 
 confed's offline suite tests `confed-cloud` against fixtures and a mock we wrote. The live
 suite checks those against Atlassian's real servers. It runs **locally**, by hand — before

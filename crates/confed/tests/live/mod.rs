@@ -1,4 +1,4 @@
-//! The harness the live Cloud tests share (`docs/testing-live.md`): the site
+//! The harness the live Cloud tests share (`docs/scenarios/SCENARIO-0001-live-cloud.md`): the site
 //! named in `CONFED_LIVE_CLOUD_*`, a raw-HTTP checker that is not confed, a
 //! `CFT…` space per test that is deleted when the test ends, and confed run
 //! against it. Each `live_*.rs` test file uses what it needs of it.
@@ -43,7 +43,7 @@ pub fn site() -> Option<Site> {
         _ => {
             eprintln!(
                 "skipped: set CONFED_LIVE_CLOUD_URL, CONFED_LIVE_CLOUD_USER and \
-                 CONFED_LIVE_CLOUD_TOKEN to run the live Cloud tests (docs/testing-live.md)"
+                 CONFED_LIVE_CLOUD_TOKEN to run the live Cloud tests (docs/scenarios/SCENARIO-0001-live-cloud.md)"
             );
             None
         }

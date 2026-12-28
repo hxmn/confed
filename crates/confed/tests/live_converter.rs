@@ -5,7 +5,7 @@
 //! edit of the paragraph they are in.
 //!
 //! `#[ignore]`d and skipped unless `CONFED_LIVE_CLOUD_*` names the site; see
-//! `docs/testing-live.md`.
+//! `docs/scenarios/SCENARIO-0001-live-cloud.md`.
 
 mod env;
 mod live;

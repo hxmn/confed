@@ -8,7 +8,7 @@
 //! - `CONFED_LIVE_CLOUD_USER` — the test account's e-mail
 //! - `CONFED_LIVE_CLOUD_TOKEN` — its classic API token
 //!
-//! See `docs/testing-live.md`. The site is a throwaway one: nothing about it —
+//! See `docs/scenarios/SCENARIO-0001-live-cloud.md`. The site is a throwaway one: nothing about it —
 //! hostname, account ids, page ids — goes into the repository, an issue or a
 //! log that leaves the machine (`AGENTS.md`). Every space a test makes has a
 //! key starting with [`PREFIX`], and is deleted when the test ends, also when
@@ -37,7 +37,7 @@ async fn whoami_space_clone_and_teardown() {
     assert_ne!(
         code(&out),
         3,
-        "the token was refused (expired or revoked?): rotate it, as docs/testing-live.md \
+        "the token was refused (expired or revoked?): rotate it, as docs/scenarios/SCENARIO-0001-live-cloud.md \
          says\n{}",
         stderr(&out)
     );

@@ -103,7 +103,7 @@ does not document; tested on 9.x.
 ³ Cloud accounts belong to the Atlassian organization: admin.atlassian.com manages them.
 
 Confluence Cloud last verified against a live site: **2026-12-01** (`make test-live-cloud`,
-[docs/testing-live.md](https://github.com/hxmn/confed/blob/main/docs/testing-live.md)).
+[docs/scenarios/SCENARIO-0001-live-cloud.md](https://github.com/hxmn/confed/blob/main/docs/scenarios/SCENARIO-0001-live-cloud.md)).
 
 ## 🤖 Built for AI agents
 
@@ -235,7 +235,7 @@ whose managed block was hand-edited. Details in [docs/format.md](https://github.
 - [Troubleshooting](https://github.com/hxmn/confed/blob/main/docs/troubleshooting.md) — symptoms, causes, fixes
 
 Design documents live in [docs/design](https://github.com/hxmn/confed/blob/main/docs/design/01-architecture.md), and the
-implementation plan in [docs/plan](https://github.com/hxmn/confed/blob/main/docs/plan/README.md).
+implementation plans in [docs/plans](https://github.com/hxmn/confed/blob/main/docs/plans/README.md).
 
 ## 🛠️ Development
 

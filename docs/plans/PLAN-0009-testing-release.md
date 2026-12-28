@@ -1,7 +1,7 @@
 # Phase 09 — Testing Hardening & Release
 
-> **Archived 2026-12-05 — history, not a to-do list.** Partly done, partly superseded. `MockClient` replaced the `MockConfluence` crate; `.github/workflows/release.yml` replaced cargo-dist (7 targets, musl included, SHA-256 sums); v0.1.0 shipped on 2026-08-30; cargo-deny and cargo-audit run in CI; the sync state machine has a proptest; the Cloud live suite exists (`docs/testing-live.md`). What is still wanted is in the backlog: coverage, benchmarks, a Data Center live suite, crates.io publishing.
-> Open work lives in [the plan's backlog](../README.md#open-work).
+> **Archived 2026-12-05 — history, not a to-do list.** Partly done, partly superseded. `MockClient` replaced the `MockConfluence` crate; `.github/workflows/release.yml` replaced cargo-dist (7 targets, musl included, SHA-256 sums); v0.1.0 shipped on 2026-08-30; cargo-deny and cargo-audit run in CI; the sync state machine has a proptest; the Cloud live suite exists (`docs/scenarios/SCENARIO-0001-live-cloud.md`). What is still wanted is in the backlog: coverage, benchmarks, a Data Center live suite, crates.io publishing.
+> Open work lives in [the backlog](../backlog/).
 
 Depends on: all previous phases (earlier phases carry their own tests; this phase is the
 cross-cutting harness + shipping).
@@ -15,7 +15,7 @@ Milestone: v0.1.0 tagged with CI matrix green, e2e suite, packaged binaries.
   - **Accept:** 10k-case run green in CI (reduced case count on PRs, full nightly).
 - [ ] Converter nightly fuzz (from 03) + corpus growth process documented (how to add a failing real-world page as a fixture, sanitized).
   - **Accept:** nightly workflow exists; corpus doc in `confed-convert/README`.
-- [x] Optional live-instance smoke suite (feature-gated, `CONFED_E2E_URL/TOKEN` env): init/pull/edit/push/rollback against a real Cloud sandbox and DC-in-Docker; manual/scheduled trigger only. — Cloud: `make test-live-cloud` (#110, run by hand, locally; `docs/testing-live.md`). DC-in-Docker not done.
+- [x] Optional live-instance smoke suite (feature-gated, `CONFED_E2E_URL/TOKEN` env): init/pull/edit/push/rollback against a real Cloud sandbox and DC-in-Docker; manual/scheduled trigger only. — Cloud: `make test-live-cloud` (#110, run by hand, locally; `docs/scenarios/SCENARIO-0001-live-cloud.md`). DC-in-Docker not done.
   - **Accept:** documented runbook; suite passes against both at least once, logged in PR.
 
 ## Quality gates & CI matrix
@@ -40,4 +40,4 @@ Milestone: v0.1.0 tagged with CI matrix green, e2e suite, packaged binaries.
 
 ## Milestone check
 
-- [ ] All phase milestones ✅ in `docs/plan/README.md`; v0.1.0 published; post-release doctor telemetry-free sanity checklist archived.
+- [ ] All phase milestones ✅ in `docs/plans/README.md`; v0.1.0 published; post-release doctor telemetry-free sanity checklist archived.

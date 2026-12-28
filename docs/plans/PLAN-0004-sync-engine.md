@@ -1,7 +1,7 @@
 # Phase 04 — Sync Engine
 
 > **Archived 2026-12-05 — history, not a to-do list.** Done. `--stream` is `--progress jsonl`; `diff --fetch` was never added (`diff --version N` was). The scenario suite has grown from 18 tests to well over a hundred.
-> Open work lives in [the plan's backlog](../README.md#open-work).
+> Open work lives in [the backlog](../backlog/).
 
 Depends on: 02 (clients), 03 (converter). Enables: 05.
 Milestone: `fetch` / `pull` / `status` / `diff` / `resolve` fully working end-to-end

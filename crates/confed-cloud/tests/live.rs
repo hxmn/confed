@@ -3,7 +3,7 @@
 //!
 //! `#[ignore]`d, and skipped with a printed reason unless the site is named in
 //! `CONFED_LIVE_CLOUD_URL`, `CONFED_LIVE_CLOUD_USER` and
-//! `CONFED_LIVE_CLOUD_TOKEN` (`docs/testing-live.md`); `make test-live-cloud`
+//! `CONFED_LIVE_CLOUD_TOKEN` (`docs/scenarios/SCENARIO-0001-live-cloud.md`); `make test-live-cloud`
 //! runs them. Everything is made in a `CFT*` space of the test's own, deleted
 //! when the test ends, also on a panic. Nothing about the site — host, ids,
 //! names — is printed beyond what an assertion needs.
@@ -35,7 +35,7 @@ fn site() -> Option<Site> {
         _ => {
             eprintln!(
                 "skipped: set CONFED_LIVE_CLOUD_URL, CONFED_LIVE_CLOUD_USER and \
-                 CONFED_LIVE_CLOUD_TOKEN to run the live Cloud tests (docs/testing-live.md)"
+                 CONFED_LIVE_CLOUD_TOKEN to run the live Cloud tests (docs/scenarios/SCENARIO-0001-live-cloud.md)"
             );
             None
         }

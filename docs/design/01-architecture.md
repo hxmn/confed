@@ -131,7 +131,7 @@ operations fail with exit code `9 UNSUPPORTED` and a message naming the flavor g
 
 **Format decision**: even on Cloud we fetch and push `storage` format, not ADF. One
 converter, one merge base representation, and DC parity. ADF is revisited in
-[05-open-questions](05-open-questions.md#q7).
+[ADR-0007](../adrs/ADR-0007-editing-existing-comments.md).
 
 ### HTTP stack (shared)
 

@@ -6,7 +6,7 @@
 //! Every group a test makes is named `cft-live-…` and deleted, through the
 //! raw-HTTP checker rather than confed, when the test ends — also when it
 //! fails. `#[ignore]`d and skipped unless `CONFED_LIVE_CLOUD_*` names the
-//! site; see `docs/testing-live.md`.
+//! site; see `docs/scenarios/SCENARIO-0001-live-cloud.md`.
 
 mod env;
 mod live;

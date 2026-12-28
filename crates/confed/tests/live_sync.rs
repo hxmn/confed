@@ -4,7 +4,7 @@
 //! and archived pages.
 //!
 //! `#[ignore]`d and skipped unless `CONFED_LIVE_CLOUD_*` names the site; see
-//! `docs/testing-live.md`. "Someone else" is the same account acting through
+//! `docs/scenarios/SCENARIO-0001-live-cloud.md`. "Someone else" is the same account acting through
 //! [`Raw`], and every assertion about the server is made through it.
 
 mod env;
