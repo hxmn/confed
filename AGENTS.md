@@ -2,6 +2,12 @@
 
 Rules for anyone — human or agent — changing this repository.
 
+## Conventions
+
+[`docs/CONVENTIONS.md`](docs/CONVENTIONS.md) says how code, comments, commits, the Makefile
+and the docs are written here. `make check` enforces what a script can; run it before every
+commit.
+
 ## Never commit personal, company or project information
 
 This repository is public. confed is developed and tested against real Confluence

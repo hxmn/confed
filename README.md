@@ -241,7 +241,10 @@ implementation plans in [docs/plans](https://github.com/hxmn/confed/blob/main/do
 
 ```bash
 make            # list the available tasks
-make test       # unit, wiremock and scenario tests
+make setup      # install what development needs
+make check      # formatting, lints and conventions, before every commit
+make test       # the fast unit tests
+make e2e        # the end-to-end tests, against mocked servers
 make ci         # what a release is checked with — run it before you push
 ```
 

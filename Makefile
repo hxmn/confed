@@ -13,6 +13,23 @@ CLIPPY_FLAGS ?= -D warnings
 
 .DEFAULT_GOAL := help
 
+# Every file in a crate's tests/ belongs to one of these three; `make conventions`
+# checks that none is left out.
+UNIT_TESTS = http cloud dc corpus deep generated golden property roundtrip interrupt sync_properties
+E2E_TESTS  = cli admin instance sync_scenarios cross_space
+LIVE_TESTS = live live_admin live_cloud live_comments live_converter live_instance live_sync
+
+# ------------------------------------------------------------------- setup --
+
+## setup: install what development needs
+setup:
+	rustup component add rustfmt clippy
+	@command -v uv >/dev/null \
+		|| { echo "uv is not installed: https://docs.astral.sh/uv/"; exit 127; }
+	uv python install 3.15
+	@command -v cargo-audit >/dev/null || $(CARGO) install --locked cargo-audit
+	@command -v cargo-deny >/dev/null || $(CARGO) install --locked cargo-deny
+
 # ---------------------------------------------------------------- building --
 
 ## build: compile the workspace in debug mode
@@ -23,9 +40,10 @@ build:
 release:
 	$(CARGO) build --workspace --release
 
-## install: install confed from this checkout
+## install: install confed from this checkout, with completions for your shell
 install:
 	$(CARGO) install --path crates/$(BIN) --locked
+	scripts/install_completions.py
 
 ## run: run confed; pass arguments with ARGS, e.g. `make run ARGS="status --json"`
 run:
@@ -33,9 +51,25 @@ run:
 
 # ----------------------------------------------------------------- testing --
 
-## test: run the whole test suite
+## test: the fast unit tests
 test:
-	$(CARGO) test --workspace
+	$(CARGO) test --workspace --lib --bins
+
+## test-all: every unit test, with each crate's own tests and the doc tests
+test-all:
+	$(CARGO) test --workspace --lib --bins $(UNIT_TESTS:%=--test %)
+	$(CARGO) test --workspace --doc
+
+## e2e: the end-to-end tests, against mocked servers
+e2e:
+	$(CARGO) test --workspace $(E2E_TESTS:%=--test %)
+
+## e2e-all: every end-to-end test, with the scale and live ones (live needs CONFED_LIVE_CLOUD_*)
+e2e-all: e2e test-scale test-live-cloud
+
+## test-scale: time a status over thousands of pages
+test-scale:
+	$(CARGO) test -p confed-core --test scale -- --ignored --nocapture
 
 ## test-one: run tests matching NAME, e.g. `make test-one NAME=reanchor`
 test-one:
@@ -61,12 +95,12 @@ live-sweep:
 
 # ------------------------------------------------------------- correctness --
 
-## fmt: format the workspace
-fmt:
+## format: format the workspace
+format:
 	$(CARGO) fmt --all
 
-## fmt-check: fail if anything is unformatted (what CI runs)
-fmt-check:
+## format-check: fail if anything is unformatted (what CI runs)
+format-check:
 	$(CARGO) fmt --all --check
 
 ## lint: clippy over every target, warnings denied
@@ -77,13 +111,20 @@ lint:
 lint-fix:
 	$(CARGO) clippy --fix --workspace --all-targets --allow-dirty -- $(CLIPPY_FLAGS)
 
-## doc: build the API documentation
-doc:
+## docs-build: build the API documentation
+docs-build:
 	$(CARGO) doc --workspace --no-deps
 
-## doc-open: build the API documentation and open it
-doc-open:
-	$(CARGO) doc --workspace --no-deps --open
+## docs: build the API documentation and open it if there is a browser
+docs: docs-build
+	scripts/open_docs.py
+
+## conventions: check the repository against docs/CONVENTIONS.md
+conventions:
+	scripts/check_conventions.py
+
+## check: the pre-commit checks
+check: format-check lint conventions
 
 ## changelog: copy CHANGELOG.md into the confed-cli crate, which compiles it in
 changelog:
@@ -120,7 +161,7 @@ deny:
 	$(CARGO) deny check
 
 ## ci: what a release is checked with; run it before pushing
-ci: fmt-check lint doc test
+ci: check docs-build test-all e2e
 	@echo 'ok — a release is also checked with "make msrv", "make audit" and "make deny"'
 
 # ----------------------------------------------------------------- tidying --
@@ -143,10 +184,10 @@ update:
 help:
 	@echo "confed — development tasks"
 	@echo
-	@sed -n 's/^## \([a-z-]*\): \(.*\)/  \1\t\2/p' $(MAKEFILE_LIST) | expand -t 16
+	@sed -n 's/^## \([a-z0-9-]*\): \(.*\)/  \1\t\2/p' $(MAKEFILE_LIST) | expand -t 16
 	@echo
 	@echo "Variables: CARGO=$(CARGO)  MSRV=$(MSRV)  ARGS (for make run)  NAME (for make test-one)"
 
-.PHONY: build release install run test test-one test-sync test-cli test-live-cloud live-sweep \
-        fmt fmt-check lint lint-fix doc doc-open changelog msrv audit deny fuzz ci \
-        clean clean-cache update help
+.PHONY: setup build release install run test test-all e2e e2e-all test-scale test-one test-sync \
+        test-cli test-live-cloud live-sweep format format-check lint lint-fix docs docs-build \
+        conventions check changelog msrv audit deny fuzz ci clean clean-cache update help
