@@ -1,15 +1,13 @@
 //! Scanning the working tree and deriving each page's sync status.
 //!
-//! Status is a pure function of three things confed already has: the hash of the
-//! working file, the base record in `.state.db`, and the last fetched remote
-//! version. Nothing here touches the network, so `status` and `diff` work
-//! offline.
+//! A status compares three things confed already has: the working file, the base in
+//! `.state.db`, and what the last fetch saw. Nothing here touches the network.
 
 use crate::error::Result;
-use crate::frontmatter::{self, MarkdownFile, Tampering};
+use crate::frontmatter::{self, Frontmatter, Managed, MarkdownFile, Tampering};
 use crate::state::{PageRecord, RemotePage, SyncState};
 use crate::workspace::Workspace;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use walkdir::WalkDir;
 
 /// Generated files that live in a workspace but are not pages.
@@ -42,6 +40,8 @@ pub enum PageState {
 }
 
 impl PageState {
+    /// The stable name of the state, as `--json` prints it (`local_new`).
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             PageState::Unchanged => "unchanged",
@@ -57,7 +57,8 @@ impl PageState {
         }
     }
 
-    /// Single-letter code for `status --short`, in the spirit of `git status`.
+    /// Single-letter code for `status --short`.
+    #[must_use]
     pub fn short_code(self) -> char {
         match self {
             PageState::Unchanged => ' ',
@@ -74,6 +75,7 @@ impl PageState {
     }
 
     /// True when `push` has something to send.
+    #[must_use]
     pub fn has_local_work(self) -> bool {
         matches!(
             self,
@@ -85,6 +87,7 @@ impl PageState {
     }
 
     /// True when `pull` has something to write.
+    #[must_use]
     pub fn has_remote_work(self) -> bool {
         matches!(
             self,
@@ -99,28 +102,43 @@ impl PageState {
 /// Which writable fields differ from the base record.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FieldChanges {
+    /// The page was renamed.
     pub title: bool,
+    /// The set of labels differs.
     pub labels: bool,
+    /// The page was given another parent.
     pub parent: bool,
 }
 
 impl FieldChanges {
+    /// Whether anything differs.
+    #[must_use]
     pub fn any(self) -> bool {
         self.title || self.labels || self.parent
     }
 }
 
+/// Where one page stands, and why.
 #[derive(Clone, Debug)]
 pub struct PageStatus {
+    /// The page's id on the server, `None` for a new page.
     pub page_id: Option<String>,
-    /// Workspace-relative path of the Markdown file.
+    /// The Markdown file's path relative to the workspace root. For a page with no file
+    /// yet, the path pull will give it.
     pub path: String,
+    /// The title: the file's where there is one, the server's otherwise.
     pub title: String,
+    /// The state that follows from everything below.
     pub state: PageState,
+    /// The version the file came from, `None` without a base record.
     pub base_version: Option<u32>,
+    /// The version fetch last saw, `None` when it never saw the page.
     pub remote_version: Option<u32>,
+    /// Whether the content differs from the base; true for a file with no base.
     pub local_dirty: bool,
+    /// Whether the server has a newer version, or other labels.
     pub remote_ahead: bool,
+    /// The writable fields that differ from the base.
     pub field_changes: FieldChanges,
     /// Set when the file moved since the last sync (base recorded another path).
     pub moved_from: Option<String>,
@@ -131,6 +149,8 @@ pub struct PageStatus {
 }
 
 impl PageStatus {
+    /// Whether nothing is to be done and nothing was tampered with.
+    #[must_use]
     pub fn is_clean(&self) -> bool {
         self.state == PageState::Unchanged && self.tampering.is_empty()
     }
@@ -139,6 +159,7 @@ impl PageStatus {
 /// Everything a scan found.
 #[derive(Clone, Debug, Default)]
 pub struct Scan {
+    /// The status of every page, ordered by path, pages with no file yet last.
     pub pages: Vec<PageStatus>,
     /// `.md` files that are not confed pages (no frontmatter).
     pub untracked_files: Vec<String>,
@@ -147,24 +168,31 @@ pub struct Scan {
 }
 
 impl Scan {
+    /// Whether every page is clean and every file could be read.
     pub fn is_clean(&self) -> bool {
         self.pages.iter().all(PageStatus::is_clean) && self.unreadable.is_empty()
     }
 
+    /// The pages in one state.
     pub fn by_state(&self, state: PageState) -> impl Iterator<Item = &PageStatus> {
         self.pages.iter().filter(move |p| p.state == state)
     }
 
+    /// The pages with a merge conflict to resolve.
     pub fn conflicted(&self) -> impl Iterator<Item = &PageStatus> {
         self.by_state(PageState::Conflicted)
     }
 
+    /// The status of the page with this id.
+    #[must_use]
     pub fn find(&self, page_id: &str) -> Option<&PageStatus> {
         self.pages
             .iter()
             .find(|p| p.page_id.as_deref() == Some(page_id))
     }
 
+    /// The status of the page at this path, relative to the workspace root.
+    #[must_use]
     pub fn find_path(&self, path: &str) -> Option<&PageStatus> {
         self.pages.iter().find(|p| p.path == path)
     }
@@ -173,12 +201,20 @@ impl Scan {
 /// One parsed working file.
 #[derive(Clone, Debug)]
 pub struct LocalFile {
+    /// Its path relative to the workspace root.
     pub path: String,
+    /// What is in it.
     pub file: MarkdownFile,
+    /// [`MarkdownFile::content_hash`] of `file`.
     pub content_hash: String,
 }
 
-/// Read every page file in the workspace.
+/// Read every page file in the workspace, ordered by path. The [`Scan`] returned beside
+/// them has no statuses yet, only the files that are not pages or could not be read.
+///
+/// # Errors
+///
+/// Fails for no file: one that cannot be read or parsed is listed in the scan.
 pub fn read_working_files(ws: &Workspace) -> Result<(Vec<LocalFile>, Scan)> {
     let mut files = Vec::new();
     let mut scan = Scan::default();
@@ -186,7 +222,6 @@ pub fn read_working_files(ws: &Workspace) -> Result<(Vec<LocalFile>, Scan)> {
     for entry in WalkDir::new(ws.root())
         .into_iter()
         .filter_entry(|e| {
-            // Skip hidden directories: sidecars, .git, and confed's own state.
             let name = e.file_name().to_string_lossy();
             e.depth() == 0 || !name.starts_with('.')
         })
@@ -236,8 +271,8 @@ pub fn read_working_files(ws: &Workspace) -> Result<(Vec<LocalFile>, Scan)> {
     Ok((files, scan))
 }
 
-/// Two label sets are the same whatever their order and case: Confluence
-/// stores a label lowercase.
+/// Whether two sets of labels are the same, whatever their order and case.
+#[must_use]
 pub fn same_labels(a: &[String], b: &[String]) -> bool {
     let norm = |labels: &[String]| -> std::collections::BTreeSet<String> {
         labels.iter().map(|l| l.trim().to_lowercase()).collect()
@@ -257,144 +292,25 @@ pub fn compute_status(
     let remote_by_id: HashMap<&str, &RemotePage> =
         remote.iter().map(|p| (p.page_id.as_str(), p)).collect();
 
-    // BTreeMap keeps the output ordered by path without a later sort.
     let mut out: BTreeMap<String, PageStatus> = BTreeMap::new();
-    let mut seen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut seen_ids: HashSet<String> = HashSet::new();
 
     for local in files {
-        let Some(page_id) = local.file.frontmatter.page_id() else {
-            out.insert(
-                local.path.clone(),
-                PageStatus {
-                    page_id: None,
-                    path: local.path.clone(),
-                    title: local.file.frontmatter.title.clone(),
-                    state: PageState::LocalNew,
-                    base_version: None,
-                    remote_version: None,
-                    local_dirty: true,
-                    remote_ahead: false,
-                    field_changes: FieldChanges::default(),
-                    moved_from: None,
-                    tampering: Vec::new(),
-                    comment_drafts: local.file.drafts().count(),
-                },
-            );
-            continue;
+        let page_id = local.file.frontmatter.page_id();
+        let remote_record = page_id.and_then(|id| remote_by_id.get(id).copied());
+        seen_ids.extend(page_id.map(str::to_string));
+        let status = match page_id.and_then(|id| base_by_id.get(id).copied()) {
+            Some(record) => tracked_status(local, record, remote_record),
+            None => untracked_status(local, remote_record),
         };
-        seen_ids.insert(page_id.to_string());
-
-        let base_record = base_by_id.get(page_id).copied();
-        let remote_record = remote_by_id.get(page_id).copied();
-
-        let Some(base_record) = base_record else {
-            out.insert(
-                local.path.clone(),
-                PageStatus {
-                    page_id: Some(page_id.to_string()),
-                    path: local.path.clone(),
-                    title: local.file.frontmatter.title.clone(),
-                    state: PageState::Untracked,
-                    base_version: None,
-                    remote_version: remote_record.map(|r| r.version),
-                    local_dirty: true,
-                    remote_ahead: remote_record.is_some(),
-                    field_changes: FieldChanges::default(),
-                    moved_from: None,
-                    tampering: Vec::new(),
-                    comment_drafts: local.file.drafts().count(),
-                },
-            );
-            continue;
-        };
-
-        let local_dirty = local.content_hash != base_record.markdown_hash
-            && !local.file.matches_hash(&base_record.markdown_hash);
-        // Labels change on the server without a new version: the page is
-        // behind when the server's labels are not the base's, at its version.
-        let remote_ahead = remote_record.is_some_and(|r| {
-            !r.deleted
-                && (r.version > base_record.version
-                    || (r.version == base_record.version
-                        && !same_labels(&r.labels, &base_record.labels)))
-        });
-        let remote_deleted = remote_record.is_some_and(|r| r.deleted);
-
-        let state = if base_record.sync_state == SyncState::Conflicted {
-            PageState::Conflicted
-        } else if remote_deleted {
-            PageState::RemoteDeleted
-        } else {
-            match (local_dirty, remote_ahead) {
-                (false, false) => PageState::Unchanged,
-                (true, false) => PageState::Modified,
-                (false, true) => PageState::Behind,
-                (true, true) => PageState::Diverged,
-            }
-        };
-
-        let fm = &local.file.frontmatter;
-        let mut base_labels = base_record.labels.clone();
-        base_labels.sort();
-        let mut local_labels = fm.labels.clone();
-        local_labels.sort();
-        local_labels.dedup();
-
-        let field_changes = FieldChanges {
-            title: fm.title != base_record.title,
-            labels: local_labels != base_labels,
-            parent: fm.parent_id != base_record.parent_id,
-        };
-
-        let tampering = match &fm.managed {
-            Some(managed) => frontmatter::detect_tampering(
-                managed,
-                &crate::frontmatter::Managed {
-                    schema: managed.schema.min(frontmatter::SCHEMA_VERSION),
-                    page_id: base_record.page_id.clone(),
-                    space_key: managed.space_key.clone(),
-                    version: base_record.version,
-                    status: base_record.status.clone(),
-                    position: base_record.position,
-                    created: base_record.created_at.clone(),
-                    updated: base_record.updated_at.clone(),
-                    author: base_record.author.clone(),
-                    attachments: managed.attachments.clone(),
-                },
-            ),
-            None => Vec::new(),
-        };
-
-        let moved_from =
-            (base_record.local_path != local.path).then(|| base_record.local_path.clone());
-
-        out.insert(
-            local.path.clone(),
-            PageStatus {
-                page_id: Some(page_id.to_string()),
-                path: local.path.clone(),
-                title: fm.title.clone(),
-                state,
-                base_version: Some(base_record.version),
-                remote_version: remote_record.map(|r| r.version),
-                local_dirty,
-                remote_ahead,
-                field_changes,
-                moved_from,
-                tampering,
-                comment_drafts: local.file.drafts().count(),
-            },
-        );
+        out.insert(local.path.clone(), status);
     }
 
-    // Base records with no working file: deleted locally.
     for record in base {
         if seen_ids.contains(&record.page_id) {
             continue;
         }
-        // Its file is there, naming another page: the `page_id` was edited by
-        // hand. That is tampering, not a deletion — a deletion would be pushed
-        // with --allow-delete, and take the real page down.
+        // the `page_id` was edited by hand: a deletion would remove the real page (ADR-0021#d71)
         if let Some(found) = out.get_mut(&record.local_path) {
             let named = found.page_id.clone().unwrap_or_default();
             found.tampering.push(frontmatter::Tampering {
@@ -408,39 +324,15 @@ pub fn compute_status(
             continue;
         }
         let remote_record = remote_by_id.get(record.page_id.as_str()).copied();
-        let state = if remote_record.is_some_and(|r| r.deleted) {
-            PageState::RemoteDeleted
-        } else {
-            PageState::LocalDeleted
-        };
         out.insert(
             record.local_path.clone(),
-            PageStatus {
-                page_id: Some(record.page_id.clone()),
-                path: record.local_path.clone(),
-                title: record.title.clone(),
-                state,
-                base_version: Some(record.version),
-                remote_version: remote_record.map(|r| r.version),
-                // A file deleted here whose page is gone on the server too has
-                // nothing left to lose: the page is simply forgotten.
-                local_dirty: state != PageState::RemoteDeleted,
-                remote_ahead: remote_record.is_some_and(|r| r.version > record.version),
-                field_changes: FieldChanges::default(),
-                moved_from: None,
-                tampering: Vec::new(),
-                comment_drafts: 0,
-            },
+            missing_status(record, remote_record),
         );
     }
 
-    // Pages fetch found that were never materialized, under the path pull
-    // will give them.
     let planned = crate::paths::plan_from_records(remote, base);
     for record in remote {
-        // A page a file already names — after `.state.db` was rebuilt, every
-        // file — is that file's (`?`, which the next pull adopts), not a
-        // second, new page.
+        // a page some file names is that file's, not a second one (ADR-0021#d72)
         if record.deleted
             || base_by_id.contains_key(record.page_id.as_str())
             || seen_ids.contains(&record.page_id)
@@ -473,10 +365,131 @@ pub fn compute_status(
     out.into_values().collect()
 }
 
-/// Scan the workspace and compute status for everything in it.
+fn untracked_status(local: &LocalFile, remote: Option<&RemotePage>) -> PageStatus {
+    let fm = &local.file.frontmatter;
+    PageStatus {
+        page_id: fm.page_id().map(str::to_string),
+        path: local.path.clone(),
+        title: fm.title.clone(),
+        state: if fm.is_new() {
+            PageState::LocalNew
+        } else {
+            PageState::Untracked
+        },
+        base_version: None,
+        remote_version: remote.map(|r| r.version),
+        local_dirty: true,
+        remote_ahead: remote.is_some(),
+        field_changes: FieldChanges::default(),
+        moved_from: None,
+        tampering: Vec::new(),
+        comment_drafts: local.file.drafts().count(),
+    }
+}
+
+fn tracked_status(local: &LocalFile, base: &PageRecord, remote: Option<&RemotePage>) -> PageStatus {
+    let local_dirty =
+        local.content_hash != base.markdown_hash && !local.file.matches_hash(&base.markdown_hash);
+    // labels change on the server without a new version of the page (SPEC-0002#s28)
+    let remote_ahead = remote.is_some_and(|r| {
+        !r.deleted
+            && (r.version > base.version
+                || (r.version == base.version && !same_labels(&r.labels, &base.labels)))
+    });
+
+    let state = if base.sync_state == SyncState::Conflicted {
+        PageState::Conflicted
+    } else if remote.is_some_and(|r| r.deleted) {
+        PageState::RemoteDeleted
+    } else {
+        match (local_dirty, remote_ahead) {
+            (false, false) => PageState::Unchanged,
+            (true, false) => PageState::Modified,
+            (false, true) => PageState::Behind,
+            (true, true) => PageState::Diverged,
+        }
+    };
+
+    let fm = &local.file.frontmatter;
+    PageStatus {
+        page_id: Some(base.page_id.clone()),
+        path: local.path.clone(),
+        title: fm.title.clone(),
+        state,
+        base_version: Some(base.version),
+        remote_version: remote.map(|r| r.version),
+        local_dirty,
+        remote_ahead,
+        field_changes: field_changes(fm, base),
+        moved_from: (base.local_path != local.path).then(|| base.local_path.clone()),
+        tampering: fm
+            .managed
+            .as_ref()
+            .map(|managed| tampering(managed, base))
+            .unwrap_or_default(),
+        comment_drafts: local.file.drafts().count(),
+    }
+}
+
+fn field_changes(fm: &Frontmatter, base: &PageRecord) -> FieldChanges {
+    let mut base_labels = base.labels.clone();
+    base_labels.sort();
+    let mut local_labels = fm.labels.clone();
+    local_labels.sort();
+    local_labels.dedup();
+    FieldChanges {
+        title: fm.title != base.title,
+        labels: local_labels != base_labels,
+        parent: fm.parent_id != base.parent_id,
+    }
+}
+
+fn tampering(managed: &Managed, base: &PageRecord) -> Vec<Tampering> {
+    let expected = Managed {
+        schema: managed.schema.min(frontmatter::SCHEMA_VERSION),
+        page_id: base.page_id.clone(),
+        space_key: managed.space_key.clone(),
+        version: base.version,
+        status: base.status.clone(),
+        position: base.position,
+        created: base.created_at.clone(),
+        updated: base.updated_at.clone(),
+        author: base.author.clone(),
+        attachments: managed.attachments.clone(),
+    };
+    frontmatter::detect_tampering(managed, &expected)
+}
+
+fn missing_status(base: &PageRecord, remote: Option<&RemotePage>) -> PageStatus {
+    let gone = remote.is_some_and(|r| r.deleted);
+    PageStatus {
+        page_id: Some(base.page_id.clone()),
+        path: base.local_path.clone(),
+        title: base.title.clone(),
+        state: if gone {
+            PageState::RemoteDeleted
+        } else {
+            PageState::LocalDeleted
+        },
+        base_version: Some(base.version),
+        remote_version: remote.map(|r| r.version),
+        // gone on both sides, there is no local work left to lose (ADR-0021#d73)
+        local_dirty: !gone,
+        remote_ahead: remote.is_some_and(|r| r.version > base.version),
+        field_changes: FieldChanges::default(),
+        moved_from: None,
+        tampering: Vec::new(),
+        comment_drafts: 0,
+    }
+}
+
+/// Scan the workspace: read its files and work out the status of every page.
+///
+/// # Errors
+///
+/// Fails when the state database cannot be read.
 pub fn scan(ws: &Workspace) -> Result<Scan> {
     let (files, mut scan) = read_working_files(ws)?;
-    // Hashes and versions are all a status compares: the bodies stay unread.
     scan.pages = compute_status(
         &files,
         &ws.state().all_pages_meta()?,
@@ -488,8 +501,7 @@ pub fn scan(ws: &Workspace) -> Result<Scan> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::frontmatter::{Frontmatter, Managed};
-    use crate::state::{now, SyncState};
+    use crate::state::now;
 
     fn base_record(id: &str, version: u32, markdown_hash: &str) -> PageRecord {
         PageRecord {
@@ -546,7 +558,7 @@ mod tests {
                 labels: vec!["hr".into()],
                 parent_id: None,
                 managed,
-                extra: Default::default(),
+                extra: serde_norway::Mapping::default(),
             },
             body,
         );
@@ -558,7 +570,6 @@ mod tests {
         }
     }
 
-    /// The 2×2 of the sync model, plus the special states.
     #[test]
     fn the_four_core_states_follow_from_dirty_and_ahead() {
         let clean = local_file("Onboarding.md", Some("1"), 7, "body\n");
@@ -706,7 +717,7 @@ mod tests {
             ["Page.md"],
             "sidecars and generated docs are not pages"
         );
-        assert!(scan.untracked_files.is_empty());
+        assert_eq!(scan.untracked_files, [] as [String; 0]);
     }
 
     #[test]
