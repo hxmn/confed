@@ -1099,6 +1099,52 @@ fn percent_encode_path(s: &str) -> String {
     utf8_percent_encode(s, NON_ALPHANUMERIC).to_string()
 }
 
+// Padding to a longer cell makes every other row unreadable (ADR-0021#d19)
+const MAX_PADDED_WIDTH: usize = 60;
+
+fn format_table(cells: &[Vec<String>], width: usize) -> String {
+    let widths: Vec<usize> = (0..width)
+        .map(|column| {
+            let widest = cells
+                .iter()
+                .filter_map(|row| row.get(column))
+                .map(|cell| display_width(cell))
+                .max()
+                .unwrap_or(1);
+            widest.clamp(3, MAX_PADDED_WIDTH)
+        })
+        .collect();
+
+    let Some((header, body)) = cells.split_first() else {
+        return String::new();
+    };
+    let mut out = String::new();
+    write_row(&mut out, header, &widths);
+    out.push('|');
+    for target in &widths {
+        let _ = write!(out, " {} |", "-".repeat(*target));
+    }
+    out.push('\n');
+    for row in body {
+        write_row(&mut out, row, &widths);
+    }
+    out.trim_end().to_string()
+}
+
+fn write_row(out: &mut String, row: &[String], widths: &[usize]) {
+    out.push('|');
+    for (column, target) in widths.iter().enumerate() {
+        let cell = row.get(column).map_or(" ", String::as_str).trim_end();
+        let padding = target.saturating_sub(display_width(cell));
+        let _ = write!(out, " {cell}{} |", " ".repeat(padding));
+    }
+    out.push('\n');
+}
+
+fn display_width(text: &str) -> usize {
+    unicode_width::UnicodeWidthStr::width(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1431,317 +1477,329 @@ mod tests {
             "[Other Page](https://wiki.example.com/display/DEV/Other%20Page)\n"
         );
     }
-}
 
-#[cfg(test)]
-mod inline_mark_tests {
-    use crate::{ConvertOptions, InlineMark};
+    mod inline_mark {
+        use crate::{ConvertOptions, InlineMark};
 
-    fn opts(pairs: &[(&str, &str, &str)]) -> ConvertOptions {
-        let mut o = ConvertOptions::default();
-        for (r, id, preview) in pairs {
-            o.inline_marks.insert(
-                r.to_string(),
-                InlineMark {
-                    id: id.to_string(),
-                    preview: preview.to_string(),
-                },
-            );
+        fn opts(pairs: &[(&str, &str, &str)]) -> ConvertOptions {
+            let mut o = ConvertOptions::default();
+            for (r, id, preview) in pairs {
+                o.inline_marks.insert(
+                    r.to_string(),
+                    InlineMark {
+                        id: id.to_string(),
+                        preview: preview.to_string(),
+                    },
+                );
+            }
+            o
         }
-        o
-    }
 
-    const MARKED: &str = "<p>This sentence has <ac:inline-comment-marker ac:ref=\"9f2c-1\">a commented span</ac:inline-comment-marker> in the middle.</p>";
+        const MARKED: &str = "<p>This sentence has <ac:inline-comment-marker ac:ref=\"9f2c-1\">a commented span</ac:inline-comment-marker> in the middle.</p>";
 
-    #[test]
-    fn a_known_marker_renders_as_a_mark() {
-        let c = crate::storage_to_markdown(MARKED, &opts(&[("9f2c-1", "77120", "Alice: Really?")]))
-            .unwrap();
-        assert_eq!(
+        #[test]
+        fn a_known_marker_renders_as_a_mark() {
+            let c =
+                crate::storage_to_markdown(MARKED, &opts(&[("9f2c-1", "77120", "Alice: Really?")]))
+                    .unwrap();
+            assert_eq!(
             c.markdown,
             "This sentence has <!--c 77120 Alice: Really?-->a commented span<!--/c 77120--> in the middle.\n"
         );
-    }
-
-    #[test]
-    fn an_unknown_marker_is_dropped_as_before() {
-        let c = crate::storage_to_markdown(MARKED, &opts(&[("other", "1", "")])).unwrap();
-        assert_eq!(
-            c.markdown,
-            "This sentence has a commented span in the middle.\n"
-        );
-    }
-
-    #[test]
-    fn the_block_map_is_identical_with_and_without_marks() {
-        let plain = crate::storage_to_markdown(MARKED, &ConvertOptions::default()).unwrap();
-        let marked =
-            crate::storage_to_markdown(MARKED, &opts(&[("9f2c-1", "77120", "p")])).unwrap();
-        assert_eq!(plain.block_map.blocks.len(), marked.block_map.blocks.len());
-        for (a, b) in plain.block_map.blocks.iter().zip(&marked.block_map.blocks) {
-            assert_eq!(a.hash, b.hash);
-            assert_eq!(a.md_span, b.md_span);
         }
-        assert_eq!(crate::marks::strip(&marked.markdown).body, plain.markdown);
-    }
 
-    #[test]
-    fn a_marker_inside_a_code_span_wraps_the_span() {
-        let storage = "<p>run <code>conf<ac:inline-comment-marker ac:ref=\"m\">ed</ac:inline-comment-marker> push</code> now</p>";
-        let c = crate::storage_to_markdown(storage, &opts(&[("m", "5", "")])).unwrap();
-        assert_eq!(c.markdown, "run <!--c 5-->`confed push`<!--/c 5--> now\n");
-    }
+        #[test]
+        fn an_unknown_marker_is_dropped_as_before() {
+            let c = crate::storage_to_markdown(MARKED, &opts(&[("other", "1", "")])).unwrap();
+            assert_eq!(
+                c.markdown,
+                "This sentence has a commented span in the middle.\n"
+            );
+        }
 
-    #[test]
-    fn a_marker_across_emphasis_still_parses_as_emphasis() {
-        let storage = "<p>see <strong>bold <ac:inline-comment-marker ac:ref=\"m\">text</ac:inline-comment-marker></strong><ac:inline-comment-marker ac:ref=\"m\"> after</ac:inline-comment-marker> it</p>";
-        let c = crate::storage_to_markdown(storage, &opts(&[("m", "5", "n")])).unwrap();
-        assert_eq!(
-            c.markdown,
-            "see **bold <!--c 5 n-->text** after<!--/c 5--> it\n"
-        );
-        let back = crate::markdown_to_storage(
-            &crate::marks::strip(&c.markdown).body,
-            &ConvertOptions::default(),
-        )
-        .unwrap();
-        assert!(back.contains("<strong>bold text</strong>"), "{back}");
-    }
+        #[test]
+        fn the_block_map_is_identical_with_and_without_marks() {
+            let plain = crate::storage_to_markdown(MARKED, &ConvertOptions::default()).unwrap();
+            let marked =
+                crate::storage_to_markdown(MARKED, &opts(&[("9f2c-1", "77120", "p")])).unwrap();
+            assert_eq!(plain.block_map.blocks.len(), marked.block_map.blocks.len());
+            for (a, b) in plain.block_map.blocks.iter().zip(&marked.block_map.blocks) {
+                assert_eq!(a.hash, b.hash);
+                assert_eq!(a.md_span, b.md_span);
+            }
+            assert_eq!(crate::marks::strip(&marked.markdown).body, plain.markdown);
+        }
 
-    #[test]
-    fn a_comment_across_two_blocks_previews_once() {
-        let storage = "<p>one <ac:inline-comment-marker ac:ref=\"m\">two</ac:inline-comment-marker></p><p><ac:inline-comment-marker ac:ref=\"m\">three</ac:inline-comment-marker> four</p>";
-        let c = crate::storage_to_markdown(storage, &opts(&[("m", "5", "note")])).unwrap();
-        assert_eq!(
-            c.markdown,
-            "one <!--c 5 note-->two<!--/c 5-->\n\nt<!--c 5-->hree<!--/c 5--> four\n"
-        );
-    }
+        #[test]
+        fn a_marker_inside_a_code_span_wraps_the_span() {
+            let storage = "<p>run <code>conf<ac:inline-comment-marker ac:ref=\"m\">ed</ac:inline-comment-marker> push</code> now</p>";
+            let c = crate::storage_to_markdown(storage, &opts(&[("m", "5", "")])).unwrap();
+            assert_eq!(c.markdown, "run <!--c 5-->`confed push`<!--/c 5--> now\n");
+        }
 
-    #[test]
-    fn a_marker_inside_a_preserved_block_stays_raw() {
-        let storage = "<ac:structured-macro ac:name=\"jira\"><ac:parameter ac:name=\"key\"><ac:inline-comment-marker ac:ref=\"m\">P-1</ac:inline-comment-marker></ac:parameter></ac:structured-macro>";
-        let c = crate::storage_to_markdown(storage, &opts(&[("m", "5", "")])).unwrap();
-        assert!(c.markdown.starts_with("```confluence\n"));
-        assert!(!c.markdown.contains("<!--c"), "{}", c.markdown);
-    }
+        #[test]
+        fn a_marker_across_emphasis_still_parses_as_emphasis() {
+            let storage = "<p>see <strong>bold <ac:inline-comment-marker ac:ref=\"m\">text</ac:inline-comment-marker></strong><ac:inline-comment-marker ac:ref=\"m\"> after</ac:inline-comment-marker> it</p>";
+            let c = crate::storage_to_markdown(storage, &opts(&[("m", "5", "n")])).unwrap();
+            assert_eq!(
+                c.markdown,
+                "see **bold <!--c 5 n-->text** after<!--/c 5--> it\n"
+            );
+            let back = crate::markdown_to_storage(
+                &crate::marks::strip(&c.markdown).body,
+                &ConvertOptions::default(),
+            )
+            .unwrap();
+            assert!(back.contains("<strong>bold text</strong>"), "{back}");
+        }
 
-    #[test]
-    fn two_comments_on_the_same_text_nest() {
-        let storage = "<p>see <ac:inline-comment-marker ac:ref=\"a\"><ac:inline-comment-marker ac:ref=\"b\">this</ac:inline-comment-marker></ac:inline-comment-marker> now</p>";
-        let c =
-            crate::storage_to_markdown(storage, &opts(&[("a", "1", ""), ("b", "2", "")])).unwrap();
-        assert_eq!(
-            c.markdown,
-            "see <!--c 1--><!--c 2-->this<!--/c 2--><!--/c 1--> now\n"
-        );
-    }
+        #[test]
+        fn a_comment_across_two_blocks_previews_once() {
+            let storage = "<p>one <ac:inline-comment-marker ac:ref=\"m\">two</ac:inline-comment-marker></p><p><ac:inline-comment-marker ac:ref=\"m\">three</ac:inline-comment-marker> four</p>";
+            let c = crate::storage_to_markdown(storage, &opts(&[("m", "5", "note")])).unwrap();
+            assert_eq!(
+                c.markdown,
+                "one <!--c 5 note-->two<!--/c 5-->\n\nt<!--c 5-->hree<!--/c 5--> four\n"
+            );
+        }
 
-    #[test]
-    fn a_comment_split_across_a_code_span_covers_all_of_it() {
-        let storage = "<p>(see <ac:inline-comment-marker ac:ref=\"m\">(</ac:inline-comment-marker><code><ac:inline-comment-marker ac:ref=\"m\">init time</ac:inline-comment-marker></code>) here</p>";
-        let c = crate::storage_to_markdown(storage, &opts(&[("m", "5", "")])).unwrap();
-        assert_eq!(c.markdown, "(see <!--c 5-->(`init time`<!--/c 5-->) here\n");
-    }
+        #[test]
+        fn a_marker_inside_a_preserved_block_stays_raw() {
+            let storage = "<ac:structured-macro ac:name=\"jira\"><ac:parameter ac:name=\"key\"><ac:inline-comment-marker ac:ref=\"m\">P-1</ac:inline-comment-marker></ac:parameter></ac:structured-macro>";
+            let c = crate::storage_to_markdown(storage, &opts(&[("m", "5", "")])).unwrap();
+            assert!(c.markdown.starts_with("```confluence\n"));
+            assert!(!c.markdown.contains("<!--c"), "{}", c.markdown);
+        }
 
-    #[test]
-    fn a_comment_starting_a_list_item_steps_one_character_in() {
-        let storage = "<ol><li><ac:inline-comment-marker ac:ref=\"m\">pseudo: <strong>unset</strong></ac:inline-comment-marker></li></ol>";
-        let c = crate::storage_to_markdown(storage, &opts(&[("m", "5", "")])).unwrap();
-        assert_eq!(c.markdown, "1. p<!--c 5-->seudo: **unset**<!--/c 5-->\n");
-        let plain = crate::storage_to_markdown(storage, &ConvertOptions::default()).unwrap();
-        assert_eq!(crate::marks::strip(&c.markdown).body, plain.markdown);
-    }
+        #[test]
+        fn two_comments_on_the_same_text_nest() {
+            let storage = "<p>see <ac:inline-comment-marker ac:ref=\"a\"><ac:inline-comment-marker ac:ref=\"b\">this</ac:inline-comment-marker></ac:inline-comment-marker> now</p>";
+            let c = crate::storage_to_markdown(storage, &opts(&[("a", "1", ""), ("b", "2", "")]))
+                .unwrap();
+            assert_eq!(
+                c.markdown,
+                "see <!--c 1--><!--c 2-->this<!--/c 2--><!--/c 1--> now\n"
+            );
+        }
 
-    #[test]
-    fn a_marker_in_a_heading_and_a_table_cell() {
-        let storage = "<h2>Big <ac:inline-comment-marker ac:ref=\"m\">title</ac:inline-comment-marker></h2><table><tbody><tr><th>A</th></tr><tr><td><ac:inline-comment-marker ac:ref=\"n\">cell</ac:inline-comment-marker></td></tr></tbody></table>";
-        let c =
-            crate::storage_to_markdown(storage, &opts(&[("m", "1", ""), ("n", "2", "")])).unwrap();
-        assert!(
-            c.markdown.contains("## Big <!--c 1-->title<!--/c 1-->"),
-            "{}",
-            c.markdown
-        );
-        assert!(
-            c.markdown.contains("| <!--c 2-->cell<!--/c 2-->"),
-            "{}",
-            c.markdown
-        );
-    }
-}
+        #[test]
+        fn a_comment_split_across_a_code_span_covers_all_of_it() {
+            let storage = "<p>(see <ac:inline-comment-marker ac:ref=\"m\">(</ac:inline-comment-marker><code><ac:inline-comment-marker ac:ref=\"m\">init time</ac:inline-comment-marker></code>) here</p>";
+            let c = crate::storage_to_markdown(storage, &opts(&[("m", "5", "")])).unwrap();
+            assert_eq!(c.markdown, "(see <!--c 5-->(`init time`<!--/c 5-->) here\n");
+        }
 
-#[cfg(test)]
-mod user_mention_tests {
-    use crate::{ConvertOptions, UserLink};
-    use std::collections::HashMap;
+        #[test]
+        fn a_comment_starting_a_list_item_steps_one_character_in() {
+            let storage = "<ol><li><ac:inline-comment-marker ac:ref=\"m\">pseudo: <strong>unset</strong></ac:inline-comment-marker></li></ol>";
+            let c = crate::storage_to_markdown(storage, &opts(&[("m", "5", "")])).unwrap();
+            assert_eq!(c.markdown, "1. p<!--c 5-->seudo: **unset**<!--/c 5-->\n");
+            let plain = crate::storage_to_markdown(storage, &ConvertOptions::default()).unwrap();
+            assert_eq!(crate::marks::strip(&c.markdown).body, plain.markdown);
+        }
 
-    fn opts_with_user() -> ConvertOptions {
-        let mut users = HashMap::new();
-        users.insert(
-            "6cb6d404f61e0043d34f805b8eca16d6".to_string(),
-            UserLink {
-                display_name: "Alice Ng".into(),
-                profile_url: "https://wiki.corp/display/~alice.ng".into(),
-                id_attr: crate::UserIdAttr::UserKey,
-                id_value: "6cb6d404f61e0043d34f805b8eca16d6".into(),
-            },
-        );
-        ConvertOptions {
-            base_url: "https://wiki.corp".into(),
-            users,
-            ..Default::default()
+        #[test]
+        fn a_marker_in_a_heading_and_a_table_cell() {
+            let storage = "<h2>Big <ac:inline-comment-marker ac:ref=\"m\">title</ac:inline-comment-marker></h2><table><tbody><tr><th>A</th></tr><tr><td><ac:inline-comment-marker ac:ref=\"n\">cell</ac:inline-comment-marker></td></tr></tbody></table>";
+            let c = crate::storage_to_markdown(storage, &opts(&[("m", "1", ""), ("n", "2", "")]))
+                .unwrap();
+            assert!(
+                c.markdown.contains("## Big <!--c 1-->title<!--/c 1-->"),
+                "{}",
+                c.markdown
+            );
+            assert!(
+                c.markdown.contains("| <!--c 2-->cell<!--/c 2-->"),
+                "{}",
+                c.markdown
+            );
         }
     }
 
-    const MENTION: &str = "<p>Ask <ac:link>\
+    mod user_mention {
+        use crate::{ConvertOptions, UserLink};
+        use std::collections::HashMap;
+
+        fn opts_with_user() -> ConvertOptions {
+            let mut users = HashMap::new();
+            users.insert(
+                "6cb6d404f61e0043d34f805b8eca16d6".to_string(),
+                UserLink {
+                    display_name: "Alice Ng".into(),
+                    profile_url: "https://wiki.corp/display/~alice.ng".into(),
+                    id_attr: crate::UserIdAttr::UserKey,
+                    id_value: "6cb6d404f61e0043d34f805b8eca16d6".into(),
+                },
+            );
+            ConvertOptions {
+                base_url: "https://wiki.corp".into(),
+                users,
+                ..Default::default()
+            }
+        }
+
+        const MENTION: &str = "<p>Ask <ac:link>\
         <ri:user ri:userkey=\"6cb6d404f61e0043d34f805b8eca16d6\"/>\
         </ac:link> about it.</p>";
 
-    #[test]
-    fn a_resolved_mention_becomes_a_named_profile_link() {
-        let md = crate::storage_to_markdown(MENTION, &opts_with_user())
-            .unwrap()
-            .markdown;
-        assert_eq!(
-            md.trim(),
-            "Ask [@Alice Ng](https://wiki.corp/display/~alice.ng) about it."
-        );
-        assert!(
-            !md.contains("6cb6d404"),
-            "the opaque key is not shown to the reader"
-        );
-    }
-
-    #[test]
-    fn emphasis_that_touches_punctuation_round_trips() {
-        let opts = ConvertOptions::default();
-        for (storage, edit) in [
-            (
-                "<p><strong>Note:</strong>text follows</p>",
-                ("follows", "follows here"),
-            ),
-            (
-                "<p><strong>注意：</strong>请阅读本页</p>",
-                ("本页", "本页。"),
-            ),
-            (
-                "<p>call foo<strong>(bar)</strong> twice</p>",
-                ("twice", "once"),
-            ),
-            ("<p>a<em>(b)</em>c</p>", ("c", "cd")),
-        ] {
-            let md = crate::storage_to_markdown(storage, &opts).unwrap().markdown;
-            let edited = md.replace(edit.0, edit.1);
-            let back = crate::markdown_to_storage(&edited, &opts).unwrap();
-            assert!(!back.contains('*'), "{storage} -> {md} -> {back}");
-            assert!(
-                back.contains("<strong>") || back.contains("<em>"),
-                "{storage} -> {md} -> {back}"
-            );
-        }
-        let md = crate::storage_to_markdown("<p><strong>Note:</strong> text</p>", &opts).unwrap();
-        assert_eq!(md.markdown.trim(), "**Note:** text");
-    }
-
-    #[test]
-    fn attachment_names_round_trip_whatever_they_hold() {
-        let opts = ConvertOptions {
-            attachment_dir: ".Page".into(),
-            ..Default::default()
-        };
-        for name in [
-            "report #1.txt",
-            "50% done.txt",
-            "a (b).txt",
-            "a%20b.txt",
-            "План работ.pdf",
-            "x#y%z.png",
-        ] {
-            let link = format!(
-                r#"<p>See <ac:link><ri:attachment ri:filename="{name}" /><ac:plain-text-link-body><![CDATA[file]]></ac:plain-text-link-body></ac:link> and <ac:image><ri:attachment ri:filename="{name}" /></ac:image>.</p>"#
-            );
-            let md = crate::storage_to_markdown(&link, &opts).unwrap().markdown;
-            let back = crate::markdown_to_storage(&md.replace("See", "Read"), &opts).unwrap();
+        #[test]
+        fn a_resolved_mention_becomes_a_named_profile_link() {
+            let md = crate::storage_to_markdown(MENTION, &opts_with_user())
+                .unwrap()
+                .markdown;
             assert_eq!(
-                back.matches(&format!(r#"<ri:attachment ri:filename="{name}" />"#))
-                    .count(),
-                2,
-                "{name}: {md} → {back}"
+                md.trim(),
+                "Ask [@Alice Ng](https://wiki.corp/display/~alice.ng) about it."
             );
-            assert!(!back.contains("ac:anchor"), "{name}: {back}");
-        }
-        let back = crate::markdown_to_storage("[r](<.Page/report #1.txt>)\n", &opts).unwrap();
-        assert!(
-            back.contains(r#"<ri:attachment ri:filename="report #1.txt" />"#),
-            "{back}"
-        );
-    }
-
-    #[test]
-    fn a_file_attached_to_another_page_keeps_its_block() {
-        let opts = ConvertOptions {
-            attachment_dir: ".Page".into(),
-            ..Default::default()
-        };
-        for storage in [
-            r#"<p><ac:image><ri:attachment ri:filename="chart.png"><ri:page ri:content-title="Team Handbook"/></ri:attachment></ac:image> caption</p>"#,
-            r#"<p><ac:link><ri:attachment ri:filename="plan.pdf"><ri:page ri:content-title="Team Handbook"/></ri:attachment></ac:link> here</p>"#,
-        ] {
-            let md = crate::storage_to_markdown(storage, &opts).unwrap().markdown;
-            assert!(md.contains("```confluence"), "{md}");
-            let back = crate::markdown_to_storage(&md, &opts).unwrap();
             assert!(
-                back.contains(r#"<ri:page ri:content-title="Team Handbook""#),
+                !md.contains("6cb6d404"),
+                "the opaque key is not shown to the reader"
+            );
+        }
+
+        #[test]
+        fn emphasis_that_touches_punctuation_round_trips() {
+            let opts = ConvertOptions::default();
+            for (storage, edit) in [
+                (
+                    "<p><strong>Note:</strong>text follows</p>",
+                    ("follows", "follows here"),
+                ),
+                (
+                    "<p><strong>注意：</strong>请阅读本页</p>",
+                    ("本页", "本页。"),
+                ),
+                (
+                    "<p>call foo<strong>(bar)</strong> twice</p>",
+                    ("twice", "once"),
+                ),
+                ("<p>a<em>(b)</em>c</p>", ("c", "cd")),
+            ] {
+                let md = crate::storage_to_markdown(storage, &opts).unwrap().markdown;
+                let edited = md.replace(edit.0, edit.1);
+                let back = crate::markdown_to_storage(&edited, &opts).unwrap();
+                assert!(!back.contains('*'), "{storage} -> {md} -> {back}");
+                assert!(
+                    back.contains("<strong>") || back.contains("<em>"),
+                    "{storage} -> {md} -> {back}"
+                );
+            }
+            let md =
+                crate::storage_to_markdown("<p><strong>Note:</strong> text</p>", &opts).unwrap();
+            assert_eq!(md.markdown.trim(), "**Note:** text");
+        }
+
+        #[test]
+        fn attachment_names_round_trip_whatever_they_hold() {
+            let opts = ConvertOptions {
+                attachment_dir: ".Page".into(),
+                ..Default::default()
+            };
+            for name in [
+                "report #1.txt",
+                "50% done.txt",
+                "a (b).txt",
+                "a%20b.txt",
+                "План работ.pdf",
+                "x#y%z.png",
+            ] {
+                let link = format!(
+                    r#"<p>See <ac:link><ri:attachment ri:filename="{name}" /><ac:plain-text-link-body><![CDATA[file]]></ac:plain-text-link-body></ac:link> and <ac:image><ri:attachment ri:filename="{name}" /></ac:image>.</p>"#
+                );
+                let md = crate::storage_to_markdown(&link, &opts).unwrap().markdown;
+                let back = crate::markdown_to_storage(&md.replace("See", "Read"), &opts).unwrap();
+                assert_eq!(
+                    back.matches(&format!(r#"<ri:attachment ri:filename="{name}" />"#))
+                        .count(),
+                    2,
+                    "{name}: {md} → {back}"
+                );
+                assert!(!back.contains("ac:anchor"), "{name}: {back}");
+            }
+            let back = crate::markdown_to_storage("[r](<.Page/report #1.txt>)\n", &opts).unwrap();
+            assert!(
+                back.contains(r#"<ri:attachment ri:filename="report #1.txt" />"#),
                 "{back}"
             );
         }
-        let md = crate::storage_to_markdown(
-            r#"<p><ac:image><ri:attachment ri:filename="own.png"/></ac:image></p>"#,
-            &opts,
-        )
-        .unwrap()
-        .markdown;
-        assert_eq!(md.trim(), "![](.Page/own.png)");
-    }
 
-    #[test]
-    fn a_code_sample_in_the_language_confluence_stays_a_code_sample() {
-        let storage = r#"<ac:structured-macro ac:name="code"><ac:parameter ac:name="language">confluence</ac:parameter><ac:plain-text-body><![CDATA[<p>hi</p><script>x</script>]]></ac:plain-text-body></ac:structured-macro>"#;
-        let opts = ConvertOptions::default();
-        let base = crate::storage_to_markdown(storage, &opts).unwrap();
-        assert!(
-            base.markdown.contains("ac:name=\"code\""),
-            "{}",
-            base.markdown
-        );
-        let edited = base.markdown.replace("<p>hi</p>", "<p>hi there</p>");
-        assert_ne!(edited, base.markdown);
-        let out = crate::markdown_to_storage_patched(
-            storage,
-            &base.block_map,
-            &base.markdown,
-            &edited,
-            &opts,
-        )
-        .unwrap();
-        assert!(
-            out.starts_with(r#"<ac:structured-macro ac:name="code">"#),
-            "{out}"
-        );
-        assert!(
-            out.contains("<![CDATA[<p>hi there</p><script>x</script>]]>"),
-            "{out}"
-        );
-    }
+        #[test]
+        fn a_file_attached_to_another_page_keeps_its_block() {
+            let opts = ConvertOptions {
+                attachment_dir: ".Page".into(),
+                ..Default::default()
+            };
+            for storage in [
+                r#"<p><ac:image><ri:attachment ri:filename="chart.png"><ri:page ri:content-title="Team Handbook"/></ri:attachment></ac:image> caption</p>"#,
+                r#"<p><ac:link><ri:attachment ri:filename="plan.pdf"><ri:page ri:content-title="Team Handbook"/></ri:attachment></ac:link> here</p>"#,
+            ] {
+                let md = crate::storage_to_markdown(storage, &opts).unwrap().markdown;
+                assert!(md.contains("```confluence"), "{md}");
+                let back = crate::markdown_to_storage(&md, &opts).unwrap();
+                assert!(
+                    back.contains(r#"<ri:page ri:content-title="Team Handbook""#),
+                    "{back}"
+                );
+            }
+            let md = crate::storage_to_markdown(
+                r#"<p><ac:image><ri:attachment ri:filename="own.png"/></ac:image></p>"#,
+                &opts,
+            )
+            .unwrap()
+            .markdown;
+            assert_eq!(md.trim(), "![](.Page/own.png)");
+        }
 
-    #[test]
-    fn emphasis_right_after_emphasis_keeps_both() {
-        let opts = ConvertOptions::default();
-        for storage in [
-            "<p><strong>a</strong><em>(bar)</em></p>",
-            "<p><em>a</em><strong>b</strong></p>",
-        ] {
+        #[test]
+        fn a_code_sample_in_the_language_confluence_stays_a_code_sample() {
+            let storage = r#"<ac:structured-macro ac:name="code"><ac:parameter ac:name="language">confluence</ac:parameter><ac:plain-text-body><![CDATA[<p>hi</p><script>x</script>]]></ac:plain-text-body></ac:structured-macro>"#;
+            let opts = ConvertOptions::default();
+            let base = crate::storage_to_markdown(storage, &opts).unwrap();
+            assert!(
+                base.markdown.contains("ac:name=\"code\""),
+                "{}",
+                base.markdown
+            );
+            let edited = base.markdown.replace("<p>hi</p>", "<p>hi there</p>");
+            assert_ne!(edited, base.markdown);
+            let out = crate::markdown_to_storage_patched(
+                storage,
+                &base.block_map,
+                &base.markdown,
+                &edited,
+                &opts,
+            )
+            .unwrap();
+            assert!(
+                out.starts_with(r#"<ac:structured-macro ac:name="code">"#),
+                "{out}"
+            );
+            assert!(
+                out.contains("<![CDATA[<p>hi there</p><script>x</script>]]>"),
+                "{out}"
+            );
+        }
+
+        #[test]
+        fn emphasis_right_after_emphasis_keeps_both() {
+            let opts = ConvertOptions::default();
+            for storage in [
+                "<p><strong>a</strong><em>(bar)</em></p>",
+                "<p><em>a</em><strong>b</strong></p>",
+            ] {
+                let md = crate::storage_to_markdown(storage, &opts).unwrap().markdown;
+                assert_eq!(
+                    crate::markdown_to_storage(&md, &opts).unwrap().trim_end(),
+                    storage,
+                    "{md}"
+                );
+            }
+        }
+
+        #[test]
+        fn two_code_spans_side_by_side_stay_two() {
+            let opts = ConvertOptions::default();
+            let storage = "<p><code>a</code><code>b*c</code></p>";
             let md = crate::storage_to_markdown(storage, &opts).unwrap().markdown;
             assert_eq!(
                 crate::markdown_to_storage(&md, &opts).unwrap().trim_end(),
@@ -1749,354 +1807,295 @@ mod user_mention_tests {
                 "{md}"
             );
         }
-    }
 
-    #[test]
-    fn two_code_spans_side_by_side_stay_two() {
-        let opts = ConvertOptions::default();
-        let storage = "<p><code>a</code><code>b*c</code></p>";
-        let md = crate::storage_to_markdown(storage, &opts).unwrap().markdown;
-        assert_eq!(
-            crate::markdown_to_storage(&md, &opts).unwrap().trim_end(),
-            storage,
-            "{md}"
-        );
-    }
-
-    #[test]
-    fn plain_addresses_stay_text_through_an_edit() {
-        let storage = "<p>Mail bob@example.com or see www.example.com today</p>";
-        let opts = ConvertOptions::default();
-        let base = crate::storage_to_markdown(storage, &opts).unwrap();
-        let edited = base.markdown.replace("today", "soon");
-        let out = crate::markdown_to_storage_patched(
-            storage,
-            &base.block_map,
-            &base.markdown,
-            &edited,
-            &opts,
-        )
-        .unwrap();
-        assert_eq!(
-            out.trim_end(),
-            "<p>Mail bob@example.com or see www.example.com soon</p>"
-        );
-        let out = crate::markdown_to_storage("<https://example.com>\n", &opts).unwrap();
-        assert!(out.contains("<a href=\"https://example.com\">"), "{out}");
-    }
-
-    #[test]
-    fn a_numbered_list_keeps_its_start_through_an_edit() {
-        let storage = r#"<ol start="5"><li>five</li><li>six</li></ol>"#;
-        let opts = ConvertOptions::default();
-        let base = crate::storage_to_markdown(storage, &opts).unwrap();
-        let edited = base.markdown.replace("six", "six!");
-        let out = crate::markdown_to_storage_patched(
-            storage,
-            &base.block_map,
-            &base.markdown,
-            &edited,
-            &opts,
-        )
-        .unwrap();
-        assert_eq!(
-            out.trim_end(),
-            r#"<ol start="5"><li>five</li><li>six!</li></ol>"#
-        );
-        assert_eq!(
-            crate::markdown_to_storage("1. one\n", &opts).unwrap(),
-            "<ol><li>one</li></ol>"
-        );
-    }
-
-    #[test]
-    fn a_heading_that_ends_in_a_hash_keeps_it() {
-        let opts = ConvertOptions::default();
-        for storage in ["<h2>Use C #</h2>", "<h2>Count ##</h2>", "<h3>#</h3>"] {
-            let md = crate::storage_to_markdown(storage, &opts).unwrap().markdown;
-            let back = crate::markdown_to_storage(&md, &opts).unwrap();
-            assert_eq!(back, storage, "{md}");
+        #[test]
+        fn plain_addresses_stay_text_through_an_edit() {
+            let storage = "<p>Mail bob@example.com or see www.example.com today</p>";
+            let opts = ConvertOptions::default();
+            let base = crate::storage_to_markdown(storage, &opts).unwrap();
+            let edited = base.markdown.replace("today", "soon");
+            let out = crate::markdown_to_storage_patched(
+                storage,
+                &base.block_map,
+                &base.markdown,
+                &edited,
+                &opts,
+            )
+            .unwrap();
+            assert_eq!(
+                out.trim_end(),
+                "<p>Mail bob@example.com or see www.example.com soon</p>"
+            );
+            let out = crate::markdown_to_storage("<https://example.com>\n", &opts).unwrap();
+            assert!(out.contains("<a href=\"https://example.com\">"), "{out}");
         }
-        let md = crate::storage_to_markdown("<h2>Use C#</h2>", &opts)
-            .unwrap()
-            .markdown;
-        assert_eq!(md.trim(), "## Use C#");
-    }
 
-    #[test]
-    fn an_edit_beside_a_date_keeps_the_date() {
-        let storage = r#"<p>Due <time datetime="2026-08-14" /> for review</p>"#;
-        let opts = ConvertOptions::default();
-        let base = crate::storage_to_markdown(storage, &opts).unwrap();
-        let edited = base.markdown.replace("review", "sign-off");
-        assert_ne!(edited, base.markdown, "{}", base.markdown);
-        let out = crate::markdown_to_storage_patched(
-            storage,
-            &base.block_map,
-            &base.markdown,
-            &edited,
-            &opts,
-        )
-        .unwrap();
-        assert!(out.contains(r#"<time datetime="2026-08-14" />"#), "{out}");
-        assert!(out.contains("sign-off"), "{out}");
-    }
+        #[test]
+        fn a_numbered_list_keeps_its_start_through_an_edit() {
+            let storage = r#"<ol start="5"><li>five</li><li>six</li></ol>"#;
+            let opts = ConvertOptions::default();
+            let base = crate::storage_to_markdown(storage, &opts).unwrap();
+            let edited = base.markdown.replace("six", "six!");
+            let out = crate::markdown_to_storage_patched(
+                storage,
+                &base.block_map,
+                &base.markdown,
+                &edited,
+                &opts,
+            )
+            .unwrap();
+            assert_eq!(
+                out.trim_end(),
+                r#"<ol start="5"><li>five</li><li>six!</li></ol>"#
+            );
+            assert_eq!(
+                crate::markdown_to_storage("1. one\n", &opts).unwrap(),
+                "<ol><li>one</li></ol>"
+            );
+        }
 
-    #[test]
-    fn an_edit_beside_a_status_lozenge_keeps_the_lozenge() {
-        let storage = "<table><tbody><tr><th>Task</th><th>State</th></tr><tr><td>Ship it</td>\
+        #[test]
+        fn a_heading_that_ends_in_a_hash_keeps_it() {
+            let opts = ConvertOptions::default();
+            for storage in ["<h2>Use C #</h2>", "<h2>Count ##</h2>", "<h3>#</h3>"] {
+                let md = crate::storage_to_markdown(storage, &opts).unwrap().markdown;
+                let back = crate::markdown_to_storage(&md, &opts).unwrap();
+                assert_eq!(back, storage, "{md}");
+            }
+            let md = crate::storage_to_markdown("<h2>Use C#</h2>", &opts)
+                .unwrap()
+                .markdown;
+            assert_eq!(md.trim(), "## Use C#");
+        }
+
+        #[test]
+        fn an_edit_beside_a_date_keeps_the_date() {
+            let storage = r#"<p>Due <time datetime="2026-08-14" /> for review</p>"#;
+            let opts = ConvertOptions::default();
+            let base = crate::storage_to_markdown(storage, &opts).unwrap();
+            let edited = base.markdown.replace("review", "sign-off");
+            assert_ne!(edited, base.markdown, "{}", base.markdown);
+            let out = crate::markdown_to_storage_patched(
+                storage,
+                &base.block_map,
+                &base.markdown,
+                &edited,
+                &opts,
+            )
+            .unwrap();
+            assert!(out.contains(r#"<time datetime="2026-08-14" />"#), "{out}");
+            assert!(out.contains("sign-off"), "{out}");
+        }
+
+        #[test]
+        fn an_edit_beside_a_status_lozenge_keeps_the_lozenge() {
+            let storage = "<table><tbody><tr><th>Task</th><th>State</th></tr><tr><td>Ship it</td>\
             <td><ac:structured-macro ac:name=\"status\"><ac:parameter ac:name=\"colour\">Green</ac:parameter>\
             <ac:parameter ac:name=\"title\">DONE</ac:parameter></ac:structured-macro></td></tr></tbody></table>";
-        let opts = ConvertOptions::default();
-        let base = crate::storage_to_markdown(storage, &opts).unwrap();
-        let edited = base.markdown.replace("Ship it", "Ship it now");
-        assert_ne!(
-            edited, base.markdown,
-            "the cell is editable: {}",
-            base.markdown
-        );
-        let out = crate::markdown_to_storage_patched(
-            storage,
-            &base.block_map,
-            &base.markdown,
-            &edited,
-            &opts,
-        )
-        .unwrap();
-        assert!(out.contains("Ship it now"), "{out}");
-        assert!(
-            out.contains(r#"<ac:parameter ac:name="colour">Green</ac:parameter>"#),
-            "{out}"
-        );
-        assert!(
-            out.contains(r#"ac:name="status""#) && !out.contains("<strong>[DONE]"),
-            "{out}"
-        );
-    }
+            let opts = ConvertOptions::default();
+            let base = crate::storage_to_markdown(storage, &opts).unwrap();
+            let edited = base.markdown.replace("Ship it", "Ship it now");
+            assert_ne!(
+                edited, base.markdown,
+                "the cell is editable: {}",
+                base.markdown
+            );
+            let out = crate::markdown_to_storage_patched(
+                storage,
+                &base.block_map,
+                &base.markdown,
+                &edited,
+                &opts,
+            )
+            .unwrap();
+            assert!(out.contains("Ship it now"), "{out}");
+            assert!(
+                out.contains(r#"<ac:parameter ac:name="colour">Green</ac:parameter>"#),
+                "{out}"
+            );
+            assert!(
+                out.contains(r#"ac:name="status""#) && !out.contains("<strong>[DONE]"),
+                "{out}"
+            );
+        }
 
-    #[test]
-    fn a_link_to_a_page_confed_does_not_know_keeps_its_block() {
-        let storage = "<p>See <ac:link><ri:page ri:content-id=\"2002\"/>\
+        #[test]
+        fn a_link_to_a_page_confed_does_not_know_keeps_its_block() {
+            let storage = "<p>See <ac:link><ri:page ri:content-id=\"2002\"/>\
             <ac:plain-text-link-body><![CDATA[elsewhere]]></ac:plain-text-link-body></ac:link> now.</p>";
-        let opts = ConvertOptions {
-            base_url: "https://wiki.example.test".into(),
-            space_key: "DOCS".into(),
-            ..Default::default()
-        };
-        let md = crate::storage_to_markdown(storage, &opts).unwrap().markdown;
-        assert!(md.contains("```confluence"), "got: {md}");
-        assert!(!md.contains("display/DOCS/)"), "no link to the space: {md}");
-        let back = crate::markdown_to_storage(&md, &opts).unwrap();
-        assert!(back.contains(r#"ri:content-id="2002""#), "{back}");
-        assert!(back.contains("elsewhere"), "{back}");
-    }
+            let opts = ConvertOptions {
+                base_url: "https://wiki.example.test".into(),
+                space_key: "DOCS".into(),
+                ..Default::default()
+            };
+            let md = crate::storage_to_markdown(storage, &opts).unwrap().markdown;
+            assert!(md.contains("```confluence"), "got: {md}");
+            assert!(!md.contains("display/DOCS/)"), "no link to the space: {md}");
+            let back = crate::markdown_to_storage(&md, &opts).unwrap();
+            assert!(back.contains(r#"ri:content-id="2002""#), "{back}");
+            assert!(back.contains("elsewhere"), "{back}");
+        }
 
-    #[test]
-    fn an_unresolved_mention_preserves_its_block_instead_of_guessing() {
-        let md = crate::storage_to_markdown(MENTION, &ConvertOptions::default())
-            .unwrap()
-            .markdown;
-        assert!(md.contains("```confluence"), "got: {md}");
-        assert!(md.contains("ri:userkey=\"6cb6d404f61e0043d34f805b8eca16d6\""));
-        assert!(
-            !md.contains("display/~6cb6d404"),
-            "no link to a profile that does not exist"
-        );
-    }
+        #[test]
+        fn an_unresolved_mention_preserves_its_block_instead_of_guessing() {
+            let md = crate::storage_to_markdown(MENTION, &ConvertOptions::default())
+                .unwrap()
+                .markdown;
+            assert!(md.contains("```confluence"), "got: {md}");
+            assert!(md.contains("ri:userkey=\"6cb6d404f61e0043d34f805b8eca16d6\""));
+            assert!(
+                !md.contains("display/~6cb6d404"),
+                "no link to a profile that does not exist"
+            );
+        }
 
-    #[test]
-    fn an_edited_mention_goes_back_as_the_element_it_came_from() {
-        let opts = opts_with_user();
-        let edited = "Please ask [@Alice Ng](https://wiki.corp/display/~alice.ng) first.";
-        let storage = crate::markdown_to_storage(edited, &opts).unwrap();
+        #[test]
+        fn an_edited_mention_goes_back_as_the_element_it_came_from() {
+            let opts = opts_with_user();
+            let edited = "Please ask [@Alice Ng](https://wiki.corp/display/~alice.ng) first.";
+            let storage = crate::markdown_to_storage(edited, &opts).unwrap();
 
-        assert!(
+            assert!(
             storage.contains(
                 r#"<ac:link><ri:user ri:userkey="6cb6d404f61e0043d34f805b8eca16d6" /></ac:link>"#
             ),
             "a mention must not degrade into a plain link: {storage}"
         );
-    }
+        }
 
-    #[test]
-    fn an_account_id_mention_round_trips_through_its_own_attribute() {
-        let mut users = HashMap::new();
-        users.insert(
-            "557058:abc".to_string(),
-            UserLink {
-                display_name: "Bob Kaur".into(),
-                profile_url: "https://acme.atlassian.net/wiki/people/557058:abc".into(),
-                id_attr: crate::UserIdAttr::AccountId,
-                id_value: "557058:abc".into(),
-            },
-        );
-        let opts = ConvertOptions {
-            users,
-            ..Default::default()
-        };
+        #[test]
+        fn an_account_id_mention_round_trips_through_its_own_attribute() {
+            let mut users = HashMap::new();
+            users.insert(
+                "557058:abc".to_string(),
+                UserLink {
+                    display_name: "Bob Kaur".into(),
+                    profile_url: "https://acme.atlassian.net/wiki/people/557058:abc".into(),
+                    id_attr: crate::UserIdAttr::AccountId,
+                    id_value: "557058:abc".into(),
+                },
+            );
+            let opts = ConvertOptions {
+                users,
+                ..Default::default()
+            };
 
-        let storage = "<p>cc <ac:link><ri:user ri:account-id=\"557058:abc\"/></ac:link></p>";
-        let md = crate::storage_to_markdown(storage, &opts).unwrap().markdown;
-        assert!(md.contains("[@Bob Kaur](https://acme.atlassian.net/wiki/people/557058:abc)"));
+            let storage = "<p>cc <ac:link><ri:user ri:account-id=\"557058:abc\"/></ac:link></p>";
+            let md = crate::storage_to_markdown(storage, &opts).unwrap().markdown;
+            assert!(md.contains("[@Bob Kaur](https://acme.atlassian.net/wiki/people/557058:abc)"));
 
-        let back = crate::markdown_to_storage(&md, &opts).unwrap();
-        assert!(
-            back.contains(r#"ri:account-id="557058:abc""#),
-            "got: {back}"
-        );
-    }
+            let back = crate::markdown_to_storage(&md, &opts).unwrap();
+            assert!(
+                back.contains(r#"ri:account-id="557058:abc""#),
+                "got: {back}"
+            );
+        }
 
-    #[test]
-    fn an_explicit_link_body_still_wins_over_the_display_name() {
-        let storage = "<p><ac:link><ri:user ri:userkey=\"6cb6d404f61e0043d34f805b8eca16d6\"/>\
+        #[test]
+        fn an_explicit_link_body_still_wins_over_the_display_name() {
+            let storage = "<p><ac:link><ri:user ri:userkey=\"6cb6d404f61e0043d34f805b8eca16d6\"/>\
             <ac:plain-text-link-body><![CDATA[our reviewer]]></ac:plain-text-link-body></ac:link></p>";
-        let md = crate::storage_to_markdown(storage, &opts_with_user())
-            .unwrap()
-            .markdown;
-        assert!(
-            md.contains("[our reviewer](https://wiki.corp/display/~alice.ng)"),
-            "got: {md}"
-        );
-    }
-}
-
-// Padding to a longer cell makes every other row unreadable (ADR-0021#d19)
-const MAX_PADDED_WIDTH: usize = 60;
-
-fn format_table(cells: &[Vec<String>], width: usize) -> String {
-    let widths: Vec<usize> = (0..width)
-        .map(|column| {
-            let widest = cells
-                .iter()
-                .filter_map(|row| row.get(column))
-                .map(|cell| display_width(cell))
-                .max()
-                .unwrap_or(1);
-            widest.clamp(3, MAX_PADDED_WIDTH)
-        })
-        .collect();
-
-    let Some((header, body)) = cells.split_first() else {
-        return String::new();
-    };
-    let mut out = String::new();
-    write_row(&mut out, header, &widths);
-    out.push('|');
-    for target in &widths {
-        let _ = write!(out, " {} |", "-".repeat(*target));
-    }
-    out.push('\n');
-    for row in body {
-        write_row(&mut out, row, &widths);
-    }
-    out.trim_end().to_string()
-}
-
-fn write_row(out: &mut String, row: &[String], widths: &[usize]) {
-    out.push('|');
-    for (column, target) in widths.iter().enumerate() {
-        let cell = row.get(column).map_or(" ", String::as_str).trim_end();
-        let padding = target.saturating_sub(display_width(cell));
-        let _ = write!(out, " {cell}{} |", " ".repeat(padding));
-    }
-    out.push('\n');
-}
-
-fn display_width(text: &str) -> usize {
-    unicode_width::UnicodeWidthStr::width(text)
-}
-
-#[cfg(test)]
-mod table_layout_tests {
-    use super::*;
-    use crate::ConvertOptions;
-
-    fn render(storage: &str) -> String {
-        crate::storage_to_markdown(storage, &ConvertOptions::default())
-            .unwrap()
-            .markdown
+            let md = crate::storage_to_markdown(storage, &opts_with_user())
+                .unwrap()
+                .markdown;
+            assert!(
+                md.contains("[our reviewer](https://wiki.corp/display/~alice.ng)"),
+                "got: {md}"
+            );
+        }
     }
 
-    #[test]
-    fn columns_line_up() {
-        let storage = "<table><tbody>\
+    mod table_layout {
+        use super::*;
+        use crate::ConvertOptions;
+
+        fn render(storage: &str) -> String {
+            crate::storage_to_markdown(storage, &ConvertOptions::default())
+                .unwrap()
+                .markdown
+        }
+
+        #[test]
+        fn columns_line_up() {
+            let storage = "<table><tbody>\
             <tr><th>Name</th><th>Owner</th></tr>\
             <tr><td>Onboarding</td><td>HR</td></tr>\
             <tr><td>DB</td><td>Platform</td></tr>\
             </tbody></table>";
 
-        assert_eq!(
-            render(storage).trim_end(),
-            "\
+            assert_eq!(
+                render(storage).trim_end(),
+                "\
 | Name       | Owner    |
 | ---------- | -------- |
 | Onboarding | HR       |
 | DB         | Platform |"
-        );
-    }
+            );
+        }
 
-    #[test]
-    fn a_very_wide_column_is_left_ragged() {
-        let long = "x".repeat(200);
-        let storage = format!(
-            "<table><tbody><tr><th>A</th></tr><tr><td>{long}</td></tr>\
+        #[test]
+        fn a_very_wide_column_is_left_ragged() {
+            let long = "x".repeat(200);
+            let storage = format!(
+                "<table><tbody><tr><th>A</th></tr><tr><td>{long}</td></tr>\
              <tr><td>short</td></tr></tbody></table>"
-        );
-        let md = render(&storage);
+            );
+            let md = render(&storage);
 
-        let shortest = md.lines().map(|l| l.chars().count()).min().unwrap();
-        assert!(
-            shortest <= MAX_PADDED_WIDTH + 4,
-            "rows blew out to {shortest} columns:\n{md}"
-        );
-        assert!(md.contains(&long), "the long cell is still intact");
-    }
+            let shortest = md.lines().map(|l| l.chars().count()).min().unwrap();
+            assert!(
+                shortest <= MAX_PADDED_WIDTH + 4,
+                "rows blew out to {shortest} columns:\n{md}"
+            );
+            assert!(md.contains(&long), "the long cell is still intact");
+        }
 
-    #[test]
-    fn wide_characters_are_measured_by_the_space_they_take() {
-        let storage = "<table><tbody><tr><th>Key</th><th>Name</th></tr>\
+        #[test]
+        fn wide_characters_are_measured_by_the_space_they_take() {
+            let storage = "<table><tbody><tr><th>Key</th><th>Name</th></tr>\
             <tr><td>jp</td><td>日本語</td></tr>\
             <tr><td>en</td><td>English</td></tr></tbody></table>";
-        let md = render(storage);
+            let md = render(storage);
 
-        let widths: Vec<usize> = md.lines().map(display_width).collect();
-        assert!(
-            widths.windows(2).all(|w| w[0] == w[1]),
-            "every row should be the same width:\n{md}"
-        );
-    }
-
-    #[test]
-    fn an_empty_cell_still_holds_its_column_open() {
-        let storage = "<table><tbody><tr><th>A</th><th>B</th></tr>\
-            <tr><td></td><td>filled</td></tr></tbody></table>";
-        let md = render(storage);
-        for line in md.lines() {
-            assert_eq!(line.matches('|').count(), 3, "row lost a column: {line}");
+            let widths: Vec<usize> = md.lines().map(display_width).collect();
+            assert!(
+                widths.windows(2).all(|w| w[0] == w[1]),
+                "every row should be the same width:\n{md}"
+            );
         }
-    }
 
-    #[test]
-    fn the_separator_row_matches_the_column_widths() {
-        let md =
-            render("<table><tbody><tr><th>Column</th></tr><tr><td>v</td></tr></tbody></table>");
-        let lines: Vec<&str> = md.lines().collect();
-        assert_eq!(display_width(lines[0]), display_width(lines[1]));
-        assert!(lines[1].contains("------"), "got {}", lines[1]);
-    }
+        #[test]
+        fn an_empty_cell_still_holds_its_column_open() {
+            let storage = "<table><tbody><tr><th>A</th><th>B</th></tr>\
+            <tr><td></td><td>filled</td></tr></tbody></table>";
+            let md = render(storage);
+            for line in md.lines() {
+                assert_eq!(line.matches('|').count(), 3, "row lost a column: {line}");
+            }
+        }
 
-    #[test]
-    fn an_aligned_table_still_parses_back_to_the_same_table() {
-        let storage = "<table><tbody><tr><th>Name</th><th>Owner</th></tr>\
+        #[test]
+        fn the_separator_row_matches_the_column_widths() {
+            let md =
+                render("<table><tbody><tr><th>Column</th></tr><tr><td>v</td></tr></tbody></table>");
+            let lines: Vec<&str> = md.lines().collect();
+            assert_eq!(display_width(lines[0]), display_width(lines[1]));
+            assert!(lines[1].contains("------"), "got {}", lines[1]);
+        }
+
+        #[test]
+        fn an_aligned_table_still_parses_back_to_the_same_table() {
+            let storage = "<table><tbody><tr><th>Name</th><th>Owner</th></tr>\
             <tr><td>Onboarding</td><td>HR</td></tr></tbody></table>";
-        let md = render(storage);
-        let back = crate::markdown_to_storage(&md, &ConvertOptions::default()).unwrap();
+            let md = render(storage);
+            let back = crate::markdown_to_storage(&md, &ConvertOptions::default()).unwrap();
 
-        assert!(back.contains("<table>"), "got {back}");
-        assert!(back.contains("Onboarding"));
-        assert!(
-            !back.contains("Onboarding "),
-            "padding leaked into the cell: {back}"
-        );
+            assert!(back.contains("<table>"), "got {back}");
+            assert!(back.contains("Onboarding"));
+            assert!(
+                !back.contains("Onboarding "),
+                "padding leaked into the cell: {back}"
+            );
+        }
     }
 }

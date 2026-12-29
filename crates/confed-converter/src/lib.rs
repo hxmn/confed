@@ -307,13 +307,15 @@ pub fn storage_fragment_to_markdown(storage: &str) -> ConvertResult<String> {
 }
 
 #[cfg(test)]
-mod user_reference_tests {
+mod tests {
+    use super::*;
+
     #[test]
     fn every_mention_is_found_once_with_its_attribute() {
         let storage = "<p>Ask <ac:link><ri:user ri:userkey=\"abc123\"/></ac:link> or \
             <ac:link><ri:user ri:account-id=\"557058:x\"/></ac:link>, and \
             <ac:link><ri:user ri:userkey=\"abc123\"/></ac:link> again.</p>";
-        let mut found = super::user_references(storage);
+        let mut found = user_references(storage);
         found.sort();
 
         assert_eq!(
@@ -329,22 +331,17 @@ mod user_reference_tests {
     #[test]
     fn a_page_with_nobody_in_it_yields_nothing() {
         assert_eq!(
-            super::user_references("<p>Just prose.</p>"),
+            user_references("<p>Just prose.</p>"),
             Vec::<(String, String)>::new()
         );
-        assert_eq!(super::user_references(""), Vec::<(String, String)>::new());
+        assert_eq!(user_references(""), Vec::<(String, String)>::new());
     }
 
     #[test]
     fn an_escaped_value_is_unescaped() {
-        let found = super::user_references(r#"<ri:user ri:username="a&amp;b"/>"#);
+        let found = user_references(r#"<ri:user ri:username="a&amp;b"/>"#);
         assert_eq!(found, [("username".to_string(), "a&b".to_string())]);
     }
-}
-
-#[cfg(test)]
-mod attachment_reference_tests {
-    use super::attachment_references;
 
     #[test]
     fn images_and_file_links_name_the_pages_own_attachments() {
