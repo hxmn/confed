@@ -1,19 +1,21 @@
-//! Flavor-independent domain types. Both the Cloud (v2) and Data Center (v1)
-//! clients map their wire formats onto these.
+//! Confluence's things as confed sees them, the same on both flavors.
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
 macro_rules! id_newtype {
-    ($name:ident) => {
+    ($(#[$doc:meta])* $name:ident) => {
+        $(#[$doc])*
         #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
         #[serde(transparent)]
         pub struct $name(pub String);
 
         impl $name {
+            /// Wraps an id as the server gave it.
             pub fn new(value: impl Into<String>) -> Self {
                 Self(value.into())
             }
+            /// The id as the server gave it.
             pub fn as_str(&self) -> &str {
                 &self.0
             }
@@ -39,19 +41,32 @@ macro_rules! id_newtype {
     };
 }
 
-id_newtype!(PageId);
-id_newtype!(AttachmentId);
-id_newtype!(CommentId);
+id_newtype!(
+    /// The content id of a page.
+    PageId
+);
+id_newtype!(
+    /// The content id of an attachment.
+    AttachmentId
+);
+id_newtype!(
+    /// The content id of a comment.
+    CommentId
+);
 
-/// Confluence flavor. Cloud speaks REST v2, Data Center speaks REST v1.
+/// Which Confluence a site is. Cloud speaks REST v2, Data Center speaks REST v1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Flavor {
+    /// Atlassian's hosted Confluence.
     Cloud,
+    /// A self-hosted Data Center or Server installation.
     DataCenter,
 }
 
 impl Flavor {
+    /// The name stored in a workspace and shown in JSON: `cloud` or `datacenter`.
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Flavor::Cloud => "cloud",
@@ -79,24 +94,26 @@ impl std::str::FromStr for Flavor {
     }
 }
 
-/// What the connected instance can do. Commands branch on capabilities, never on
-/// [`Flavor`] directly, so gaps are reported uniformly (exit code 9).
+/// What the connected instance can do. Commands branch on capabilities, never on [`Flavor`], so
+/// gaps are reported the same way everywhere (exit code 9).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Capabilities {
+    /// The flavor these capabilities belong to.
     pub flavor: Flavor,
-    /// Creating inline comments through the API. On Data Center this is the
-    /// private `rest/inlinecomments/1.0` plugin API, and creating one adds a
-    /// page version.
+    /// Whether inline comments can be created through the API.
     pub inline_comment_create: bool,
-    /// Resolving comments through the API (on Data Center, inline threads only).
+    /// Whether comments can be resolved through the API; on Data Center, inline threads only.
     pub comment_resolve: bool,
-    /// Atlassian Document Format bodies available (Cloud only; confed still syncs storage).
+    /// Whether bodies are available in Atlassian Document Format. Cloud only; confed syncs storage
+    /// all the same.
     pub adf: bool,
-    /// Default in-flight request ceiling for this flavor.
+    /// How many requests may be in flight at once, unless the user sets a limit.
     pub max_request_concurrency: usize,
 }
 
 impl Capabilities {
+    /// What Confluence Cloud can do.
+    #[must_use]
     pub fn cloud() -> Self {
         Self {
             flavor: Flavor::Cloud,
@@ -107,6 +124,8 @@ impl Capabilities {
         }
     }
 
+    /// What Confluence Data Center can do.
+    #[must_use]
     pub fn data_center() -> Self {
         Self {
             flavor: Flavor::DataCenter,
@@ -118,14 +137,17 @@ impl Capabilities {
     }
 }
 
-/// A space identity. v2 Cloud endpoints need the numeric id; v1 DC uses the key.
+/// The identity of a space. Cloud's v2 endpoints take the numeric id, Data Center's v1 the key.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpaceId {
+    /// The space key, such as `DOCS`; `~name` for a personal space.
     pub key: String,
+    /// The server's numeric id, or `None` when it has not been looked up.
     pub numeric: Option<String>,
 }
 
 impl SpaceId {
+    /// Identifies a space by its key alone.
     pub fn from_key(key: impl Into<String>) -> Self {
         Self {
             key: key.into(),
@@ -134,32 +156,37 @@ impl SpaceId {
     }
 }
 
+/// A Confluence space.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Space {
+    /// The key, and the numeric id when the server sent it.
     pub id: SpaceId,
+    /// The display name; the key when the server sent no name.
     pub name: String,
+    /// The type the server gives it, such as `global` or `personal`.
     pub kind: Option<String>,
+    /// The page at the top of the space's tree, when it has one and the server says.
     pub homepage_id: Option<PageId>,
     /// `current` or `archived`, when the server says.
     #[serde(default)]
     pub status: Option<String>,
 }
 
-/// How a page's markup identifies a person. Which one appears depends on the
-/// flavor and on how old the content is.
+/// How a page's markup identifies a person. Which form appears depends on the flavor and on the age
+/// of the content.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UserReference {
-    /// Cloud, and the only identifier Cloud exposes.
+    /// An Atlassian account id, the only identifier Cloud exposes.
     AccountId(String),
-    /// Data Center's opaque key, what `ri:userkey` carries.
+    /// Data Center's opaque key, as `ri:userkey` carries it.
     UserKey(String),
-    /// Older Data Center content.
+    /// A username, in older Data Center content.
     Username(String),
 }
 
 impl UserReference {
-    /// The value as it appears in the markup, which is also how confed keys its
-    /// cache of resolved people.
+    /// The value as it appears in the markup, also the key of confed's cache of resolved people.
+    #[must_use]
     pub fn value(&self) -> &str {
         match self {
             UserReference::AccountId(v)
@@ -169,6 +196,7 @@ impl UserReference {
     }
 
     /// The `ri:user` attribute this reference came from, without the prefix.
+    #[must_use]
     pub fn attribute(&self) -> &'static str {
         match self {
             UserReference::AccountId(_) => "account-id",
@@ -178,28 +206,41 @@ impl UserReference {
     }
 }
 
+/// A person with an account on the site.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct User {
+    /// The Atlassian account id, on Cloud.
     pub account_id: Option<String>,
-    /// Data Center's stable user key — what a mention in storage carries.
+    /// Data Center's stable user key, as a mention in storage carries it.
     #[serde(default)]
     pub user_key: Option<String>,
+    /// The login name, on Data Center; the user key when the server sent no name.
     pub username: Option<String>,
+    /// The name to show. When the server sent none, the best identifier there is.
     pub display_name: String,
+    /// The email address, or `None` when the person or the site hides it.
     pub email: Option<String>,
 }
 
+/// Where a page is in its life.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PageStatus {
+    /// Published and in the page tree.
     Current,
+    /// Archived, and left out of the listing of current pages.
     Archived,
+    /// An unpublished draft.
     Draft,
+    /// In the space's trash, from where it can be restored.
     Trashed,
+    /// Purged from the trash.
     Deleted,
 }
 
 impl PageStatus {
+    /// The word both REST APIs use for the status.
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             PageStatus::Current => "current",
@@ -210,6 +251,9 @@ impl PageStatus {
         }
     }
 
+    /// Reads the server's word for a status, in any case. An unknown word means
+    /// [`PageStatus::Current`].
+    #[must_use]
     pub fn parse(s: &str) -> Self {
         match s.to_ascii_lowercase().as_str() {
             "archived" => PageStatus::Archived,
@@ -224,78 +268,107 @@ impl PageStatus {
 /// Everything about a page except its body.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PageSummary {
+    /// The server's content id, which never changes, not even in a move to another space.
     pub id: PageId,
+    /// The title, unique within its space.
     pub title: String,
+    /// The key of the space the page is in.
     pub space_key: String,
+    /// The page above this one, or `None` at the top of the space and in a container.
     pub parent_id: Option<PageId>,
-    /// Sibling ordering when the server exposes it.
+    /// The place among its siblings, when the server exposes it.
     pub position: Option<i64>,
+    /// The current version, starting at 1.
     pub version: u32,
+    /// Whether the page is current, archived, a draft or deleted.
     pub status: PageStatus,
-    /// `None` when the response does not carry labels — the Cloud page
-    /// listing never does — which is not the same as a page with none.
+    /// The labels, or `None` when the response carries none, as the Cloud page listing never does.
+    /// That is not the same as a page without labels.
     pub labels: Option<Vec<String>>,
-    /// The kind of what the page sits under when it is not a page — a Cloud
-    /// `folder`, `whiteboard` or `database`. confed syncs pages only, so such
-    /// a page is placed as top-level, with `parent_id` empty.
+    /// The kind of the Cloud container the page sits in (`folder`, `whiteboard`, `database`), when
+    /// it does not sit under a page. Such a page has no `parent_id` and is placed at the top.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub container_parent: Option<String>,
-    /// That container's id, when the listing says.
+    /// The id of that container, when the listing says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub container_id: Option<String>,
+    /// Who saved the current version: an account id on Cloud, a display name on Data Center.
     pub author: Option<String>,
+    /// When the page was created, as the server writes it (ISO 8601).
     pub created_at: Option<String>,
+    /// When the current version was saved, as the server writes it (ISO 8601).
     pub updated_at: Option<String>,
 }
 
+/// A page with its body.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Page {
+    /// Everything except the body.
     #[serde(flatten)]
     pub summary: PageSummary,
-    /// Confluence storage format (XHTML). The merge base of record.
+    /// The body in Confluence storage format (XHTML), which is the base of every merge.
     pub body_storage: String,
 }
 
+/// A page for [`crate::ConfluenceClient::create_page`].
 #[derive(Clone, Debug, Default)]
 pub struct NewPage {
+    /// The space to create it in.
     pub space: SpaceId,
+    /// The title, which no other page in the space may have.
     pub title: String,
+    /// The page to create it under, or `None` for the top of the space.
     pub parent_id: Option<PageId>,
+    /// The body in storage format.
     pub body_storage: String,
+    /// The labels to give it.
     pub labels: Vec<String>,
 }
 
-/// An optimistic-concurrency update: `version` is the *new* version number,
-/// which the server accepts only if it is exactly `base + 1`.
+/// A new version of a page, for [`crate::ConfluenceClient::update_page`].
 #[derive(Clone, Debug)]
 pub struct PageUpdate {
+    /// The title of the new version; both APIs require it even when it does not change.
     pub title: String,
+    /// The new body in storage format, or `None` to leave the body alone.
     pub body_storage: Option<String>,
+    /// The number of the new version. The server accepts it only when it is the current version
+    /// plus one.
     pub version: u32,
+    /// The page to move it under, or `None` to leave it where it is.
     pub parent_id: Option<PageId>,
+    /// The new status, or `None` to leave it as it is.
     pub status: Option<PageStatus>,
+    /// The comment shown beside the version in the page history.
     pub message: Option<String>,
 }
 
+/// Where [`crate::ConfluenceClient::move_page`] puts a page among its new siblings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Position {
+    /// Last under the new parent.
     Append,
+    /// Just before the sibling with this content id.
     Before(u64),
+    /// Just after the sibling with this content id.
     After(u64),
 }
 
-/// Where [`crate::ConfluenceClient::move_page_to`] puts a page, relative to its
-/// target: as the target's last child, or as its sibling before or after it.
+/// Where [`crate::ConfluenceClient::move_page_to`] puts a page, relative to its target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MovePosition {
+    /// As the target's last child.
     Append,
+    /// As the target's sibling, just before it.
     Before,
+    /// As the target's sibling, just after it.
     After,
 }
 
 impl MovePosition {
     /// The path segment the move endpoint takes.
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             MovePosition::Append => "append",
@@ -305,26 +378,27 @@ impl MovePosition {
     }
 }
 
-/// What a capability probe found out.
+/// What asking a server for a capability found out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Probe {
-    /// The server answered the way a server with the API does.
+    /// The server has it.
     Available,
-    /// Data Center without the REST move endpoint: confed falls back to the
-    /// web UI's move action, which is not a documented API.
+    /// Data Center without the REST move endpoint; the web UI's undocumented move action works
+    /// instead.
     WebAction,
-    /// Data Center without the REST move endpoint, whose web move action
-    /// refuses scripted requests: its XSRF check passes neither
-    /// `X-Atlassian-Token: no-check` nor a session token.
+    /// Data Center without the REST move endpoint, and its web move action refuses scripted
+    /// requests.
     WebActionRefused,
-    /// The server answered the way a server without the API does.
+    /// The server does not have it.
     Unavailable,
     /// The answer said neither: a proxy, an outage, or an unfamiliar server.
     Unknown,
 }
 
 impl Probe {
+    /// The name used in JSON output, such as `web_action`.
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Probe::Available => "available",
@@ -336,69 +410,93 @@ impl Probe {
     }
 }
 
+/// The representation a page body is asked for in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BodyFormat {
+    /// Confluence storage format (XHTML), the only one confed syncs.
     Storage,
 }
 
+/// A file attached to a page.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Attachment {
+    /// The content id, which stays the same across versions of the file.
     pub id: AttachmentId,
+    /// The page it is attached to.
     pub page_id: PageId,
+    /// The name it was uploaded under. It comes from the server, so check it before using it as a
+    /// path.
     pub filename: String,
+    /// The MIME type the server stores for it.
     pub media_type: Option<String>,
+    /// The size in bytes, when the server says.
     pub file_size: Option<u64>,
+    /// The file's own version, separate from the page's.
     pub version: u32,
-    /// Server-relative or absolute download path.
+    /// Where to download it: an absolute URL, or a path on the server.
     pub download_url: String,
 }
 
+/// Which kind of thread a comment belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CommentKind {
+    /// A comment on the page as a whole.
     Footer,
+    /// A comment attached to a piece of the page's text.
     Inline,
 }
 
 /// Where an inline comment attaches in the page text.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct InlineAnchor {
-    /// The highlighted text itself.
+    /// The highlighted text.
     pub text: String,
+    /// Text just before the highlight, used to find it again; empty when not known.
     #[serde(default)]
     pub context_before: String,
+    /// Text just after the highlight, used to find it again; empty when not known.
     #[serde(default)]
     pub context_after: String,
-    /// Confluence's own marker reference, when the API exposes it.
+    /// The `ac:ref` of the comment's marker in the page storage, when the API exposes it.
     #[serde(default)]
     pub marker_ref: Option<String>,
-    /// True when the anchor text can no longer be found in the body.
+    /// Whether the highlighted text can no longer be found in the body.
     #[serde(default)]
     pub orphaned: bool,
-    /// When creating: which occurrence of `text` on the page is meant, and how
-    /// many there are. `None` means the text is unique.
+    /// When creating: which occurrence of `text` is meant, counted from 0. `None` when the text is
+    /// unique.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub match_index: Option<usize>,
+    /// When creating: how often `text` occurs on the page. `None` when the text is unique.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub match_count: Option<usize>,
 }
 
+/// A comment on a page.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Comment {
+    /// The server's content id.
     pub id: CommentId,
+    /// The page it is on.
     pub page_id: PageId,
+    /// The comment it answers, or `None` when it starts a thread.
     pub parent_comment_id: Option<CommentId>,
+    /// Whether it is on the page or on a piece of its text.
     pub kind: CommentKind,
+    /// Who wrote it: an account id on Cloud, a display name on Data Center.
     pub author: Option<String>,
+    /// When it was written, as the server writes it (ISO 8601).
     pub created_at: Option<String>,
+    /// The body in storage format.
     pub body_storage: String,
+    /// Whether its thread is resolved.
     pub resolved: bool,
-    /// Present for [`CommentKind::Inline`].
+    /// The text an inline comment is attached to. `None` for a footer comment and for a reply.
     pub anchor: Option<InlineAnchor>,
 }
 
-/// Where something a page carries beside its body — its comments, or its
-/// attachments — changed recently, as far as the server can say.
+/// Which pages had a comment or an attachment changed recently, as far as the server can say.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ContentActivity {
     /// The pages with one added or edited in the window.
@@ -407,40 +505,53 @@ pub enum ContentActivity {
     Unbounded,
 }
 
-/// [`ContentActivity`], by the name it had while comments were all it described.
+/// [`ContentActivity`], by its earlier name.
 pub type CommentActivity = ContentActivity;
 
+/// One version in a page's history.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PageVersion {
+    /// The version number, starting at 1.
     pub number: u32,
+    /// Who saved it: an account id on Cloud, a name on Data Center.
     pub author: Option<String>,
+    /// When it was saved, as the server writes it (ISO 8601).
     pub when: Option<String>,
+    /// The version comment, or `None` when none was given.
     pub message: Option<String>,
 }
 
+/// A page found by [`crate::ConfluenceClient::search_cql`].
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SearchResult {
+    /// The page's content id.
     pub page_id: PageId,
+    /// The title, without the search's highlighting.
     pub title: String,
+    /// The key of the space it is in, when the answer names it.
     pub space_key: Option<String>,
+    /// The page's address for a browser.
     pub url: String,
+    /// The text around the match, without the search's highlighting.
     pub excerpt: Option<String>,
     /// The current version, when the server was asked to expand it.
     pub version: Option<u32>,
     /// Who last changed the page, when the server was asked to expand it.
     pub author: Option<String>,
-    /// When it last changed. Search reports this even without an expansion.
+    /// When the page last changed, as the server writes it.
     pub when: Option<String>,
 }
 
 /// A space for [`crate::ConfluenceClient::create_space`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewSpace {
+    /// The key to give it; no other space may have it.
     pub key: String,
+    /// The display name.
     pub name: String,
-    /// Plain text: the only representation both flavors take.
+    /// The description as plain text, the only representation both flavors take.
     pub description: Option<String>,
-    /// Visible to its creator only.
+    /// Whether only its creator can see it.
     pub private: bool,
 }
 
@@ -448,15 +559,17 @@ pub struct NewSpace {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SpaceRefusal {
-    /// A space has the key already — current, archived or personal.
+    /// Another space, be it current, archived or personal, has the key.
     KeyTaken,
-    /// The server does not take the key as a space key.
+    /// The server does not accept the key as a space key.
     InvalidKey,
     /// The account may not create spaces.
     NoPermission,
 }
 
 impl SpaceRefusal {
+    /// The name used in JSON output, such as `key_taken`.
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             SpaceRefusal::KeyTaken => "key_taken",
@@ -466,38 +579,47 @@ impl SpaceRefusal {
     }
 }
 
-/// A user for [`crate::ConfluenceClient::create_user`]. Without a password
-/// the server mails the person a link to set one, which `notify` asks for.
+/// A user for [`crate::AdminClient::create_user`].
 #[derive(Clone, Debug)]
 pub struct NewUser {
+    /// The login name.
     pub username: String,
+    /// The display name.
     pub full_name: String,
+    /// The address the server writes to.
     pub email: String,
+    /// The first password, or `None` to have the person set one from a mailed link.
     pub password: Option<crate::secret::Secret>,
+    /// Whether the server mails the person about the account.
     pub notify: bool,
 }
 
-/// The profile fields an administrator may change; `None` leaves one alone.
+/// The profile fields an administrator may change.
 #[derive(Clone, Debug, Default)]
 pub struct UserUpdate {
+    /// The new display name, or `None` to leave it alone.
     pub full_name: Option<String>,
+    /// The new email address, or `None` to leave it alone.
     pub email: Option<String>,
 }
 
-/// A user group. Data Center knows a group by its name; Cloud also gives it an
-/// id, which its write endpoints take.
+/// A group of users.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Group {
+    /// The name, which identifies the group on Data Center.
     pub name: String,
+    /// The id that Cloud's write endpoints take; `None` on Data Center.
     pub id: Option<String>,
 }
 
-/// Who a space permission or role is for, as the caller names them: a user by
-/// username on Data Center and by account id on Cloud, a group by name.
+/// Who a space permission or role is for, as the caller names them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Subject {
+    /// A user, by username on Data Center and by account id on Cloud.
     User(String),
+    /// A group, by name.
     Group(String),
+    /// Everybody who is not signed in.
     Anonymous,
 }
 
@@ -511,17 +633,23 @@ impl fmt::Display for Subject {
     }
 }
 
+/// What kind of holder a permission or role has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PrincipalKind {
+    /// One user.
     User,
+    /// A group of users.
     Group,
+    /// Everybody who is not signed in.
     Anonymous,
-    /// Anything else a server reports (Cloud's access classes).
+    /// Anything else a server reports, such as Cloud's access classes.
     Other,
 }
 
 impl PrincipalKind {
+    /// The name used in JSON output, such as `group`.
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             PrincipalKind::User => "user",
@@ -532,20 +660,23 @@ impl PrincipalKind {
     }
 }
 
-/// Who a permission or role is for, as the server reports it: an id (the
-/// userkey or account id, or a Cloud group id; a Data Center group's name), a
-/// name to show when one is known, and for a Data Center user the username,
-/// which is how a [`Subject`] names them.
+/// Who holds a permission or role, as the server reports it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Principal {
+    /// What kind of holder this is.
     pub kind: PrincipalKind,
+    /// The user key, the account id or the Cloud group id; for a Data Center group, its name.
     pub id: Option<String>,
+    /// A name to show, when one is known.
     pub name: Option<String>,
+    /// The username of a Data Center user, which is how a [`Subject`] names them.
     #[serde(default)]
     pub username: Option<String>,
 }
 
 impl Principal {
+    /// Everybody who is not signed in.
+    #[must_use]
     pub fn anonymous() -> Self {
         Self {
             kind: PrincipalKind::Anonymous,
@@ -555,7 +686,8 @@ impl Principal {
         }
     }
 
-    /// The name when known, else the id.
+    /// The name when known, else the id, else the kind.
+    #[must_use]
     pub fn label(&self) -> String {
         match (&self.name, &self.id) {
             (Some(name), _) => name.clone(),
@@ -565,15 +697,16 @@ impl Principal {
     }
 }
 
-/// One thing a space permission allows: an operation on a kind of content,
-/// written `target:key` (`space:read`, `page:create`).
+/// One thing a space permission allows, written `target:key` (`space:read`, `page:create`).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct SpaceOperation {
+    /// What it applies to, such as `space`, `page` or `comment`.
     pub target: String,
+    /// What it allows there, such as `read` or `create`.
     pub key: String,
 }
 
-/// The operations Data Center's space permission API takes (9.1+).
+/// The operations Data Center's space permission API takes (9.1 and later), as `(target, key)`.
 pub const DC_SPACE_OPERATIONS: &[(&str, &str)] = &[
     ("space", "read"),
     ("space", "administer"),
@@ -591,8 +724,8 @@ pub const DC_SPACE_OPERATIONS: &[(&str, &str)] = &[
     ("attachment", "delete"),
 ];
 
-/// The operations Cloud's v1 space permission API takes. `space:delete` is
-/// "delete own", `space:restrict_content` "add/delete restrictions".
+/// The operations Cloud's v1 space permission API takes, as `(target, key)`. `space:delete` is
+/// "delete own", `space:restrict_content` is "add/delete restrictions".
 pub const CLOUD_SPACE_OPERATIONS: &[(&str, &str)] = &[
     ("space", "read"),
     ("space", "administer"),
@@ -610,12 +743,13 @@ pub const CLOUD_SPACE_OPERATIONS: &[(&str, &str)] = &[
     ("attachment", "delete"),
 ];
 
-/// Text that is not `target:key`, as [`SpaceOperation::parse`] takes it.
+/// The text given to [`SpaceOperation::parse`], which is not `target:key`.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("`{0}` is not an operation: write it as target:key, e.g. space:read")]
 pub struct InvalidOperation(pub String);
 
 impl SpaceOperation {
+    /// An operation from its two parts, which are not checked.
     pub fn new(target: impl Into<String>, key: impl Into<String>) -> Self {
         Self {
             target: target.into(),
@@ -623,7 +757,11 @@ impl SpaceOperation {
         }
     }
 
-    /// `target:key`, as the command line writes it.
+    /// Reads `target:key`, as the command line writes it, in any case.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidOperation`] when the text is not two non-empty parts joined by a colon.
     pub fn parse(text: &str) -> Result<Self, InvalidOperation> {
         match text.trim().split_once(':') {
             Some((target, key)) if !target.trim().is_empty() && !key.trim().is_empty() => {
@@ -636,7 +774,8 @@ impl SpaceOperation {
         }
     }
 
-    /// The operations `flavor`'s space permission API accepts.
+    /// The operations that `flavor`'s space permission API accepts, as `(target, key)`.
+    #[must_use]
     pub fn valid_for(flavor: Flavor) -> &'static [(&'static str, &'static str)] {
         match flavor {
             Flavor::Cloud => CLOUD_SPACE_OPERATIONS,
@@ -644,6 +783,8 @@ impl SpaceOperation {
         }
     }
 
+    /// Whether `flavor`'s space permission API accepts this operation.
+    #[must_use]
     pub fn is_valid_for(&self, flavor: Flavor) -> bool {
         Self::valid_for(flavor)
             .iter()
@@ -657,26 +798,32 @@ impl fmt::Display for SpaceOperation {
     }
 }
 
-/// One permission granted in a space. `id` is Cloud's, which revoking it takes.
+/// One permission granted in a space.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SpacePermission {
+    /// The id that revoking it takes on Cloud; `None` on Data Center.
     pub id: Option<String>,
+    /// Who holds it.
     pub principal: Principal,
+    /// What it allows.
     pub operation: SpaceOperation,
 }
 
-/// How a site grants space access. Data Center, and Cloud before roles, grant
-/// permissions one by one; a Cloud site on roles assigns a role instead, and
-/// one in transition takes both.
+/// How a site grants access to spaces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RoleMode {
+    /// Permission by permission: Data Center, and Cloud before roles.
     Permissions,
+    /// Both permissions and roles, on a Cloud site that is moving to roles.
     Transition,
+    /// Roles only.
     Roles,
 }
 
 impl RoleMode {
+    /// The name used in JSON output, such as `transition`.
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             RoleMode::Permissions => "permissions",
@@ -685,10 +832,14 @@ impl RoleMode {
         }
     }
 
+    /// Whether single permissions can be granted.
+    #[must_use]
     pub fn grants_permissions(self) -> bool {
         matches!(self, RoleMode::Permissions | RoleMode::Transition)
     }
 
+    /// Whether roles can be assigned.
+    #[must_use]
     pub fn assigns_roles(self) -> bool {
         matches!(self, RoleMode::Roles | RoleMode::Transition)
     }
@@ -697,16 +848,22 @@ impl RoleMode {
 /// A role a Cloud space can assign: a named set of permissions.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SpaceRole {
+    /// The id that assigning it takes.
     pub id: String,
+    /// The display name.
     pub name: String,
     /// `system` or `custom`.
     pub kind: Option<String>,
+    /// What the role is for, when the site says.
     pub description: Option<String>,
 }
 
+/// A role held by somebody in a space.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RoleAssignment {
+    /// Who holds it.
     pub principal: Principal,
+    /// The id of the [`SpaceRole`] they hold.
     pub role_id: String,
 }
 

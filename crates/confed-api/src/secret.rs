@@ -1,12 +1,10 @@
-//! Secret wrapper: credentials must never reach logs or error messages, and
-//! do not outlive their use in memory.
+//! Credentials, kept out of logs, error messages and freed memory.
 
 use std::fmt;
 use zeroize::Zeroize;
 
-/// A string that refuses to print itself, and is overwritten when dropped —
-/// every clone of it too — so a token is not left in freed memory for a core
-/// dump or a swap file to keep.
+/// A credential that refuses to print itself and is overwritten in memory when dropped, every clone
+/// of it too.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Secret(String);
 
@@ -17,15 +15,19 @@ impl Drop for Secret {
 }
 
 impl Secret {
+    /// Wraps a credential.
     pub fn new(value: impl Into<String>) -> Self {
         Self(value.into())
     }
 
-    /// Explicit, greppable accessor: the only way to see the plaintext.
+    /// The plaintext, for the one place that sends or stores it.
+    #[must_use]
     pub fn expose(&self) -> &str {
         &self.0
     }
 
+    /// Whether there is no credential in it.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }

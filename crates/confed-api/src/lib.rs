@@ -1,18 +1,16 @@
 //! The Confluence client contract confed is built on.
 //!
-//! [`ConfluenceClient`] is the contract. `confed-cloud` implements it over REST v2
-//! and `confed-dc` over REST v1; this crate holds what they share — the types,
-//! errors and [`Http`] transport, the REST v1 wire formats (Cloud uses some of
-//! them too), and [`MockClient`], a stateful in-memory server for tests.
-//! Capability differences are reported through [`types::Capabilities`] rather
-//! than by branching on the flavor.
+//! `confed-cloud` implements [`ConfluenceClient`] over REST v2 and `confed-dc` over REST v1. This
+//! crate holds what they share: the types, the errors, the [`Http`] transport, the REST v1 wire
+//! formats, and, behind the `mock` feature, a stateful in-memory server for tests. Differences
+//! between the flavors are reported through [`Capabilities`].
 
 pub mod admin;
 pub mod client;
 pub mod error;
 pub mod http;
-/// A stateful in-memory Confluence for tests, behind the `mock` feature: it is
-/// not part of the published API, and release builds do not compile it.
+/// A stateful in-memory Confluence for tests. Not part of the published API: only the `mock`
+/// feature compiles it.
 #[cfg(any(test, feature = "mock"))]
 pub mod mock;
 pub mod paginate;
@@ -29,8 +27,9 @@ pub use mock::MockClient;
 pub use secret::Secret;
 pub use types::*;
 
-/// Guess the flavor from the base URL. Callers should still confirm with a probe
-/// (see [`detect_flavor`]) unless the user passed `--flavor`.
+/// The flavor a base URL implies, or `None` when the address does not say. Confirm it with
+/// [`detect_flavor`] unless the user named the flavor.
+#[must_use]
 pub fn guess_flavor(base_url: &str) -> Option<Flavor> {
     let host = url::Url::parse(base_url)
         .ok()?
@@ -43,26 +42,26 @@ pub fn guess_flavor(base_url: &str) -> Option<Flavor> {
     }
 }
 
-/// Probe the server to decide which API flavor it speaks.
+/// Asks the server which API it speaks. A refused credential still tells: the endpoint that refused
+/// it exists.
 ///
-/// Tries the URL heuristic first, then a cheap unauthenticated-ish probe of each
-/// API root. Auth failures still identify the flavor: a 401 from `/rest/api/space`
-/// means the endpoint exists.
+/// # Errors
+///
+/// [`ApiError::Url`] when `base_url` cannot be used, and [`ApiError::Network`] when neither API
+/// answers.
 pub async fn detect_flavor(base_url: &str, auth: Auth) -> ApiResult<Flavor> {
     if let Some(flavor) = guess_flavor(base_url) {
         return Ok(flavor);
     }
     let http = Http::new(base_url, auth, 2)?;
-    // Cloud sites answer under /wiki; DC installs answer at the context root.
     for (path, flavor) in [
         ("wiki/api/v2/spaces?limit=1", Flavor::Cloud),
         ("api/v2/spaces?limit=1", Flavor::Cloud),
         ("rest/api/space?limit=1", Flavor::DataCenter),
     ] {
         match http.get_json::<serde_json::Value>(path, &[]).await {
-            Ok(_) => return Ok(flavor),
-            Err(ApiError::Auth(_) | ApiError::Forbidden(_)) => return Ok(flavor),
-            Err(_) => continue,
+            Ok(_) | Err(ApiError::Auth(_) | ApiError::Forbidden(_)) => return Ok(flavor),
+            Err(_) => {}
         }
     }
     Err(ApiError::network(format!(
