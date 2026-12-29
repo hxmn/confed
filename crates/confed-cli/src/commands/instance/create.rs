@@ -1,19 +1,3 @@
-//! `confed instance create KEY --name …` — create a space with the root's
-//! shared credential, then clone it into `ROOT/KEY` as `instance clone KEY`
-//! does, which registers it and lists it in the root's `CLAUDE.md`.
-//!
-//! Everything that can be checked is checked before the space exists: the
-//! key, the name, the folder it would be cloned into, and whether a space has
-//! the key already. A clone that fails after the space was made says so and
-//! names `confed instance clone KEY`, which finishes it: the space is never
-//! created twice.
-//!
-//! `--permissions-from SRC` then grants in the new space what subjects hold in
-//! SRC, as `confed admin perms copy` does. What it needs is checked first too
-//! — that SRC can be read, that every `--map` names somebody who holds
-//! something there, that whoever it maps to exists or is a group to be made —
-//! and a copy that fails after the create says so the same way.
-
 use super::{setup, Connection};
 use crate::cli::{InstanceCloneArgs, InstanceCreateArgs};
 use crate::commands::{admin, space};
@@ -24,6 +8,8 @@ use confed_core::instance;
 use serde_json::{json, Value};
 use std::fmt::Write;
 
+/// Creates a space, then clones it into the root, and copies another space's permissions
+/// into it when asked to.
 pub async fn run(
     ctx: &mut Context,
     args: &InstanceCreateArgs,
@@ -35,7 +21,7 @@ pub async fn run(
     let key = new.key.clone();
     let rel = instance::default_dir(&key);
 
-    // The folder the clone needs, before the server is asked anything.
+    // What can be refused is refused before the space exists (ADR-0021#d149)
     let dir = instance.root().join(&rel);
     let folder_taken = !args.no_clone && dir.read_dir().is_ok_and(|mut d| d.next().is_some());
     let folder_error = || {
@@ -71,8 +57,7 @@ pub async fn run(
         if let Some(plan) = &permissions {
             output.result["permissions"] = plan.preview();
         }
-        // A taken key's folder is that space's own workspace, as a rule: one
-        // refusal says it all.
+        // A taken key's folder is that space's own; one refusal is enough (ADR-0021#d149)
         if folder_taken && checks.taken_by.is_none() {
             let e = folder_error();
             if output.exit == ExitCode::Ok {
@@ -116,7 +101,6 @@ pub async fn run(
     Ok(with_permissions(output, &key, source, granted))
 }
 
-/// The space is there: say so, and clone it unless told not to.
 async fn clone(
     ctx: &mut Context,
     args: &InstanceCreateArgs,
@@ -179,6 +163,7 @@ async fn clone(
     };
 
     if let Some(why) = failure {
+        // The space exists, so what failed after it is partial (ADR-0021#d150)
         let e = ConfedError::refused(
             "clone_failed",
             ExitCode::Partial,
@@ -223,8 +208,6 @@ async fn clone(
     .warn_all(warnings)
 }
 
-/// Add what `--permissions-from` came to. Whatever failed, the space exists:
-/// it is a partial success, and `confed admin perms copy` finishes the job.
 fn with_permissions(
     mut output: Output,
     key: &str,
@@ -258,6 +241,7 @@ fn with_permissions(
         }
     };
     if !failed.is_empty() {
+        // The space exists, so what failed after it is partial (ADR-0021#d150)
         output.exit = ExitCode::Partial;
         output
             .errors

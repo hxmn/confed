@@ -1,8 +1,3 @@
-//! Naming a page from an instance root, and finding it: a path from here,
-//! `KEY:path`, a page id, or a Confluence URL. [`locate`] is what every
-//! instance command that takes a page uses; `confed instance locate` and
-//! `confed instance tree` show what it finds.
-
 use super::Connection;
 use crate::cli::{InstanceLocateArgs, InstanceTreeArgs};
 use crate::commands::tree;
@@ -38,6 +33,7 @@ pub enum Found {
 }
 
 impl Found {
+    /// The space it is in.
     pub fn member(&self) -> &Member {
         match self {
             Found::Page { member, .. }
@@ -48,10 +44,9 @@ impl Found {
     }
 }
 
-/// Where in the instance an argument points: a Confluence URL, `KEY:path`, a
-/// path from the current directory, or a page id looked up in every
-/// registered space — and, with a client, on the server when no workspace
-/// knows it.
+/// Finds what an argument points at: a Confluence URL, `KEY:path`, a path from the current
+/// directory, or a page id. The server is asked only with a `client`, and only for what no
+/// workspace knows. With `as_destination`, a space or a new path is an answer too.
 pub async fn locate(
     ctx: &Context,
     instance: &Instance,
@@ -181,7 +176,7 @@ fn find_in_space(
             member.space_key, member.dir
         )));
     }
-    // A new path: its directory names the parent, its file name the title.
+    // A new path's folder names the parent, its file name the title (ADR-0018 §4)
     let stem = with_md.trim_end_matches(".md");
     let (dir, name) = match stem.rsplit_once('/') {
         Some((dir, name)) => (Some(dir), name),
@@ -209,8 +204,6 @@ fn find_in_space(
     })
 }
 
-/// A page by id: tracked or listed in a registered workspace (the one its
-/// URL names first), or else wherever the server says it is.
 async fn find_by_id(
     instance: &Instance,
     client: Option<&Arc<dyn ConfluenceClient>>,
@@ -267,8 +260,6 @@ async fn find_by_id(
     })
 }
 
-/// A page by its exact title in one space: what the workspace knows, then
-/// what the server answers.
 async fn find_by_title(
     instance: &Instance,
     client: Option<&Arc<dyn ConfluenceClient>>,
@@ -309,6 +300,7 @@ async fn find_by_title(
     }
 }
 
+/// The error for a space key that names no registered workspace.
 pub fn unregistered(key: &str, members: &[Member]) -> ConfedError {
     ConfedError::usage_with_hint(
         format!("space {key} is not registered in this instance"),
@@ -323,7 +315,7 @@ pub fn unregistered(key: &str, members: &[Member]) -> ConfedError {
     )
 }
 
-/// `a/./b/../c` without touching the filesystem.
+/// `path` with `.` and `..` resolved by name, without touching the filesystem.
 pub fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for part in path.components() {
@@ -338,9 +330,7 @@ pub fn normalize(path: &Path) -> PathBuf {
     out
 }
 
-// --------------------------------------------------------------- locate ---
-
-/// `confed instance locate`: where each named page is, locally and on the server.
+/// Reports where each named page is, locally and on the server.
 pub async fn run(
     ctx: &mut Context,
     args: &InstanceLocateArgs,
@@ -393,7 +383,6 @@ pub async fn run(
     Ok(output)
 }
 
-/// One located page, as `locate` reports it.
 async fn describe(
     instance: &Instance,
     client: Option<&Arc<dyn ConfluenceClient>>,
@@ -469,10 +458,8 @@ async fn describe(
     }))
 }
 
-// ----------------------------------------------------------------- tree ---
-
-/// `confed instance tree`: the pages under one page, or a whole space, as the
-/// last fetch (or, with `--remote`, the server) lists them.
+/// Shows the pages under one page or in a whole space, as the last fetch lists them or,
+/// with `--remote`, as the server does.
 pub async fn tree(
     ctx: &mut Context,
     args: &InstanceTreeArgs,

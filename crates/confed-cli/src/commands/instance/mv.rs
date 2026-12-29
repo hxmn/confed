@@ -1,7 +1,3 @@
-//! `confed instance mv`, `resume` and `abort`: moving pages between spaces.
-//! The work is [`confed_core::crossmove`]'s; this is the part that reads
-//! arguments, takes the locks, asks, and reports.
-
 use super::locate::{locate, Found};
 use super::Connection;
 use crate::cli::{InstanceJournalArgs, InstanceMvArgs};
@@ -29,9 +25,8 @@ fn space_ref(member: &Member, ws: &Workspace) -> Result<SpaceRef> {
     })
 }
 
-/// Take the locks of these spaces, in key order, so two instance commands
-/// never wait on each other in opposite orders. A held one is exit 7.
 fn lock_all(spaces: &BTreeMap<String, Workspace>, keys: &[String]) -> Result<Vec<WorkspaceLock>> {
+    // In key order, so two commands never wait on each other (ADR-0018 §5.4)
     let mut keys = keys.to_vec();
     keys.sort();
     keys.dedup();
@@ -50,8 +45,6 @@ fn lock_all(spaces: &BTreeMap<String, Workspace>, keys: &[String]) -> Result<Vec
     Ok(locks)
 }
 
-/// Every enabled member's workspace, and why each one that would not open
-/// did not: a move that needs one says so rather than taking it for gone.
 fn open_all(instance: &Instance) -> Result<(BTreeMap<String, Workspace>, Unopened)> {
     let mut spaces = BTreeMap::new();
     let mut unopened = Unopened::new();
@@ -70,8 +63,6 @@ fn open_all(instance: &Instance) -> Result<(BTreeMap<String, Workspace>, Unopene
 
 type Unopened = BTreeMap<String, ConfedError>;
 
-/// The workspaces of `keys` must all have opened; the first that did not is
-/// the error, with its cause (exit 7).
 fn require_open(
     spaces: &BTreeMap<String, Workspace>,
     unopened: &Unopened,
@@ -127,6 +118,7 @@ fn engine_for(
     .with_progress(ctx.progress_for(Some(key))))
 }
 
+/// Moves pages into another space of the instance, on the server and in both workspaces.
 #[expect(
     clippy::too_many_lines,
     reason = "one move reads in order: what is named, the locks, the plan, the question, the move"
@@ -158,7 +150,6 @@ pub async fn run(
     for reference in named {
         sources.push(locate(ctx, &instance, Some(&client), reference, false).await?);
     }
-    // The parent whose children move: a page, or a space's home page.
     let children_of = match &args.children_of {
         Some(reference) => Some(
             match locate(ctx, &instance, Some(&client), reference, true).await? {
@@ -237,8 +228,6 @@ pub async fn run(
             "a new path names one page; to move several, name the parent they go under",
         ));
     }
-    // `--push-first` writes to the server before the plan is made, which a
-    // dry run promises not to do.
     if args.push_first && args.dry_run {
         return Err(ConfedError::usage_with_hint(
             "--push-first pushes before the move, so it cannot be part of a dry run",
@@ -261,7 +250,7 @@ pub async fn run(
     let src_ref = space_ref(&src_member, opened(&spaces, &src_member.space_key))?;
     let dst_ref = space_ref(&dest_member, opened(&spaces, &dest_member.space_key))?;
 
-    // Both sides locked and fetched before the plan.
+    // Both spaces are locked and fetched before the plan is made (ADR-0018 §5.3)
     let mut locks = lock_all(&spaces, &[src_ref.key.clone(), dst_ref.key.clone()])?;
     if args.push_first {
         let ws = opened_mut(&mut spaces, &src_ref.key);
@@ -287,8 +276,6 @@ pub async fn run(
         }
     }
 
-    // What the move names but the workspaces do not have yet: the pages to
-    // move, the destination and the pages beside it. Pulled, and only them.
     let mut pulled = Vec::new();
     {
         let ws = opened_mut(&mut spaces, &src_ref.key);
@@ -380,7 +367,6 @@ pub async fn run(
     };
 
     if let Some(refusal) = plan.refusal() {
-        // Everything is in the plan to read; what stops it, too.
         let mut output = describe(ctx, &plan, None, true);
         output.exit = refusal.exit_code();
         return Ok(with_pulled(output.with_errors(vec![
@@ -388,7 +374,6 @@ pub async fn run(
         ])));
     }
     if let Some(reason) = plan.blocked.clone() {
-        // Everything else checked out: show the plan, and why it cannot run.
         let mut output = describe(ctx, &plan, None, true);
         output.result["blocked"] = json!(reason);
         output.exit = confed_core::ExitCode::Unsupported;
@@ -434,13 +419,12 @@ pub async fn run(
         }
     }
 
-    // Spaces whose links are rewritten are written to as well.
-    let others: Vec<String> = plan
+    let linking: Vec<String> = plan
         .spaces_written()
         .into_iter()
         .filter(|k| k != &plan.source.key && k != &plan.dest.key)
         .collect();
-    locks.extend(lock_all(&spaces, &others)?);
+    locks.extend(lock_all(&spaces, &linking)?);
 
     let id = instance.journal_begin(crossmove::OP, &serde_json::to_value(&plan)?)?;
     crossmove::execute(
@@ -471,8 +455,7 @@ async fn push_first(
     for root in roots {
         if let Some(page) = ws.state().get_page(root)? {
             scope.push(page.local_path.clone());
-            // Its children, when it has a folder of them: a scope entry
-            // that matches nothing is refused (exit 6).
+            // A scope entry that matches nothing is refused (ADR-0021#d151)
             let children = paths::children_dir(&page.local_path);
             if ws.absolute(&children).is_dir() {
                 scope.push(format!("{children}/**"));
@@ -512,7 +495,6 @@ async fn push_first(
     Ok(())
 }
 
-/// The pages directly under `parent`, in their order, as the last fetch listed them.
 fn children(ws: &Workspace, parent: &str) -> Result<Vec<String>> {
     let mut kids: Vec<_> = ws
         .state()
@@ -528,7 +510,6 @@ fn children(ws: &Workspace, parent: &str) -> Result<Vec<String>> {
     Ok(kids.into_iter().map(|r| r.page_id).collect())
 }
 
-/// These pages, every page under them, and the pages above them, as listed.
 fn with_subtrees(ws: &Workspace, roots: &[String]) -> Result<Vec<String>> {
     let remote = ws.state().all_remote()?;
     let mut out = with_ancestors(ws, roots)?;
@@ -550,7 +531,6 @@ fn with_subtrees(ws: &Workspace, roots: &[String]) -> Result<Vec<String>> {
     Ok(out)
 }
 
-/// These pages and every page above them, as listed.
 fn with_ancestors(ws: &Workspace, ids: &[String]) -> Result<Vec<String>> {
     let mut out = Vec::new();
     for id in ids {
@@ -566,8 +546,6 @@ fn with_ancestors(ws: &Workspace, ids: &[String]) -> Result<Vec<String>> {
     Ok(out)
 }
 
-/// Pull the pages of `wanted` the workspace does not track yet — and nothing
-/// else — from what its fetch just listed. Returns what it pulled.
 async fn pull_missing(
     ctx: &Context,
     client: &Arc<dyn ConfluenceClient>,
@@ -607,8 +585,6 @@ async fn pull_missing(
     Ok(pulled)
 }
 
-/// The source loses its rules page with the move: unset it there, and take
-/// the rules out of its agent docs.
 fn drop_rules_page(spaces: &mut BTreeMap<String, Workspace>, plan: &MovePlan) -> Result<()> {
     if plan.rules_page.is_some() {
         if let Some(ws) = spaces.get(&plan.source.key) {
@@ -626,7 +602,6 @@ fn with_resume_hint(e: ConfedError, id: &str) -> ConfedError {
          `confed instance abort {id}` undoes it if the server has not moved anything yet"
     );
     match e {
-        // A hint of its own says what this situation needs; only name the move.
         ConfedError::State {
             message,
             hint: Some(hint),
@@ -648,7 +623,6 @@ fn with_resume_hint(e: ConfedError, id: &str) -> ConfedError {
             message,
             hint: Some(next),
         },
-        // A named refusal keeps its name and exit code.
         ConfedError::Refused {
             kind,
             exit,
@@ -704,7 +678,6 @@ fn on_conflict(args: &InstanceMvArgs) -> Result<OnConflict> {
     })
 }
 
-/// How the server should place the roots, and their parent afterwards.
 async fn placement(
     ctx: &Context,
     instance: &Instance,
@@ -731,7 +704,6 @@ async fn placement(
         return Ok((position, id.clone(), parent_of(&id)?));
     }
 
-    // The parent the page goes under, or `None` for the top of the space.
     let parent = match dest {
         Found::Page { page_id, .. } => page_id.clone(),
         Found::NewPath {
@@ -744,7 +716,7 @@ async fn placement(
             match (home, args.root) {
                 (Some(home), false) => home,
                 (home, _) => {
-                    // A top-level page: beside the home page, or the last root page.
+                    // A top-level page is placed beside another one (ADR-0018 §5.1)
                     let roots: Vec<_> = ws
                         .state()
                         .all_remote()?
@@ -774,8 +746,6 @@ async fn placement(
     Ok((MovePosition::Append, parent.clone(), Some(parent)))
 }
 
-/// A file that was never pushed is just a file: it moves like one, into the
-/// destination's tree, and the next push there creates it.
 fn move_local_file(
     ctx: &Context,
     instance: &Instance,
@@ -846,8 +816,6 @@ fn move_local_file(
             format!("Would move {what} (a new page, only on disk). Nothing was changed.\n"),
         ));
     }
-    // Asked like any other move: the file, its children's folder and its
-    // sidecar change workspace.
     if !ctx.global.yes {
         if !ctx.is_interactive() {
             return Err(ConfedError::usage_with_hint(
@@ -887,23 +855,25 @@ fn move_files(from_ws: &Workspace, to_ws: &Workspace, path: &str, target: &str) 
         std::fs::rename(&from_abs, &to_abs)
             .map_err(|e| ConfedError::io(format!("moving {from}"), e))?;
     }
-    // A parent named by id belonged to the other space.
-    let text = std::fs::read_to_string(to_ws.absolute(target))
-        .map_err(|e| ConfedError::io(format!("reading {target}"), e))?;
-    let mut file = confed_core::frontmatter::parse(&text, target)?;
-    if file.frontmatter.parent_id.take().is_some() {
-        confed_core::sync::write_atomic(&to_ws.absolute(target), &file.render()?)?;
-    }
+    drop_parent_id(to_ws, target)?;
     if let Some(dir) = Path::new(path).parent() {
         confed_core::sync::prune_empty_dirs(from_ws.root(), &from_ws.root().join(dir));
     }
     Ok(())
 }
 
-/// Plans with more pages than this are shown by their roots, unless -v.
-const LISTED_PAGES: usize = 30;
+fn drop_parent_id(ws: &Workspace, target: &str) -> Result<()> {
+    let text = std::fs::read_to_string(ws.absolute(target))
+        .map_err(|e| ConfedError::io(format!("reading {target}"), e))?;
+    let mut file = confed_core::frontmatter::parse(&text, target)?;
+    if file.frontmatter.parent_id.take().is_some() {
+        confed_core::sync::write_atomic(&ws.absolute(target), &file.render()?)?;
+    }
+    Ok(())
+}
 
-/// The plan, or what the move did: before and after, as trees.
+const MAX_LISTED_PAGES: usize = 30;
+
 fn describe(ctx: &Context, plan: &MovePlan, journal_id: Option<&str>, dry_run: bool) -> Output {
     let style = &ctx.style;
     let mut human = String::new();
@@ -971,8 +941,7 @@ fn describe(ctx: &Context, plan: &MovePlan, journal_id: Option<&str>, dry_run: b
 
     let mut output =
         Output::new(plan_json(plan, journal_id, dry_run), human).warn_all(plan.warnings.clone());
-    // A link that reached a page before the move and reaches nothing now,
-    // which confed could not repair: the move is done, but not well.
+    // A move that broke a link for good is only a partial success (ADR-0021#d152)
     if !plan.links_lost.is_empty() {
         output = output.warn(format!(
             "{} that reached a page before the move reach nothing now, and could not be \
@@ -992,8 +961,7 @@ fn write_trees(human: &mut String, ctx: &Context, plan: &MovePlan, roots: &[&Pla
             .find(|m| m.page_id == page.page_id)
             .map_or_else(|| page.to_path.clone(), |m| m.to.path.clone())
     };
-    if plan.pages.len() > LISTED_PAGES && ctx.global.verbose == 0 {
-        // Each root, and how many pages go with it.
+    if plan.pages.len() > MAX_LISTED_PAGES && ctx.global.verbose == 0 {
         for root in roots {
             let under = plan.subtree_of(&root.page_id).len() - 1;
             let with = if under > 0 {
@@ -1170,8 +1138,6 @@ fn plan_json(plan: &MovePlan, journal_id: Option<&str>, dry_run: bool) -> serde_
     })
 }
 
-/// The journal entry a resume or abort means: the one named, or the only
-/// unfinished one.
 fn pick(instance: &Instance, id: Option<&str>) -> Result<Option<JournalEntry>> {
     if let Some(id) = id {
         return instance
@@ -1197,6 +1163,7 @@ fn pick(instance: &Instance, id: Option<&str>) -> Result<Option<JournalEntry>> {
     }
 }
 
+/// Finishes a move that stopped part-way: the one named, or the only unfinished one.
 pub async fn resume(
     ctx: &mut Context,
     args: &InstanceJournalArgs,
@@ -1238,6 +1205,7 @@ pub async fn resume(
     Ok(output)
 }
 
+/// Undoes a move the server has not made yet: the one named, or the only unfinished one.
 pub async fn abort(
     ctx: &mut Context,
     args: &InstanceJournalArgs,
@@ -1259,7 +1227,7 @@ pub async fn abort(
     ))
 }
 
-/// `confed instance journal`: every entry, and with `--discard` one dropped.
+/// Lists every journal entry, or drops one with `--discard`.
 pub fn journal(ctx: &mut Context, args: &crate::cli::InstanceJournalListArgs) -> Result<Output> {
     let instance = ctx.instance()?;
     let entries = instance.journal_all()?;

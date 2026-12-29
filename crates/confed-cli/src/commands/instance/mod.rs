@@ -1,11 +1,8 @@
-//! `confed instance` — an instance root: one workspace per space of one
-//! Confluence, managed together. Design note: docs/design/07-instance-roots.md.
+//! `confed instance`: one workspace per space of one Confluence, managed together from an
+//! instance root (ADR-0018).
 //!
-//! Like `init`, each command is split in two: [`prepare`] runs before the
-//! async runtime starts — it may prompt, and it reads the OS keyring — and
-//! [`run`] does the rest. Commands that run in every space (`fanout`) call
-//! the single-space command in each workspace, in this process, over one
-//! client: one credential, and one request ceiling for all of them.
+//! Each command runs in two halves: [`prepare`] before the async runtime starts, [`run`]
+//! inside it.
 
 mod create;
 mod fanout;
@@ -28,39 +25,44 @@ use std::fmt::Write;
 use std::path::Path;
 use std::sync::Arc;
 
-/// What [`prepare`] gathered before the runtime started.
+/// What [`prepare`] gathered for [`run`].
 pub enum Prepared {
-    /// Nothing: the command is offline.
+    /// Nothing: the command needs no server.
     Offline,
     /// A credential for the whole instance.
     Connection(Connection),
-    /// `instance init`: what `init` would gather.
+    /// For `instance init`: what `confed init` would gather.
     Init(crate::commands::init::InitInput),
-    /// `instance adopt`, with the credential to share when asked to.
+    /// For `instance adopt`: the credential to share, or `None` when none is to be shared.
     Adopt(Option<Connection>),
 }
 
-/// The instance's base URL, flavor and credential, read once.
+/// The instance's base URL, flavor and credential, read once for the whole command.
 #[derive(Clone)]
 pub struct Connection {
+    /// The base URL the instance root records.
     pub base_url: String,
+    /// Cloud or Data Center: `--flavor`, else what the root records.
     pub flavor: Flavor,
+    /// How the secret is sent.
     pub auth_method: AuthMethod,
+    /// The account's username or e-mail; a personal access token is sent without it.
     pub username: Option<String>,
+    /// The token or password.
     pub secret: Secret,
-    /// Where the credential came from, for messages.
+    /// Where the credential came from, for messages: a flag, a variable or a session file.
     pub source: String,
-    /// The session it was read from, when it was read from one.
+    /// The stored session found first, even when a flag gave the secret; `None` when no
+    /// session is stored.
     pub session: Option<Session>,
-    /// Members that keep a credential of their own, which — below a flag or
-    /// `CONFED_TOKEN` — wins over the root's, as it does when the workspace
-    /// is used alone. An `Err` is a credential that could not be read.
+    /// Members that keep a credential of their own, by space key. An `Err` says why one
+    /// could not be read. Empty when the credential was given by flag or environment.
     pub members: BTreeMap<String, std::result::Result<Connection, String>>,
 }
 
-/// The clients a fan-out uses: the instance's, and one per member with a
-/// credential of its own, all drawing on one request ceiling.
+/// The clients a command that visits every space uses, all under one request ceiling.
 pub struct Clients {
+    /// The client of every member with no credential of its own.
     pub shared: Arc<dyn ConfluenceClient>,
     own: BTreeMap<String, std::result::Result<Arc<dyn ConfluenceClient>, String>>,
 }
@@ -78,6 +80,8 @@ impl Clients {
 }
 
 impl Connection {
+    /// The credential in the form a client takes.
+    #[must_use]
     pub fn auth(&self) -> Auth {
         match self.auth_method {
             AuthMethod::Pat => Auth::Bearer(self.secret.clone()),
@@ -88,11 +92,20 @@ impl Connection {
         }
     }
 
+    /// A client for the instance's own credential.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the HTTP client cannot be built from the base URL and credential.
     pub fn client(&self, ctx: &Context) -> Result<Arc<dyn ConfluenceClient>> {
         ctx.client_for(self.flavor, &self.base_url, self.auth())
     }
 
-    /// Every client a fan-out needs, sharing one request ceiling.
+    /// The clients for a command that visits every space.
+    ///
+    /// # Errors
+    ///
+    /// Fails when one of them cannot be built from its base URL and credential.
     pub fn clients(&self, ctx: &Context) -> Result<Clients> {
         let shared = self.client(ctx)?;
         let limit = Arc::new(tokio::sync::Semaphore::new(
@@ -118,7 +131,13 @@ impl Connection {
     }
 }
 
-/// The synchronous half: prompts, keyring reads.
+/// Gathers what `command` needs before the async runtime starts: it may prompt, and it
+/// reads the OS keyring, which blocks.
+///
+/// # Errors
+///
+/// Fails when a command that needs the server has no credential or base URL, when a
+/// stored one cannot be read, and when this is no instance root.
 pub fn prepare(ctx: &mut Context, command: &InstanceCommand) -> Result<Prepared> {
     use InstanceCommand as I;
     Ok(match command {
@@ -134,6 +153,12 @@ pub fn prepare(ctx: &mut Context, command: &InstanceCommand) -> Result<Prepared>
     })
 }
 
+/// Runs one `confed instance` command. `prepared` is what [`prepare`] returned for it.
+///
+/// # Errors
+///
+/// Fails when the command itself does. A failure in one space of several is in the
+/// output instead, with its exit code.
 pub async fn run(
     ctx: &mut Context,
     command: InstanceCommand,
@@ -186,7 +211,6 @@ fn require_connection(connection: Option<Connection>) -> Result<Connection> {
     connection.ok_or_else(|| ConfedError::Other("this command needs a connection".into()))
 }
 
-/// Name the subcommand in the result, beside the envelope's `instance`.
 fn tag(mut output: Output, action: &str) -> Output {
     if let Value::Object(map) = &mut output.result {
         map.insert("action".into(), json!(action));
@@ -194,9 +218,13 @@ fn tag(mut output: Output, action: &str) -> Output {
     output
 }
 
-/// Read the instance's credential: a flag or `CONFED_TOKEN` first, then the
-/// root's shared session, then — for a root whose workspaces still keep their
-/// own — the first of those, then a prompt.
+/// Reads the instance's credential: a flag or `CONFED_TOKEN`, else the root's shared
+/// session, else the first workspace's own, else a prompt.
+///
+/// # Errors
+///
+/// Fails when the root records no base URL, when `--flavor` is not one, when a stored
+/// session cannot be read, and when there is no credential and nobody to ask.
 pub fn read_connection(ctx: &Context, instance: &Instance) -> Result<Connection> {
     let base_url = instance.base_url()?.ok_or_else(|| {
         ConfedError::state("this instance root records no base URL; run `confed instance init`")
@@ -257,7 +285,7 @@ pub fn read_connection(ctx: &Context, instance: &Instance) -> Result<Connection>
         (None, Flavor::DataCenter, None) => AuthMethod::Pat,
     };
 
-    // A workspace's own credential wins over the root's, below a flag.
+    // A workspace's own credential wins over the root's, below a flag (ADR-0018 §2)
     let members = if flagged.is_none() {
         member_connections(instance)?
     } else {
@@ -331,8 +359,12 @@ fn prompt_secret(ctx: &Context) -> Result<Secret> {
     ))
 }
 
-/// The registered, enabled spaces a command visits: all of them, or those
-/// named with `--space`.
+/// The spaces a command visits: every enabled one, or those named with `--space`.
+///
+/// # Errors
+///
+/// Fails when `--space` names a space that is not registered, and when the register
+/// cannot be read.
 pub fn selected(ctx: &Context, instance: &Instance) -> Result<Vec<Member>> {
     let members = instance.enabled_members()?;
     if ctx.global.space.is_empty() {
@@ -364,14 +396,16 @@ pub fn selected(ctx: &Context, instance: &Instance) -> Result<Vec<Member>> {
     Ok(out)
 }
 
-/// What one space's run of a command came to.
+/// What one space's run of a command came to, from [`run_each_space`].
 pub struct SpaceRun {
+    /// The space it ran in.
     pub member: Member,
+    /// The single-space command's output, or why it failed there.
     pub outcome: Result<Output>,
 }
 
-/// Run a single-space command in each member, `parallel` at a time, each in
-/// its own context over the shared client. Results come back in key order.
+/// Runs a single-space command in each member, several at a time, each in a context of its
+/// own. A failure in one does not stop the others. Results come back in key order.
 pub async fn run_each_space<F, Fut>(
     ctx: &Context,
     instance: &Instance,
@@ -405,8 +439,6 @@ where
     runs
 }
 
-/// How many spaces run at once. The client's own ceiling still caps the
-/// requests in flight across all of them, so this only bounds the local work.
 fn parallelism(ctx: &Context, client: Option<&dyn ConfluenceClient>, spaces: usize) -> usize {
     let cap = match ctx.concurrency() {
         0 => client.map_or(4, |c| c.capabilities().max_request_concurrency),
@@ -415,8 +447,10 @@ fn parallelism(ctx: &Context, client: Option<&dyn ConfluenceClient>, spaces: usi
     cap.clamp(1, spaces.max(1))
 }
 
-/// Exit code of a fan-out: 0 when every space succeeded, the shared code
-/// when every one failed the same way, 8 otherwise.
+/// The exit code of a run over several spaces: the shared one when all agree,
+/// [`ExitCode::Differences`] when some differ and the rest are fine, and
+/// [`ExitCode::Partial`] otherwise.
+#[must_use]
 pub fn overall_exit(codes: &[ExitCode]) -> ExitCode {
     let Some(first) = codes.first() else {
         return ExitCode::Ok;
@@ -433,8 +467,8 @@ pub fn overall_exit(codes: &[ExitCode]) -> ExitCode {
     ExitCode::Partial
 }
 
-/// The fan-out envelope: one entry per space, the single-space result as it
-/// is, every failure also in the envelope's `errors`.
+/// One output for a run over several spaces: `extra`'s fields and one entry per space with
+/// its result as it is. Every failure is in `errors` too.
 pub fn report(ctx: &Context, runs: Vec<SpaceRun>, extra: Value) -> Output {
     let style = &ctx.style;
     let mut human = String::new();

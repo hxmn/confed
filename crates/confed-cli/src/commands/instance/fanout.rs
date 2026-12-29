@@ -1,10 +1,3 @@
-//! The commands that run in every registered space: `status`, `fetch`,
-//! `pull`, `push`, `doctor` and `search`.
-//!
-//! Each runs the single-space command in each workspace, unchanged, and
-//! reports the results side by side ([`super::report`]): a space's `result`
-//! is exactly what the command prints there on its own.
-
 use super::{report, run_each_space, selected, Connection};
 use crate::cli::{
     DoctorArgs, FetchArgs, InstanceDoctorArgs, InstanceFetchArgs, InstancePullArgs,
@@ -26,6 +19,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::path::Path;
 
+/// Reports `confed status` of every space.
 pub async fn status(
     ctx: &mut Context,
     args: &InstanceStatusArgs,
@@ -58,6 +52,7 @@ pub async fn status(
     Ok(report(ctx, runs, json!({})))
 }
 
+/// Runs `confed fetch` in every space.
 pub async fn fetch(
     ctx: &mut Context,
     args: &InstanceFetchArgs,
@@ -83,6 +78,7 @@ pub async fn fetch(
     Ok(report(ctx, runs, json!({})))
 }
 
+/// Runs `confed pull` in every space.
 pub async fn pull(
     ctx: &mut Context,
     args: &InstancePullArgs,
@@ -117,7 +113,6 @@ pub async fn pull(
     Ok(report(ctx, runs, json!({})))
 }
 
-/// Whether a push's JSON result has anything to send.
 fn has_work(result: &Value) -> bool {
     [
         "created",
@@ -131,8 +126,8 @@ fn has_work(result: &Value) -> bool {
     .any(|k| result[*k].as_array().is_some_and(|a| !a.is_empty()))
 }
 
-/// Every space's dry run first, all of it shown; then, once confirmed, the
-/// push in each space that has something to send.
+/// Pushes every space that has something to send, after showing every space's dry run and
+/// asking.
 pub async fn push(
     ctx: &mut Context,
     args: &InstancePushArgs,
@@ -186,8 +181,7 @@ pub async fn push(
         return Ok(output);
     }
 
-    // A space whose plan was refused is not pushed, but it is not left out
-    // either: it stays in the report with its errors, and the exit follows it.
+    // A refused space stays in the report, and the exit follows it (ADR-0021#d153)
     let (refused, planned): (Vec<_>, Vec<_>) = planned.into_iter().partition(|run| {
         let pushed = with_work
             .iter()
@@ -198,7 +192,6 @@ pub async fn push(
             })
     });
 
-    // Show it all, then ask — or be told.
     let mut preview = report(ctx, planned, json!({ "dry_run": true }));
     for run in &refused {
         let _ = writeln!(
@@ -257,6 +250,7 @@ fn confirm_push(ctx: &Context, preview: &str, spaces: usize, message: &str) -> R
     crate::prompt::confirm(&question, false)
 }
 
+/// Checks the root itself, then runs `confed doctor` in every space.
 pub async fn doctor(
     ctx: &mut Context,
     args: &InstanceDoctorArgs,
@@ -292,7 +286,7 @@ pub async fn doctor(
     let root_report = doctor::report(ctx, checks);
     let failed = root_report.exit != ExitCode::Ok;
 
-    // The probe is asked once, in the root; never in every space.
+    // The probe writes to the server, so it is sent once, for the root (ADR-0018 §5.1)
     let single = DoctorArgs {
         fix: args.fix,
         offline: args.offline,
@@ -521,8 +515,7 @@ async fn check_page_spaces(
     Ok(())
 }
 
-/// CQL across every registered space; each result names its space, and the
-/// workspace and file it is in when it has been pulled.
+/// Searches every registered space by text or CQL, and says where each result is on disk.
 pub async fn search(
     ctx: &mut Context,
     args: &InstanceSearchArgs,
@@ -597,8 +590,6 @@ pub async fn search(
     Ok(Output::new(json!({ "cql": cql, "results": rows }), human))
 }
 
-/// Plain words become a text search in the registered spaces; CQL is scoped
-/// to them too, unless it names spaces itself.
 fn build_cql(raw: &str, keys: &[String]) -> String {
     let lower = raw.to_lowercase();
     let looks_like_cql = ["=", "~", " and ", " or ", "(", "currentuser()"]

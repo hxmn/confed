@@ -1,6 +1,3 @@
-//! Making an instance root and keeping its register: `init`, `adopt`,
-//! `spaces`, `clone`, `add` and `remove`.
-
 use super::Connection;
 use crate::cli::{
     InitArgs, InstanceAddArgs, InstanceAdoptArgs, InstanceCloneArgs, InstanceInitArgs,
@@ -24,8 +21,7 @@ use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-// ---------------------------------------------------------------- init ---
-
+/// Gathers what `instance init` needs, as `confed init` does.
 pub fn prepare_init(ctx: &mut Context, args: &InstanceInitArgs) -> Result<init::InitInput> {
     let init_args = InitArgs {
         credential_store: args.credential_store.clone(),
@@ -35,6 +31,7 @@ pub fn prepare_init(ctx: &mut Context, args: &InstanceInitArgs) -> Result<init::
     init::prepare(ctx, &init_args)
 }
 
+/// Creates an instance root with its shared credential.
 pub async fn init(
     ctx: &mut Context,
     args: &InstanceInitArgs,
@@ -46,7 +43,7 @@ pub async fn init(
     };
     refuse_inside_workspace(&root)?;
 
-    // A rejected credential fails here, before anything is written.
+    // A rejected credential fails before anything is written (ADR-0021#d154)
     let connected = init::connect(ctx, &input).await?;
     let instance = Instance::create(&root, &input.base_url, connected.flavor)?;
     let backend = store_shared(
@@ -115,7 +112,6 @@ fn input_session(input: &init::InitInput, connected: &init::Connected) -> Sessio
     }
 }
 
-/// Store the root's shared credential. Returns where it went.
 fn store_shared(
     root: &Path,
     session: &Session,
@@ -132,14 +128,13 @@ fn describe_backend(backend: SecretBackend) -> &'static str {
     }
 }
 
-/// An instance root must not be inside a workspace: discovery would find the
-/// workspace first, and the two would claim the same files.
 fn refuse_inside_workspace(root: &Path) -> Result<()> {
     let probe = if root.exists() {
         root.to_path_buf()
     } else {
         root.parent().map(Path::to_path_buf).unwrap_or_default()
     };
+    // Discovery would find the workspace before the root (ADR-0018 §2)
     if let Ok(ws) = Workspace::discover(&probe) {
         return Err(ConfedError::state_with_hint(
             format!(
@@ -153,9 +148,6 @@ fn refuse_inside_workspace(root: &Path) -> Result<()> {
     Ok(())
 }
 
-// --------------------------------------------------------------- adopt ---
-
-/// A workspace found under the root being adopted.
 struct Found {
     dir: PathBuf,
     rel: String,
@@ -166,7 +158,6 @@ struct Found {
     has_session: bool,
 }
 
-/// Every workspace to adopt, checked to be on one instance.
 fn survey(root: &Path, dirs: &[PathBuf]) -> Result<Vec<Found>> {
     if root.join(STATE_DB_FILENAME).exists() {
         return Err(ConfedError::state_with_hint(
@@ -251,7 +242,6 @@ fn survey(root: &Path, dirs: &[PathBuf]) -> Result<Vec<Found>> {
 }
 
 fn refuse_mixed(first: &Found, found: &[Found]) -> Result<()> {
-    // One instance, one flavor: name every workspace that disagrees.
     let odd: Vec<&Found> = found
         .iter()
         .filter(|f| {
@@ -281,6 +271,7 @@ fn refuse_mixed(first: &Found, found: &[Found]) -> Result<()> {
     Ok(())
 }
 
+/// The credential `instance adopt` is to share, or `None` when each workspace keeps its own.
 pub fn prepare_adopt(ctx: &mut Context, args: &InstanceAdoptArgs) -> Result<Option<Connection>> {
     if args.dry_run {
         return Ok(None);
@@ -351,6 +342,7 @@ pub fn prepare_adopt(ctx: &mut Context, args: &InstanceAdoptArgs) -> Result<Opti
     }))
 }
 
+/// Makes the current directory an instance root over the workspaces already in it.
 pub async fn adopt(
     ctx: &mut Context,
     args: &InstanceAdoptArgs,
@@ -406,7 +398,6 @@ pub async fn adopt(
     }
     let gitignore = instance::ensure_gitignore(&root)?;
 
-    // The shared credential, only once it is known to work.
     let mut credentials =
         json!({ "shared": SessionStore::instance_exists(&root), "moved_from": [] });
     if let Some(connection) = connection {
@@ -491,7 +482,7 @@ async fn move_credentials(
     for f in found.iter().filter(|f| f.has_session) {
         let store = SessionStore::open(&f.dir)?;
         if let Some(own) = store.load()? {
-            // The shared one may be the very same keyring entry.
+            // The root may now use this very keyring entry (ADR-0018 §2)
             if !session::same_keyring_entry(&own, &stored) {
                 store.clear(&own)?;
             }
@@ -522,10 +513,8 @@ async fn move_credentials(
     }))
 }
 
-// `whoami` vouches for one credential. Every workspace whose own is
-// removed must have held the same account on the same server, or
-// sharing would quietly sign it in as somebody else.
 fn refuse_other_accounts(found: &[Found], connection: &Connection) -> Result<()> {
+    // Sharing must not sign a workspace in as somebody else (ADR-0021#d155)
     for f in found.iter().filter(|f| f.has_session) {
         let Some(own) = Workspace::open(&f.dir)?.session()? else {
             continue;
@@ -553,9 +542,8 @@ fn refuse_other_accounts(found: &[Found], connection: &Connection) -> Result<()>
     Ok(())
 }
 
-/// What `--move-credentials` would do, read without touching any secret: where
-/// the credential comes from, where it would go, and what would be removed.
 fn plan_credentials(ctx: &Context, args: &InstanceAdoptArgs, found: &[Found]) -> Result<Value> {
+    // A dry run says where each secret is and reads none (ADR-0021#d155)
     let mut sessions: Vec<(&Found, Session)> = Vec::new();
     for f in found.iter().filter(|f| f.has_session) {
         if let Some(session) = Workspace::open(&f.dir)?.session()? {
@@ -604,8 +592,6 @@ fn plan_credentials(ctx: &Context, args: &InstanceAdoptArgs, found: &[Found]) ->
             .as_ref()
             .map_or(SecretBackend::Keyring, |s| s.secret_backend),
     };
-    // The shared session as it would be saved: its keyring entry is per base
-    // URL and user, so a workspace using that same entry keeps it.
     let shared = source_session.map(|s| Session {
         secret_backend: store,
         ..s
@@ -660,22 +646,21 @@ fn plan_credentials(ctx: &Context, args: &InstanceAdoptArgs, found: &[Found]) ->
     }))
 }
 
-// -------------------------------------------------------------- spaces ---
-
+/// Lists the registered spaces and, with `--remote`, those on the server.
 pub async fn spaces(
     ctx: &mut Context,
     args: &InstanceSpacesArgs,
     connection: Option<Connection>,
 ) -> Result<Output> {
     let instance = ctx.instance()?;
-    // --space narrows the table to the spaces named, cloned here or not.
     let wanted = ctx.global.space.clone();
-    let asked = |key: &str| wanted.is_empty() || wanted.iter().any(|w| w.eq_ignore_ascii_case(key));
+    let is_wanted =
+        |key: &str| wanted.is_empty() || wanted.iter().any(|w| w.eq_ignore_ascii_case(key));
     let mut rows: Vec<Value> = Vec::new();
     for member in instance
         .members()?
         .into_iter()
-        .filter(|m| asked(&m.space_key))
+        .filter(|m| is_wanted(&m.space_key))
     {
         rows.push(local_row(&instance, &member));
     }
@@ -684,8 +669,6 @@ pub async fn spaces(
     if let Some(connection) = connection.filter(|_| args.remote) {
         let client = connection.client(ctx)?;
         let listed = list_wanted(client.as_ref(), args, &wanted, &rows).await?;
-        // Where each space not cloned yet would go: a personal one's owner is
-        // looked up, all of them at once under the client's request ceiling.
         let registered: Vec<String> = instance
             .members()?
             .into_iter()
@@ -770,8 +753,7 @@ async fn list_wanted(
             _ => client.list_spaces(None).await?,
         }
     } else {
-        // A space that is named is asked for by its key, whatever its
-        // status: the whole site is not listed to find one.
+        // A named space is asked for by key, whatever its status (ADR-0021#d156)
         let mut found = Vec::new();
         for key in wanted {
             match client.find_space(key).await? {
@@ -814,7 +796,6 @@ fn spaces_table(style: &Style, rows: &[Value]) -> String {
             format!("not cloned ({})", text(row, "dir"))
         }
     };
-    // Columns as wide as what is in them: keys of personal spaces are long ids.
     let key_w = column(rows.iter().map(|r| text(r, "space_key")), "KEY");
     let name_w = column(rows.iter().map(|r| truncate(&text(r, "name"), 32)), "NAME");
     let dir_w = column(rows.iter().map(dir_of), "DIR");
@@ -859,14 +840,12 @@ fn unknown_space(key: &str, place: &str, hint: String) -> ConfedError {
     )
 }
 
-/// Whether `row` is the space `--space` named as `key`.
 fn asked_row(row: &Value, key: &str) -> bool {
     row["space_key"]
         .as_str()
         .is_some_and(|k| k.eq_ignore_ascii_case(key))
 }
 
-/// What a registered workspace looks like on disk.
 fn local_row(instance: &Instance, member: &Member) -> Value {
     let mut row = json!({
         "space_key": member.space_key,
@@ -904,7 +883,6 @@ fn local_row(instance: &Instance, member: &Member) -> Value {
     row
 }
 
-/// The width a column needs for its heading and every cell.
 fn column(cells: impl Iterator<Item = String>, heading: &str) -> usize {
     cells
         .map(|c| display_width(&c))
@@ -913,14 +891,12 @@ fn column(cells: impl Iterator<Item = String>, heading: &str) -> usize {
         .unwrap_or(0)
 }
 
-/// Columns on a terminal: wide characters take two cells.
 fn display_width(text: &str) -> usize {
     unicode_width::UnicodeWidthStr::width(text)
 }
 
-/// `text`, padded with spaces to `width` terminal cells. Pad before styling:
-/// colour codes take no cells but count as characters.
 pub(crate) fn pad(text: &str, width: usize) -> String {
+    // Pad before styling, or colour codes count as cells (ADR-0021#d157)
     let mut out = text.to_string();
     out.push_str(&" ".repeat(width.saturating_sub(display_width(text))));
     out
@@ -934,17 +910,6 @@ fn truncate(text: &str, width: usize) -> String {
     }
 }
 
-/// The directory a space is cloned into: its key, or for a personal space
-/// `@` and its owner's name.
-///
-/// A personal space's key is `~` and an id of its owner: the username on
-/// older Data Center spaces, the user key on newer ones (a long hex string),
-/// the account id on Cloud. In that order of preference the folder is named
-/// for the owner's username, as the server reports it; for an id that is a
-/// username already; or for the space's name, which is the owner's display
-/// name (`@Alice-Ng`) — what is left when the owner cannot be looked up, as
-/// for a deactivated account. Only when none of them makes a safe directory
-/// name, or another space has it, is the folder `@` and the id.
 async fn choose_folder(
     client: &dyn confed_api::ConfluenceClient,
     instance: &Instance,
@@ -963,6 +928,7 @@ async fn choose_folder(
         .await
         .ok()
         .and_then(|u| u.username);
+    // The best name for a personal space's folder comes first (ADR-0021#d158)
     let candidates = [
         username.filter(|n| safe_dir_name(n)),
         Some(id.to_string()).filter(|id| safe_dir_name(id) && !looks_like_an_id(id)),
@@ -981,14 +947,11 @@ async fn choose_folder(
     fallback
 }
 
-/// A user key or account id rather than a name: long, and hex, or with the
-/// `:` of a Cloud account id.
 fn looks_like_an_id(id: &str) -> bool {
+    // A Cloud account id has a colon, a Data Center user key is long hex (SPEC-0003#s30)
     id.contains(':') || (id.len() >= 20 && id.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
-/// A display name as a directory name: letters and digits of any script
-/// kept, spaces made `-`, anything else dropped. `Alice Ng` → `Alice-Ng`.
 fn name_as_dir(name: &str) -> Option<String> {
     let mut out = String::new();
     for c in name.trim().chars() {
@@ -1002,7 +965,6 @@ fn name_as_dir(name: &str) -> Option<String> {
     safe_dir_name(&out).then_some(out)
 }
 
-/// A username that can be a directory name as it is, on every platform.
 fn safe_dir_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
@@ -1018,22 +980,20 @@ fn is_personal(space: &Space) -> bool {
     space.kind.as_deref() == Some("personal") || space.id.key.starts_with('~')
 }
 
-// --------------------------------------------------------------- clone ---
-
-/// What `clone` decided for one space.
 enum Plan {
     Clone { reinit: bool },
     Skip(&'static str),
     Fail(ConfedError),
 }
 
+/// Clones the spaces named, or all of them, each into a workspace registered in the root.
 pub async fn clone(
     ctx: &mut Context,
     args: &InstanceCloneArgs,
     connection: Connection,
 ) -> Result<Output> {
     let client = connection.client(ctx)?;
-    // One check up front: a rejected credential fails before any folder exists.
+    // A rejected credential fails before anything is written (ADR-0021#d154)
     client.whoami().await.map_err(|e| match e {
         confed_api::ApiError::Auth(m) | confed_api::ApiError::Forbidden(m) => {
             ConfedError::Auth(format!(
@@ -1070,7 +1030,6 @@ pub async fn clone(
         .filter(|k| !listed.iter().any(|s| s.id.key.eq_ignore_ascii_case(k)))
         .cloned()
         .collect();
-    // An --exclude that names no space excludes nothing: likely a typo.
     let unmatched: Vec<String> = args
         .exclude
         .iter()
@@ -1084,8 +1043,6 @@ pub async fn clone(
     )
 }
 
-/// Clone `chosen` into the root, and report `unknown` keys as not found: the
-/// second half of `instance clone`, also what `instance create` ends with.
 #[expect(
     clippy::too_many_lines,
     reason = "every step adds to one tally of lines, entries, errors and exit codes"
@@ -1101,7 +1058,6 @@ pub(crate) async fn clone_spaces(
     let instance = ctx.instance()?;
     let root = instance.root().to_path_buf();
 
-    // Decide every space before touching any.
     let mut decided: Vec<(Space, String, Plan)> = Vec::new();
     for space in chosen {
         let key = space.id.key.clone();
@@ -1129,8 +1085,6 @@ pub(crate) async fn clone_spaces(
     let kcol = |k: &str| pad(k, kw);
     let label = |l: &str| pad(l, 8);
 
-    // Bind the new workspaces and register them, one after another: quick,
-    // and the register is one database.
     let mut work: Vec<(Space, String, Workspace)> = Vec::new();
     let mut own_credentials = false;
     let mut entries: Vec<Value> = Vec::new();
@@ -1202,7 +1156,6 @@ pub(crate) async fn clone_spaces(
         }
     }
 
-    // Then the pulls, in parallel, all through the one client.
     let parallel = match ctx.concurrency() {
         0 => client.capabilities().max_request_concurrency,
         n => n,
@@ -1311,7 +1264,7 @@ pub(crate) async fn clone_spaces(
     )
     .with_errors(errors)
     .warn_all(warnings);
-    // As `clone --all`: any space that failed makes the whole run exit 8.
+    // Any space that failed makes the whole run partial, as `clone --all` (ADR-0018 §3)
     if codes.iter().any(|c| *c != ExitCode::Ok) {
         output.exit = ExitCode::Partial;
     }
@@ -1340,7 +1293,7 @@ fn plan_clone(
             Ok((_, Some(url), _)) if !instance::same_instance(&url, &connection.base_url) => {
                 Plan::Fail(ConfedError::state(format!("{rel} is a workspace on {url}")))
             }
-            // Bound but never fetched: a clone that stopped part-way.
+            // Bound but never fetched is a clone that stopped part-way (ADR-0021#d159)
             Ok((_, _, false)) => Plan::Clone { reinit: true },
             Ok(_) if args.force => Plan::Clone { reinit: true },
             Ok(_) => Plan::Skip("already cloned"),
@@ -1363,10 +1316,8 @@ fn failed_entry(key: &str, dir: &str, e: &ConfedError) -> Value {
     })
 }
 
-/// Give a new workspace the credential it was cloned with, when the root
-/// keeps none to share — otherwise it could not be used on its own. Stored
-/// the way its source stores it. Returns whether it wrote one.
 fn give_credential(root: &Path, ws: &Workspace, connection: &Connection) -> Result<bool> {
+    // With none to share, the workspace could not be used on its own (ADR-0021#d160)
     if SessionStore::instance_exists(root) {
         return Ok(false);
     }
@@ -1384,8 +1335,6 @@ fn give_credential(root: &Path, ws: &Workspace, connection: &Connection) -> Resu
     Ok(true)
 }
 
-/// A new workspace for `space`, bound and ignored. Its credential is the
-/// root's, or — when the root keeps none — see [`give_credential`].
 fn bind(dir: &Path, connection: &Connection, space: &Space) -> Result<Workspace> {
     let ws = match Workspace::open(dir) {
         Ok(ws) if dir.join(STATE_DB_FILENAME).exists() => ws,
@@ -1403,8 +1352,7 @@ fn bind(dir: &Path, connection: &Connection, space: &Space) -> Result<Workspace>
     Ok(ws)
 }
 
-// ---------------------------------------------------------- add, remove ---
-
+/// Registers a workspace that is already in the root.
 pub fn add(ctx: &mut Context, args: &InstanceAddArgs) -> Result<Output> {
     let instance = ctx.instance()?;
     let rel = match &args.dir {
@@ -1436,8 +1384,7 @@ pub fn add(ctx: &mut Context, args: &InstanceAddArgs) -> Result<Output> {
             )));
         }
     }
-    // A space already registered elsewhere is not quietly pointed at another
-    // directory: the one it has may be the copy that holds the work.
+    // The folder it has may be the copy that holds the work (ADR-0021#d161)
     if let Some(existing) = instance.member(&bound)? {
         if existing.dir != rel && !args.force {
             return Err(ConfedError::state_with_hint(
@@ -1455,6 +1402,7 @@ pub fn add(ctx: &mut Context, args: &InstanceAddArgs) -> Result<Output> {
     ))
 }
 
+/// Takes a space out of the register and, with `--delete-files`, its workspace off the disk.
 pub fn remove(ctx: &mut Context, args: &InstanceRemoveArgs) -> Result<Output> {
     let instance = ctx.instance()?;
     let member = instance.member(&args.key)?.ok_or_else(|| {
@@ -1484,7 +1432,7 @@ pub fn remove(ctx: &mut Context, args: &InstanceRemoveArgs) -> Result<Output> {
             }
             let _lock = ws.lock()?;
         }
-        // Never anything but a member directory strictly inside the root.
+        // Only a directory strictly inside the root is ever deleted (ADR-0021#d162)
         let root = instance
             .root()
             .canonicalize()
@@ -1542,8 +1490,7 @@ fn unsaved_work(instance: &Instance, member: &Member, ws: &Workspace) -> Result<
         })
         .map(|p| format!("\n  - {} ({})", p.path, p.state.as_str()))
         .collect();
-    // Files attached, changed or removed and not pushed are local work
-    // too, which no page's state shows.
+    // No page's state shows its unpushed attachments (ADR-0021#d162)
     for record in ws.state().all_pages_meta()? {
         let sidecar = ws.absolute(&confed_core::paths::sidecar_for(&record.local_path));
         let recorded = ws.state().page_attachments(&record.page_id)?;
@@ -1560,8 +1507,7 @@ fn unsaved_work(instance: &Instance, member: &Member, ws: &Workspace) -> Result<
             ));
         }
     }
-    // A move between spaces that is not finished still needs the
-    // workspace to finish, or to undo.
+    // An unfinished move needs the workspace to finish or undo it (ADR-0021#d162)
     for entry in instance.journal_unfinished()? {
         let key = |side: &str| entry.plan[side]["key"].as_str().map(str::to_string);
         if [key("source"), key("dest")].contains(&Some(member.space_key.clone())) {
@@ -1591,7 +1537,7 @@ fn relative_to_root(instance: &Instance, path: &Path) -> Result<String> {
         })
 }
 
-/// Rewrite the root's contract, if it has one, to list the spaces as they are.
+/// Rewrites the root's agent docs, if it has any, to list the spaces as they are.
 pub fn refresh_root_docs(instance: &Instance) -> Result<()> {
     let root = instance.root();
     if agent_docs::FILENAMES.iter().all(|n| !root.join(n).exists()) {
