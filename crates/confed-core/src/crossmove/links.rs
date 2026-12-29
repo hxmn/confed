@@ -32,16 +32,18 @@ pub struct LinkTarget {
 }
 
 /// Every link by title in `storage`, in order, resolved as [`rewrite_links`] sees it.
+#[must_use]
 pub fn link_targets(storage: &str, ctx: &LinkContext<'_>) -> Vec<LinkTarget> {
     let mut out = Vec::new();
     let mut rest = storage;
-    while let Some(start) = find_page_tag(rest) {
-        let tail = &rest[start..];
-        let Some(end) = tag_end(tail) else { break };
-        if let Some((target, _)) = resolve_tag(&tail[..end], ctx) {
+    while let Some((_, tail)) = split_at_tag(rest) {
+        let Some((tag, after)) = split_after_tag(tail) else {
+            break;
+        };
+        if let Some((target, _)) = resolve_tag(tag, ctx) {
             out.push(target);
         }
-        rest = &tail[end..];
+        rest = after;
     }
     out
 }
@@ -89,18 +91,17 @@ pub(super) fn resolve_tag(
 /// Only `ri:space-key` and `ri:content-title` are touched, and only on links that would
 /// otherwise reach the wrong page or none; every other byte stays. A link by id
 /// (`ri:content-id`) survives a move as it is.
+#[must_use]
 pub fn rewrite_links(storage: &str, ctx: &LinkContext<'_>) -> (String, usize) {
     let mut out = String::with_capacity(storage.len());
     let mut changed = 0;
     let mut rest = storage;
-    while let Some(start) = find_page_tag(rest) {
-        out.push_str(&rest[..start]);
-        let tag_and_after = &rest[start..];
-        let Some(end) = tag_end(tag_and_after) else {
-            out.push_str(tag_and_after);
+    while let Some((before, tail)) = split_at_tag(rest) {
+        out.push_str(before);
+        let Some((tag, after)) = split_after_tag(tail) else {
+            out.push_str(tail);
             return (out, changed);
         };
-        let tag = &tag_and_after[..end];
         match rewrite_tag(tag, ctx) {
             Some(new) => {
                 changed += 1;
@@ -108,7 +109,7 @@ pub fn rewrite_links(storage: &str, ctx: &LinkContext<'_>) -> (String, usize) {
             }
             None => out.push_str(tag),
         }
-        rest = &tag_and_after[end..];
+        rest = after;
     }
     out.push_str(rest);
     (out, changed)
@@ -116,25 +117,33 @@ pub fn rewrite_links(storage: &str, ctx: &LinkContext<'_>) -> (String, usize) {
 
 pub(super) const PAGE_TAG: &str = "<ri:page";
 
+fn split_at_tag(text: &str) -> Option<(&str, &str)> {
+    text.split_at_checked(find_page_tag(text)?)
+}
+
+fn split_after_tag(text: &str) -> Option<(&str, &str)> {
+    text.split_at_checked(tag_end(text)?)
+}
+
 // In CDATA and comments a tag is text, such as a code sample (SPEC-0004#s11)
 pub(super) fn find_page_tag(text: &str) -> Option<usize> {
     const OPAQUE: [(&str, &str); 2] = [("<![CDATA[", "]]>"), ("<!--", "-->")];
     let mut offset = 0;
     loop {
-        let at = offset + text[offset..].find(PAGE_TAG)?;
+        let at = offset + text.get(offset..)?.find(PAGE_TAG)?;
         let hidden = OPAQUE
             .iter()
             .filter_map(|(open, close)| {
-                let start = offset + text[offset..at].find(open)?;
+                let start = offset + text.get(offset..at)?.find(open)?;
                 Some((start, open.len(), close))
             })
             .min_by_key(|(start, ..)| *start);
         if let Some((start, open_len, close)) = hidden {
             let body = start + open_len;
-            offset = body + text[body..].find(close)? + close.len();
+            offset = body + text.get(body..)?.find(close)? + close.len();
             continue;
         }
-        let next = text[at + PAGE_TAG.len()..].chars().next();
+        let next = text.get(at + PAGE_TAG.len()..)?.chars().next();
         if matches!(next, Some(c) if c.is_whitespace() || c == '/' || c == '>') {
             return Some(at);
         }
@@ -146,8 +155,7 @@ pub(super) fn tag_end(text: &str) -> Option<usize> {
     let mut quote: Option<char> = None;
     for (i, c) in text.char_indices() {
         match quote {
-            Some(q) if c == q => quote = None,
-            Some(_) => {}
+            Some(open) => quote = quote.filter(|_| c != open),
             None if c == '"' || c == '\'' => quote = Some(c),
             None if c == '>' => return Some(i + 1),
             None => {}
@@ -165,54 +173,37 @@ pub(super) struct Attr {
 }
 
 pub(super) fn attributes(tag: &str) -> Vec<Attr> {
-    let bytes: Vec<(usize, char)> = tag.char_indices().collect();
     let mut attrs = Vec::new();
-    let mut i = PAGE_TAG.chars().count();
-    while i < bytes.len() {
-        let ws_start = bytes[i].0;
-        while i < bytes.len() && bytes[i].1.is_whitespace() {
-            i += 1;
-        }
-        if i >= bytes.len() || matches!(bytes[i].1, '/' | '>') {
+    let mut at = PAGE_TAG.len();
+    while let Some(rest) = tag.get(at..).map(str::trim_start) {
+        if rest.is_empty() || rest.starts_with(['/', '>']) {
             break;
         }
-        let name_start = i;
-        while i < bytes.len()
-            && !bytes[i].1.is_whitespace()
-            && !matches!(bytes[i].1, '=' | '/' | '>')
-        {
-            i += 1;
-        }
-        let name: String = bytes[name_start..i].iter().map(|(_, c)| *c).collect();
-        while i < bytes.len() && bytes[i].1.is_whitespace() {
-            i += 1;
-        }
-        if i >= bytes.len() || bytes[i].1 != '=' {
+        let name_end = rest
+            .find(|c: char| c.is_whitespace() || matches!(c, '=' | '/' | '>'))
+            .unwrap_or(rest.len());
+        let (name, rest) = rest.split_at(name_end);
+        let rest = rest.trim_start();
+        let Some(rest) = rest.strip_prefix('=').map(str::trim_start) else {
+            at = tag.len() - rest.len();
             continue;
-        }
-        i += 1;
-        while i < bytes.len() && bytes[i].1.is_whitespace() {
-            i += 1;
-        }
-        if i >= bytes.len() || !matches!(bytes[i].1, '"' | '\'') {
+        };
+        let Some(quote) = rest.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
             break;
-        }
-        let quote = bytes[i].1;
-        i += 1;
-        let value_start = i;
-        while i < bytes.len() && bytes[i].1 != quote {
-            i += 1;
-        }
-        let value_end = i;
-        i += 1;
-        let byte = |k: usize| bytes.get(k).map_or(tag.len(), |(b, _)| *b);
+        };
+        let rest = rest.strip_prefix(quote).unwrap_or_default();
+        let value = rest.split(quote).next().unwrap_or_default();
+        let value_start = tag.len() - rest.len();
+        let value_end = value_start + value.len();
+        let end = (value_end + quote.len_utf8()).min(tag.len());
         attrs.push(Attr {
-            name,
-            value: tag[byte(value_start)..byte(value_end)].to_string(),
+            name: name.to_string(),
+            value: value.to_string(),
             quote,
-            span: ws_start..byte(i),
-            value_span: byte(value_start)..byte(value_end),
+            span: at..end,
+            value_span: value_start..value_end,
         });
+        at = end;
     }
     attrs
 }
@@ -292,40 +283,45 @@ pub(super) fn unescape(value: &str) -> String {
     }
     let mut out = String::with_capacity(value.len());
     let mut rest = value;
-    while let Some(at) = rest.find('&') {
-        out.push_str(&rest[..at]);
-        let after = &rest[at..];
-        let Some(end) = after.find(';') else {
-            out.push_str(after);
+    while let Some((before, tail)) = rest.split_once('&') {
+        out.push_str(before);
+        let Some((entity, after)) = tail.split_once(';') else {
+            out.push('&');
+            out.push_str(tail);
             return out;
         };
-        let entity = &after[1..end];
         let decoded = match entity {
             "amp" => Some('&'),
             "lt" => Some('<'),
             "gt" => Some('>'),
             "quot" => Some('"'),
             "apos" => Some('\''),
-            _ if entity.starts_with("#x") || entity.starts_with("#X") => {
-                u32::from_str_radix(&entity[2..], 16)
-                    .ok()
-                    .and_then(char::from_u32)
-            }
-            _ if entity.starts_with('#') => entity[1..].parse().ok().and_then(char::from_u32),
-            _ => None,
+            _ => numeric_entity(entity),
         };
-        match decoded {
-            Some(c) => out.push(c),
-            None => out.push_str(&after[..=end]),
+        if let Some(c) = decoded {
+            out.push(c);
+        } else {
+            out.push('&');
+            out.push_str(entity);
+            out.push(';');
         }
-        rest = &after[end + 1..];
+        rest = after;
     }
     out.push_str(rest);
     out
 }
 
+fn numeric_entity(entity: &str) -> Option<char> {
+    let digits = entity.strip_prefix('#')?;
+    let code = match digits.strip_prefix(['x', 'X']) {
+        Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+        None => digits.parse().ok()?,
+    };
+    char::from_u32(code)
+}
+
 #[cfg(test)]
-mod properties {
+mod tests {
     use super::*;
     use proptest::prelude::*;
 
@@ -335,7 +331,7 @@ mod properties {
                 3 => "[a-zA-Z .]{0,8}",
                 2 => Just(r#"<ac:link><ri:page ri:content-title="Onboarding" /></ac:link>"#.to_string()),
                 1 => Just(r#"<ri:page ri:space-key="DOCS" ri:content-title="Onboarding"/>"#.to_string()),
-                1 => Just(r#"<ri:page ri:content-title='Team &amp; Handbook'>"#.to_string()),
+                1 => Just(r"<ri:page ri:content-title='Team &amp; Handbook'>".to_string()),
                 1 => Just("<![CDATA[<ri:page ri:content-title=\"Onboarding\" />]]>".to_string()),
                 1 => Just("<!-- <ri:page ri:content-title=\"Onboarding\" /> -->".to_string()),
                 1 => Just("<ri:page".to_string()),
