@@ -2341,7 +2341,7 @@ async fn a_space_is_created_with_a_plain_description_and_read_back_for_its_home_
     };
     let space = client(&server).create_space(&new).await.unwrap();
     assert_eq!(space.id.numeric.as_deref(), Some("600"));
-    assert_eq!(space.homepage_id.as_ref().map(|p| p.as_str()), Some("9001"));
+    assert_eq!(space.homepage_id.as_ref().map(PageId::as_str), Some("9001"));
 }
 
 #[tokio::test]

@@ -1,6 +1,6 @@
 //! Administration on Data Center: users and groups (`rest/api/admin/*`, 8.4+),
 //! group membership, and space permissions (`rest/api/space/{key}/permissions`,
-//! 9.1+). Shapes are from Atlassian's 10.1 OpenAPI description; the space
+//! 9.1+). Shapes are from Atlassian's 10.1 `OpenAPI` description; the space
 //! permission listing is read the way a 9.1 server answers it, where a user is
 //! known only by userkey.
 
@@ -8,7 +8,10 @@ use crate::{encode_path, DcClient, PAGE_SIZE};
 use confed_api::client::ConfluenceClient;
 use confed_api::error::{ApiError, ApiResult};
 use confed_api::paginate::collect_offset;
-use confed_api::types::*;
+use confed_api::types::{
+    Group, NewUser, Principal, PrincipalKind, SpaceOperation, SpacePermission, Subject, User,
+    UserReference, UserUpdate,
+};
 use confed_api::wire::v1;
 use serde::Deserialize;
 use serde_json::json;
@@ -230,7 +233,7 @@ impl DcClient {
         let body = json!({ "type": "group", "name": name });
         let created: Option<GroupDto> = self.http.post_json("rest/api/admin/group", &body).await?;
         Ok(Group {
-            name: created.map(|g| g.name).unwrap_or_else(|| name.to_string()),
+            name: created.map_or_else(|| name.to_string(), |g| g.name),
             id: None,
         })
     }
@@ -321,7 +324,7 @@ impl DcClient {
                     name: subject.name,
                     username: None,
                 },
-                Some("user") | Some("known") => {
+                Some("user" | "known") => {
                     let mut username = subject.username;
                     let mut name = subject.display_name;
                     if let (true, Some(key)) = (username.is_none(), &subject.user_key) {

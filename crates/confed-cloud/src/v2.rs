@@ -1,7 +1,10 @@
 //! Confluence Cloud REST v2 DTOs and their mapping onto [`confed_api::types`].
 
 use confed_api::paginate::CursorPage;
-use confed_api::types::*;
+use confed_api::types::{
+    AttachmentId, CommentId, CommentKind, InlineAnchor, PageId, PageStatus, PageSummary, SpaceId,
+    User,
+};
 use confed_api::wire::Id;
 use serde::Deserialize;
 
@@ -21,6 +24,7 @@ pub struct Space {
 }
 
 impl Space {
+    #[must_use]
     pub fn into_domain(self) -> confed_api::types::Space {
         confed_api::types::Space {
             id: SpaceId {
@@ -66,6 +70,7 @@ pub struct Body {
 }
 
 impl Body {
+    #[must_use]
     pub fn storage_value(&self) -> String {
         self.storage
             .as_ref()
@@ -109,8 +114,9 @@ pub struct Page {
 }
 
 impl Page {
+    #[must_use]
     pub fn space_numeric(&self) -> Option<String> {
-        self.space_id.as_ref().map(|s| s.as_string())
+        self.space_id.as_ref().map(Id::as_string)
     }
 
     pub fn summary(&self, space_key: &str) -> PageSummary {
@@ -138,8 +144,7 @@ impl Page {
             status: self
                 .status
                 .as_deref()
-                .map(PageStatus::parse)
-                .unwrap_or(PageStatus::Current),
+                .map_or(PageStatus::Current, PageStatus::parse),
             labels: self
                 .labels
                 .as_ref()
@@ -154,12 +159,13 @@ impl Page {
         }
     }
 
+    #[must_use]
     pub fn into_domain(self, space_key: &str) -> confed_api::types::Page {
         let summary = self.summary(space_key);
         let body_storage = self
             .body
             .as_ref()
-            .map(|b| b.storage_value())
+            .map(Body::storage_value)
             .unwrap_or_default();
         confed_api::types::Page {
             summary,
@@ -187,11 +193,11 @@ pub struct Attachment {
 }
 
 impl Attachment {
+    #[must_use]
     pub fn into_domain(self, fallback_page: &PageId) -> confed_api::types::Attachment {
         let page_id = self
             .page_id
-            .map(|p| PageId::new(p.as_string()))
-            .unwrap_or_else(|| fallback_page.clone());
+            .map_or_else(|| fallback_page.clone(), |p| PageId::new(p.as_string()));
         confed_api::types::Attachment {
             id: AttachmentId::new(self.id.as_string()),
             page_id,
@@ -233,6 +239,7 @@ pub struct Comment {
 }
 
 impl Comment {
+    #[must_use]
     pub fn into_domain(
         self,
         kind: CommentKind,
@@ -255,8 +262,7 @@ impl Comment {
             id: CommentId::new(self.id.as_string()),
             page_id: self
                 .page_id
-                .map(|p| PageId::new(p.as_string()))
-                .unwrap_or_else(|| fallback_page.clone()),
+                .map_or_else(|| fallback_page.clone(), |p| PageId::new(p.as_string())),
             parent_comment_id: self
                 .parent_comment_id
                 .map(|p| CommentId::new(p.as_string())),
@@ -266,7 +272,7 @@ impl Comment {
             body_storage: self
                 .body
                 .as_ref()
-                .map(|b| b.storage_value())
+                .map(Body::storage_value)
                 .unwrap_or_default(),
             resolved: status.eq_ignore_ascii_case("resolved"),
             anchor,
@@ -288,6 +294,7 @@ pub struct PageVersion {
 }
 
 impl PageVersion {
+    #[must_use]
     pub fn into_domain(self) -> confed_api::PageVersion {
         confed_api::PageVersion {
             number: self.number.unwrap_or(1),
@@ -316,6 +323,7 @@ pub struct CurrentUser {
 }
 
 impl CurrentUser {
+    #[must_use]
     pub fn into_domain(self) -> User {
         let display_name = self
             .display_name

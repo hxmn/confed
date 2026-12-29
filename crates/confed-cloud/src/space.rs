@@ -8,7 +8,7 @@
 use crate::{v2, CloudClient};
 use confed_api::error::{ApiError, ApiResult};
 use confed_api::paginate::CursorPage;
-use confed_api::types::*;
+use confed_api::types::{NewSpace, Probe, Space, SpaceRefusal};
 use confed_api::wire::{server_message, space_refusal};
 use serde_json::json;
 

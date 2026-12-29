@@ -8,7 +8,10 @@ use crate::{encode, v2, CloudClient};
 use confed_api::client::ConfluenceClient;
 use confed_api::error::{ApiError, ApiResult};
 use confed_api::paginate::{collect_cursor, collect_offset};
-use confed_api::types::*;
+use confed_api::types::{
+    Flavor, Group, Principal, PrincipalKind, RoleAssignment, RoleMode, SpaceId, SpaceOperation,
+    SpacePermission, SpaceRole, Subject, User, UserReference,
+};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
@@ -23,6 +26,7 @@ pub(crate) fn organization_only(flavor: Flavor, operation: &str) -> ApiError {
 
 /// `operation`, with why Cloud does not do it through Confluence — worded to
 /// be followed by "is not available on Confluence cloud".
+#[must_use]
 pub fn organization_only_operation(operation: &str) -> String {
     format!(
         "{operation} (Atlassian accounts belong to the organization: they are managed in \

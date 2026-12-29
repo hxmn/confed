@@ -21,7 +21,13 @@ use confed_api::client::ConfluenceClient;
 use confed_api::error::{ApiError, ApiResult};
 use confed_api::http::{Auth, Http};
 use confed_api::paginate::{collect_cursor, collect_offset, CursorPage};
-use confed_api::types::*;
+use confed_api::types::{
+    Attachment, AttachmentId, BodyFormat, Capabilities, Comment, CommentActivity, CommentId,
+    CommentKind, ContentActivity, Group, InlineAnchor, MovePosition, NewPage, NewSpace, NewUser,
+    Page, PageId, PageStatus, PageSummary, PageUpdate, PageVersion, Position, Probe,
+    RoleAssignment, RoleMode, SearchResult, Space, SpaceId, SpaceOperation, SpacePermission,
+    SpaceRole, Subject, User, UserReference, UserUpdate,
+};
 use confed_api::wire::{resolve_under_base, v1};
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde_json::json;
@@ -229,7 +235,7 @@ impl CloudClient {
                 let body = current
                     .body
                     .as_ref()
-                    .map(|b| b.storage_value())
+                    .map(v2::Body::storage_value)
                     .unwrap_or_default();
                 let payload = json!({
                     "version": { "number": version + 1, "message": "resolved by confed" },
@@ -349,7 +355,7 @@ impl ConfluenceClient for CloudClient {
             limit,
         )
         .await?;
-        let spaces: Vec<Space> = raw.into_iter().map(|s| s.into_domain()).collect();
+        let spaces: Vec<Space> = raw.into_iter().map(v2::Space::into_domain).collect();
         for space in &spaces {
             if let Some(numeric) = &space.id.numeric {
                 self.remember_space(&space.id.key, numeric);
@@ -369,7 +375,7 @@ impl ConfluenceClient for CloudClient {
             None,
         )
         .await?;
-        let mut spaces: Vec<Space> = raw.into_iter().map(|s| s.into_domain()).collect();
+        let mut spaces: Vec<Space> = raw.into_iter().map(v2::Space::into_domain).collect();
         for space in &mut spaces {
             space.status.get_or_insert_with(|| "archived".to_string());
         }
@@ -839,7 +845,7 @@ impl ConfluenceClient for CloudClient {
         // The id does not say which kind the comment is: an inline thread, or
         // a footer comment, which Cloud resolves too, through its own route.
         match self.resolve_in(CommentKind::Inline, id).await {
-            Err(ApiError::NotFound(_)) | Err(ApiError::Server { status: 400, .. }) => {
+            Err(ApiError::NotFound(_) | ApiError::Server { status: 400, .. }) => {
                 self.resolve_in(CommentKind::Footer, id).await
             }
             done => done,
@@ -915,9 +921,7 @@ impl ConfluenceClient for CloudClient {
             .into_iter()
             .filter_map(|r| {
                 r.into_domain(|u| {
-                    resolve_under_base(&base, u)
-                        .map(String::from)
-                        .unwrap_or_else(|_| u.to_string())
+                    resolve_under_base(&base, u).map_or_else(|_| u.to_string(), String::from)
                 })
             })
             .collect())
@@ -932,7 +936,7 @@ impl ConfluenceClient for CloudClient {
             Some(limit),
         )
         .await?;
-        Ok(raw.into_iter().map(|v| v.into_domain()).collect())
+        Ok(raw.into_iter().map(v2::PageVersion::into_domain).collect())
     }
 
     async fn get_page_at_version(&self, id: &PageId, version: u32) -> ApiResult<Page> {

@@ -1548,7 +1548,7 @@ async fn a_space_is_created_through_v2_and_a_404_is_a_missing_permission() {
         })
         .await
         .unwrap();
-    assert_eq!(space.homepage_id.as_ref().map(|p| p.as_str()), Some("9001"));
+    assert_eq!(space.homepage_id.as_ref().map(PageId::as_str), Some("9001"));
     let e = cloud
         .create_space(&NewSpace {
             key: "PRIV".into(),

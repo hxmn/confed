@@ -21,8 +21,13 @@ use confed_api::client::ConfluenceClient;
 use confed_api::error::{ApiError, ApiResult};
 use confed_api::http::{Auth, Http};
 use confed_api::paginate::{collect_offset, OffsetPage};
-use confed_api::types::*;
-use confed_api::wire::{resolve_under_base, v1};
+use confed_api::types::{
+    Attachment, AttachmentId, BodyFormat, Capabilities, Comment, CommentActivity, CommentId,
+    CommentKind, ContentActivity, Flavor, Group, InlineAnchor, MovePosition, NewPage, NewSpace,
+    NewUser, Page, PageId, PageSummary, PageUpdate, PageVersion, Position, Probe, SearchResult,
+    Space, SpaceId, SpaceOperation, SpacePermission, Subject, User, UserReference, UserUpdate,
+};
+use confed_api::wire::{resolve_under_base, v1, Id};
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde_json::json;
 use std::path::Path;
@@ -622,7 +627,7 @@ impl ConfluenceClient for DcClient {
         page.results
             .into_iter()
             .next()
-            .map(|s| s.into_domain())
+            .map(v1::Space::into_domain)
             .ok_or_else(|| ApiError::NotFound(format!("space {key}")))
     }
 
@@ -635,7 +640,7 @@ impl ConfluenceClient for DcClient {
             limit,
         )
         .await?;
-        Ok(raw.into_iter().map(|s| s.into_domain()).collect())
+        Ok(raw.into_iter().map(v1::Space::into_domain).collect())
     }
 
     async fn list_archived_spaces(&self) -> ApiResult<Vec<Space>> {
@@ -650,7 +655,7 @@ impl ConfluenceClient for DcClient {
             None,
         )
         .await?;
-        let mut spaces: Vec<Space> = raw.into_iter().map(|s| s.into_domain()).collect();
+        let mut spaces: Vec<Space> = raw.into_iter().map(v1::Space::into_domain).collect();
         for space in &mut spaces {
             space.status.get_or_insert_with(|| "archived".to_string());
         }
@@ -1049,8 +1054,7 @@ impl ConfluenceClient for DcClient {
         let parent_id: serde_json::Value = parent
             .as_str()
             .parse::<u64>()
-            .map(Into::into)
-            .unwrap_or_else(|_| parent.as_str().into());
+            .map_or_else(|_| parent.as_str().into(), Into::into);
         let has_links = body.contains("<ac:link");
         let posted_body = if has_links {
             without_ac_links(body)
@@ -1098,8 +1102,7 @@ impl ConfluenceClient for DcClient {
         let numeric: serde_json::Value = id
             .as_str()
             .parse::<u64>()
-            .map(Into::into)
-            .unwrap_or_else(|_| id.as_str().into());
+            .map_or_else(|_| id.as_str().into(), Into::into);
         let payload = json!({
             "id": numeric,
             "originalSelection": anchor.text,
@@ -1148,7 +1151,7 @@ impl ConfluenceClient for DcClient {
             .container
             .as_ref()
             .and_then(|c| c.id.as_ref())
-            .map(|i| i.as_string());
+            .map(Id::as_string);
         let version = current.summary("").version;
         let mut payload = json!({
             "id": id.as_str(),
@@ -1196,9 +1199,7 @@ impl ConfluenceClient for DcClient {
             .into_iter()
             .filter_map(|r| {
                 r.into_domain(|u| {
-                    resolve_under_base(&base, u)
-                        .map(String::from)
-                        .unwrap_or_else(|_| u.to_string())
+                    resolve_under_base(&base, u).map_or_else(|_| u.to_string(), String::from)
                 })
             })
             .collect())
@@ -1221,7 +1222,7 @@ impl ConfluenceClient for DcClient {
             )
             .await;
             match listed {
-                Ok(raw) => return Ok(raw.into_iter().map(|v| v.into_domain()).collect()),
+                Ok(raw) => return Ok(raw.into_iter().map(v1::Version::into_domain).collect()),
                 Err(ApiError::NotFound(_)) => continue,
                 Err(e) => return Err(e),
             }
