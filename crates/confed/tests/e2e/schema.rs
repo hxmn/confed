@@ -1,60 +1,49 @@
-//! A small, dependency-free JSON Schema checker for the documents in
-//! `docs/reference/json/`.
-//!
-//! Pulling in a full JSON Schema implementation for this would add a dependency
-//! tree larger than the thing being tested, so the subset the schemas actually
-//! use is implemented here with `serde_json`: `$ref` to `#/$defs/…`, `type`,
-//! `required`, `properties`, `items`, `enum`, `const`, `minimum`, `anyOf` and
-//! `additionalProperties: false`.
-//!
-//! Unknown *instance* fields are allowed unless a schema says otherwise: adding
-//! a field to a command's `result` is an additive, non-breaking change, and the
-//! schemas document that policy rather than fighting it.
-
-#![allow(dead_code)]
-
+use crate::failure::{Failure, Result};
 use serde_json::Value;
 use std::path::PathBuf;
 
-/// Where the published schemas live, relative to this crate.
 pub fn schema_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/reference/json")
 }
 
-pub fn load(name: &str) -> Option<Value> {
+pub fn load(name: &str) -> Result<Option<Value>> {
     let path = schema_dir().join(format!("{name}.schema.json"));
-    let text = std::fs::read_to_string(&path).ok()?;
-    Some(
-        serde_json::from_str(&text)
-            .unwrap_or_else(|e| panic!("{} is not valid JSON: {e}", path.display())),
-    )
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Ok(None);
+    };
+    serde_json::from_str(&text)
+        .map(Some)
+        .map_err(|e| Failure::new(format!("{} is not valid JSON: {e}", path.display())))
 }
 
-/// Validate `instance` against the named schema, panicking with every problem.
-pub fn check(name: &str, instance: &Value) {
-    let schema = load(name)
-        .unwrap_or_else(|| panic!("missing schema docs/reference/json/{name}.schema.json"));
+pub fn check(name: &str, instance: &Value) -> Result {
+    let schema = load(name)?.ok_or_else(|| {
+        Failure::new(format!(
+            "missing schema docs/reference/json/{name}.schema.json"
+        ))
+    })?;
     let errors = validate(&schema, &schema, instance, "$");
-    assert!(
-        errors.is_empty(),
+    if errors.is_empty() {
+        return Ok(());
+    }
+    Err(Failure::new(format!(
         "{name}.schema.json rejected this document:\n  {}\n--- document ---\n{}",
         errors.join("\n  "),
         serde_json::to_string_pretty(instance).unwrap_or_default()
-    );
+    )))
 }
 
-/// Validate a command's `result` object, if that command publishes a schema.
-pub fn check_result(command: &str, result: &Value) {
-    if load(command).is_some() {
-        check(command, result);
+pub fn check_result(command: &str, result: &Value) -> Result {
+    if load(command)?.is_some() {
+        check(command, result)?;
     }
+    Ok(())
 }
 
-/// The subset of JSON Schema the published documents use.
-pub fn validate(root: &Value, schema: &Value, instance: &Value, path: &str) -> Vec<String> {
+// Only the keywords the published schemas use, to spare a dependency (ADR-0021#d172)
+fn validate(root: &Value, schema: &Value, instance: &Value, path: &str) -> Vec<String> {
     let mut errors = Vec::new();
 
-    // `$ref` replaces the schema entirely, as in draft 2020-12 for these documents.
     if let Some(reference) = schema.get("$ref").and_then(Value::as_str) {
         let Some(target) = resolve(root, reference) else {
             return vec![format!("{path}: unresolvable $ref `{reference}`")];
@@ -62,8 +51,6 @@ pub fn validate(root: &Value, schema: &Value, instance: &Value, path: &str) -> V
         return validate(root, target, instance, path);
     }
 
-    // A command whose `result` has more than one shape (`push --interactive`,
-    // `log --local`) lists them under `anyOf`; one match is enough.
     for keyword in ["anyOf", "oneOf"] {
         if let Some(branches) = schema.get(keyword).and_then(Value::as_array) {
             let matched = branches
@@ -196,29 +183,33 @@ fn type_name(instance: &Value) -> &'static str {
     }
 }
 
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
 
-    fn errors(schema: Value, instance: Value) -> Vec<String> {
-        validate(&schema, &schema, &instance, "$")
+    fn errors(schema: &Value, instance: &Value) -> Vec<String> {
+        validate(schema, schema, instance, "$")
     }
 
     #[test]
     fn required_properties_are_enforced() {
         let schema = json!({"type": "object", "required": ["a"]});
-        assert!(errors(schema.clone(), json!({"a": 1})).is_empty());
-        assert_eq!(errors(schema, json!({})).len(), 1);
+        assert_eq!(errors(&schema, &json!({"a": 1})), [""; 0]);
+        assert_eq!(errors(&schema, &json!({})).len(), 1);
     }
 
     #[test]
     fn types_enums_and_constants_are_checked() {
-        assert_eq!(errors(json!({"type": "string"}), json!(3)).len(), 1);
-        assert!(errors(json!({"type": ["string", "null"]}), json!(null)).is_empty());
-        assert_eq!(errors(json!({"enum": ["a", "b"]}), json!("c")).len(), 1);
-        assert_eq!(errors(json!({"const": 1}), json!(2)).len(), 1);
+        assert_eq!(errors(&json!({"type": "string"}), &json!(3)).len(), 1);
         assert_eq!(
-            errors(json!({"type": "integer", "minimum": 0}), json!(-1)).len(),
+            errors(&json!({"type": ["string", "null"]}), &json!(null)),
+            [""; 0]
+        );
+        assert_eq!(errors(&json!({"enum": ["a", "b"]}), &json!("c")).len(), 1);
+        assert_eq!(errors(&json!({"const": 1}), &json!(2)).len(), 1);
+        assert_eq!(
+            errors(&json!({"type": "integer", "minimum": 0}), &json!(-1)).len(),
             1
         );
     }
@@ -230,30 +221,29 @@ mod tests {
             "items": { "$ref": "#/$defs/entry" },
             "$defs": { "entry": { "type": "object", "required": ["path"] } }
         });
-        assert!(errors(schema.clone(), json!([{ "path": "a.md" }])).is_empty());
-        assert_eq!(errors(schema, json!([{}])).len(), 1);
+        assert_eq!(errors(&schema, &json!([{ "path": "a.md" }])), [""; 0]);
+        assert_eq!(errors(&schema, &json!([{}])).len(), 1);
     }
 
     #[test]
     fn unknown_properties_are_additive_unless_forbidden() {
         let open = json!({"type": "object", "properties": {"a": {"type": "integer"}}});
-        assert!(errors(open, json!({"a": 1, "b": 2})).is_empty());
+        assert_eq!(errors(&open, &json!({"a": 1, "b": 2})), [""; 0]);
 
         let closed = json!({
             "type": "object",
             "properties": {"a": {"type": "integer"}},
             "additionalProperties": false
         });
-        assert_eq!(errors(closed, json!({"a": 1, "b": 2})).len(), 1);
+        assert_eq!(errors(&closed, &json!({"a": 1, "b": 2})).len(), 1);
     }
 
-    /// Every published schema must itself be loadable and well formed.
     #[test]
     fn the_published_schemas_parse_and_declare_themselves() {
         let dir = schema_dir();
         let entries: Vec<_> = std::fs::read_dir(&dir)
             .unwrap_or_else(|e| panic!("reading {}: {e}", dir.display()))
-            .filter_map(Result::ok)
+            .flatten()
             .filter(|e| e.file_name().to_string_lossy().ends_with(".schema.json"))
             .collect();
         assert!(
