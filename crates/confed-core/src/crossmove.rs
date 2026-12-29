@@ -23,6 +23,8 @@ use std::sync::Arc;
 mod links;
 pub use links::{link_targets, rewrite_links, LinkContext, LinkTarget, PageExists};
 
+type Moves = HashMap<(String, String), (String, String)>;
+
 /// The journal's name for this operation.
 pub const OP: &str = "mv";
 
@@ -82,6 +84,7 @@ pub struct PlannedPage {
 
 impl PlannedPage {
     /// The title it has in the destination.
+    #[must_use]
     pub fn final_title(&self) -> &str {
         self.new_title.as_deref().unwrap_or(&self.title)
     }
@@ -317,7 +320,11 @@ pub struct MovePlan {
 ///
 /// A newer confed wrote the plan, or it is not a plan of this shape.
 pub fn plan_of(entry: &crate::instance::JournalEntry) -> Result<MovePlan> {
-    let version = entry.plan["plan_version"].as_u64().unwrap_or(0);
+    let version = entry
+        .plan
+        .get("plan_version")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
     if version > u64::from(PLAN_VERSION) {
         return Err(ConfedError::state_with_hint(
             format!(
@@ -333,11 +340,13 @@ pub fn plan_of(entry: &crate::instance::JournalEntry) -> Result<MovePlan> {
 
 impl MovePlan {
     /// Ids of every page of the move, each root followed by the pages under it.
+    #[must_use]
     pub fn page_ids(&self) -> Vec<String> {
         self.pages.iter().map(|p| p.page_id.clone()).collect()
     }
 
     /// Every root, in the order they end up under the destination.
+    #[must_use]
     pub fn root_ids(&self) -> Vec<String> {
         if self.roots.is_empty() {
             vec![self.root_id.clone()]
@@ -347,6 +356,7 @@ impl MovePlan {
     }
 
     /// Ids of one root's subtree: the root, then the pages under it.
+    #[must_use]
     pub fn subtree_of(&self, root: &str) -> Vec<String> {
         let mut ids = Vec::new();
         let mut inside = false;
@@ -363,6 +373,7 @@ impl MovePlan {
 
     /// The server's moves, in the order to ask for them, each `(root, position, target)`. All
     /// name the same target, so none depends on another having been made.
+    #[must_use]
     pub fn server_moves(&self) -> Vec<(String, MovePosition, String)> {
         let mut roots = self.root_ids();
         if self.position == MovePosition::After {
@@ -380,6 +391,7 @@ impl MovePlan {
     }
 
     /// The pages whose title the move changes, each with its new title.
+    #[must_use]
     pub fn renames(&self) -> Vec<(&PlannedPage, &str)> {
         self.pages
             .iter()
@@ -389,6 +401,7 @@ impl MovePlan {
     }
 
     /// The error a plan with blockers stands for; `None` when nothing blocks it.
+    #[must_use]
     pub fn refusal(&self) -> Option<ConfedError> {
         if self.blocking.is_empty() {
             return None;
@@ -405,6 +418,7 @@ impl MovePlan {
     }
 
     /// The roots, for a message: one path, or the first and how many more.
+    #[must_use]
     pub fn what(&self) -> String {
         let roots: Vec<&PlannedPage> = self.pages.iter().filter(|p| p.depth == 0).collect();
         match roots.as_slice() {
@@ -420,6 +434,7 @@ impl MovePlan {
     }
 
     /// The keys of every space whose workspace the move writes to.
+    #[must_use]
     pub fn spaces_written(&self) -> Vec<String> {
         let mut keys: Vec<String> = vec![self.source.key.clone(), self.dest.key.clone()];
         if self.rewrite_links {
@@ -431,6 +446,7 @@ impl MovePlan {
     }
 
     /// Old `(space, title)` → new `(space, title)` of every moved page.
+    #[must_use]
     pub fn moves(&self) -> HashMap<(String, String), (String, String)> {
         self.pages
             .iter()
@@ -502,13 +518,13 @@ pub struct Refusal {
 
 impl Refusal {
     fn into_error(self, summary: &str) -> ConfedError {
-        let list = self
-            .problems
-            .iter()
-            .map(|p| format!("\n  - {p}"))
-            .collect::<String>();
+        let mut message = format!("{summary}:");
+        for problem in &self.problems {
+            message.push_str("\n  - ");
+            message.push_str(problem);
+        }
         ConfedError::state_with_hint(
-            format!("{summary}:{list}"),
+            message,
             "nothing was changed; fix these and run the move again (`--dry-run` shows the plan)",
         )
     }
@@ -674,8 +690,7 @@ impl Checks<'_> {
             .src
             .state()
             .get_page(&home.0)?
-            .map(|p| p.local_path)
-            .unwrap_or_else(|| home.0.clone());
+            .map_or_else(|| home.0.clone(), |p| p.local_path);
         self.blocking.push(
             Blocker::new(
                 "home_page",
@@ -719,8 +734,7 @@ impl Checks<'_> {
             let start = subtree.len();
             subtree.push((root.page_id.clone(), 0));
             let mut index = start;
-            while index < subtree.len() {
-                let (id, depth) = subtree[index].clone();
+            while let Some((id, depth)) = subtree.get(index).cloned() {
                 let mut kids = children.get(id.as_str()).cloned().unwrap_or_default();
                 kids.sort_by(|a, b| {
                     a.position
@@ -728,10 +742,11 @@ impl Checks<'_> {
                         .then_with(|| a.title.cmp(&b.title))
                 });
                 for kid in kids {
-                    if let Some(at) = subtree[..start]
+                    let is_root = subtree
                         .iter()
-                        .position(|(k, d)| k == &kid.page_id && *d == 0)
-                    {
+                        .take(start)
+                        .any(|(k, d)| k == &kid.page_id && *d == 0);
+                    if is_root {
                         let path = src
                             .state()
                             .get_page(&kid.page_id)?
@@ -746,7 +761,7 @@ impl Checks<'_> {
                                     root.local_path
                                 ),
                             )
-                            .page(&subtree[at].0, src_key, &path),
+                            .page(&kid.page_id, src_key, &path),
                         );
                         continue;
                     }
@@ -980,41 +995,44 @@ impl Checks<'_> {
             };
             let suffixed = format!("{wanted} ({})", req.source.key);
             let suffix_free = !taken.contains_key(&suffixed.to_lowercase());
-            match req.on_conflict {
-                OnConflict::Suffix => {
-                    if !suffix_free {
-                        let mut blocker = Blocker::new(
-                            "title_taken",
-                            format!(
-                                "\"{wanted}\" and \"{suffixed}\" both exist in space {}",
-                                req.dest.key
-                            ),
-                        )
-                        .page(&page.page_id, src_key, &page.from_path);
-                        blocker.title = Some(wanted);
-                        blocker.existing_page_id = Some(existing.clone());
-                        blocking.push(blocker);
-                    }
-                    page.new_title = Some(suffixed);
-                    page.rename_reason = Some("conflict_suffix".into());
-                }
-                _ => {
+            if req.on_conflict == OnConflict::Suffix {
+                if !suffix_free {
                     let mut blocker = Blocker::new(
                         "title_taken",
                         format!(
-                            "title \"{wanted}\" ({}) is already used in space {}",
-                            page.from_path, req.dest.key
+                            "\"{wanted}\" and \"{suffixed}\" both exist in space {}",
+                            req.dest.key
                         ),
                     )
                     .page(&page.page_id, src_key, &page.from_path);
                     blocker.title = Some(wanted);
                     blocker.existing_page_id = Some(existing.clone());
-                    blocker.suggested_title = suffix_free.then_some(suffixed);
                     blocking.push(blocker);
                 }
+                page.new_title = Some(suffixed);
+                page.rename_reason = Some("conflict_suffix".into());
+            } else {
+                let mut blocker = Blocker::new(
+                    "title_taken",
+                    format!(
+                        "title \"{wanted}\" ({}) is already used in space {}",
+                        page.from_path, req.dest.key
+                    ),
+                )
+                .page(&page.page_id, src_key, &page.from_path);
+                blocker.title = Some(wanted);
+                blocker.existing_page_id = Some(existing.clone());
+                blocker.suggested_title = suffix_free.then_some(suffixed);
+                blocking.push(blocker);
             }
         }
 
+        self.check_final_titles(pages)
+    }
+
+    fn check_final_titles(&mut self, pages: &[PlannedPage]) -> Result<()> {
+        let req = self.req;
+        let src_key = req.source.key.as_str();
         // Renamed in the source first, so the title must be free there too (ADR-0021#d106)
         let moving: HashSet<&str> = pages.iter().map(|p| p.page_id.as_str()).collect();
         let source_taken: HashMap<String, String> = self
@@ -1026,7 +1044,7 @@ impl Checks<'_> {
             .map(|r| (r.title.to_lowercase(), r.page_id))
             .collect();
         let mut finals: HashMap<String, &PlannedPage> = HashMap::new();
-        for page in pages.iter() {
+        for page in pages {
             let wanted = page.final_title().to_string();
             if page.new_title.is_some() {
                 if let Some(existing) = source_taken.get(&wanted.to_lowercase()) {
@@ -1174,10 +1192,10 @@ impl Checks<'_> {
         for (key, ws) in spaces {
             let mut scan: Option<worktree::Scan> = None;
             for page in ws.state().all_pages()? {
-                let moved = key == &req.source.key && ids.contains(&page.page_id);
+                let leaving = key == &req.source.key && ids.contains(&page.page_id);
                 let ctx = LinkContext {
                     space_before: key,
-                    space_after: if moved { &req.dest.key } else { key },
+                    space_after: if leaving { &req.dest.key } else { key },
                     moves: &moves,
                     relativize: req.relativize,
                     exists: Some(&exists),
@@ -1186,17 +1204,16 @@ impl Checks<'_> {
                 if count == 0 {
                     continue;
                 }
-                if req.rewrite_links && !moved {
+                if req.rewrite_links && !leaving {
                     if scan.is_none() {
                         scan = Some(worktree::scan(ws)?);
                     }
-                    let dirty = scan
-                        .as_ref()
-                        .expect("read above")
-                        .pages
-                        .iter()
-                        .find(|s| s.page_id.as_deref() == Some(page.page_id.as_str()))
-                        .is_some_and(|s| !s.is_clean());
+                    let dirty = scan.as_ref().is_some_and(|scan| {
+                        scan.pages
+                            .iter()
+                            .find(|s| s.page_id.as_deref() == Some(page.page_id.as_str()))
+                            .is_some_and(|s| !s.is_clean())
+                    });
                     if dirty {
                         blocking.push(
                             Blocker::new(
@@ -1217,7 +1234,7 @@ impl Checks<'_> {
                     path: page.local_path.clone(),
                     title: page.title,
                     count,
-                    moved,
+                    moved: leaving,
                 });
             }
         }
@@ -1516,34 +1533,7 @@ async fn server_move(
 
     // Titles first: the destination would refuse a duplicate (ADR-0021#d106)
     if !placed.iter().all(|p| *p) {
-        let renames: Vec<(String, String)> = plan
-            .pages
-            .iter()
-            .filter(|p| !plan.renamed.contains(&p.page_id))
-            .filter_map(|p| p.new_title.clone().map(|t| (p.page_id.clone(), t)))
-            .collect();
-        for (id, title) in renames {
-            let page = client
-                .get_page(&PageId::new(&id), BodyFormat::Storage)
-                .await?;
-            if page.summary.title != title {
-                client
-                    .update_page(
-                        &PageId::new(&id),
-                        &PageUpdate {
-                            title,
-                            body_storage: None,
-                            version: page.summary.version + 1,
-                            parent_id: None,
-                            status: None,
-                            message: plan.message.clone(),
-                        },
-                    )
-                    .await?;
-            }
-            plan.renamed.push(id);
-            save(plan)?;
-        }
+        rename_pages(client, plan, save).await?;
     }
 
     for (root, position, target) in plan.server_moves() {
@@ -1579,53 +1569,98 @@ async fn server_move(
                  move it again, nor copy and delete",
             ));
         }
-        let parent = after.summary.parent_id.as_ref().map(|p| p.0.clone());
-        if parent != plan.new_parent_id {
-            match &plan.new_parent_id {
-                Some(wanted) => {
-                    client
-                        .move_page(&id, &PageId::new(wanted), confed_api::Position::Append)
-                        .await?;
-                    let again = client.get_page(&id, BodyFormat::Storage).await?;
-                    if again.summary.parent_id.as_ref().map(|p| p.0.as_str())
-                        != Some(wanted.as_str())
-                    {
-                        return Err(ConfedError::State {
-                            message: format!(
-                                "page {root} moved to space {} but not under page {wanted}",
-                                plan.dest.key
-                            ),
-                            hint: Some(
-                                "move it under the right parent in the browser, then resume".into(),
-                            ),
-                        });
-                    }
-                    if plan.position != MovePosition::Append {
-                        plan.warnings.push(format!(
-                            "page {root} is under the right parent, but not before or after \
-                             the page asked for"
-                        ));
-                    }
-                }
-                None => {
+        settle_parent(client, plan, &root, &after).await?;
+    }
+    plan.move_requested = true;
+    Ok(())
+}
+
+async fn rename_pages(
+    client: &Arc<dyn ConfluenceClient>,
+    plan: &mut MovePlan,
+    save: &dyn Fn(&MovePlan) -> Result<()>,
+) -> Result<()> {
+    let renames: Vec<(String, String)> = plan
+        .pages
+        .iter()
+        .filter(|p| !plan.renamed.contains(&p.page_id))
+        .filter_map(|p| p.new_title.clone().map(|t| (p.page_id.clone(), t)))
+        .collect();
+    for (id, title) in renames {
+        let page = client
+            .get_page(&PageId::new(&id), BodyFormat::Storage)
+            .await?;
+        if page.summary.title != title {
+            client
+                .update_page(
+                    &PageId::new(&id),
+                    &PageUpdate {
+                        title,
+                        body_storage: None,
+                        version: page.summary.version + 1,
+                        parent_id: None,
+                        status: None,
+                        message: plan.message.clone(),
+                    },
+                )
+                .await?;
+        }
+        plan.renamed.push(id);
+        save(plan)?;
+    }
+    Ok(())
+}
+
+async fn settle_parent(
+    client: &Arc<dyn ConfluenceClient>,
+    plan: &mut MovePlan,
+    root: &str,
+    after: &confed_api::Page,
+) -> Result<()> {
+    let id = PageId::new(root);
+    let parent = after.summary.parent_id.as_ref().map(|p| p.0.clone());
+    if parent != plan.new_parent_id {
+        match &plan.new_parent_id {
+            Some(wanted) => {
+                client
+                    .move_page(&id, &PageId::new(wanted), confed_api::Position::Append)
+                    .await?;
+                let again = client.get_page(&id, BodyFormat::Storage).await?;
+                if again.summary.parent_id.as_ref().map(|p| p.0.as_str()) != Some(wanted.as_str()) {
                     return Err(ConfedError::State {
                         message: format!(
-                            "page {root} moved to space {} but under page {}, not to the top \
-                             level",
-                            plan.dest.key,
-                            parent.unwrap_or_default()
+                            "page {root} moved to space {} but not under page {wanted}",
+                            plan.dest.key
                         ),
                         hint: Some(
-                            "make it a top-level page in the browser, then `confed instance \
-                             resume`"
-                                .into(),
+                            "move it under the right parent in the browser, then resume".into(),
                         ),
-                    })
+                    });
                 }
+                if plan.position != MovePosition::Append {
+                    plan.warnings.push(format!(
+                        "page {root} is under the right parent, but not before or after \
+                         the page asked for"
+                    ));
+                }
+            }
+            None => {
+                return Err(ConfedError::State {
+                    message: format!(
+                        "page {root} moved to space {} but under page {}, not to the top \
+                         level",
+                        plan.dest.key,
+                        parent.unwrap_or_default()
+                    ),
+                    hint: Some(
+                        "make it a top-level page in the browser, then `confed instance \
+                         resume`"
+                            .into(),
+                    ),
+                })
             }
         }
     }
-    plan.move_requested = true;
     Ok(())
 }
 
@@ -1759,242 +1794,307 @@ pub async fn transfer(
         .map(String::as_str)
         .collect();
     if !unlisted.is_empty() {
-        return Err(ConfedError::state_with_hint(
-            format!(
-                "space {} does not list page(s) {} yet, though the server moved them",
-                plan.dest.key,
-                unlisted.join(", ")
-            ),
-            "the server may still be finishing the move: `confed instance resume` in a moment",
-        ));
+        return Err(not_listed(&plan.dest.key, &unlisted));
     }
 
     // Everything in memory first, so nothing is written unless all can be (ADR-0021#d109)
-    let mut base_rows: Vec<(PageRecord, bool)> = Vec::new();
-    let mut remote_rows: Vec<RemotePage> = Vec::new();
-    // Dropped by a pull of the source meanwhile; the closing pull writes them (ADR-0021#d109)
-    let mut unheld: Vec<RemotePage> = Vec::new();
-    for page in &plan.pages {
-        let (mut record, from_source) = match dst.state().get_page(&page.page_id)? {
-            Some(record) => (record, false),
-            None => match src.state().get_page(&page.page_id)? {
-                Some(record) => (record, true),
-                None => {
-                    let summary = &listed[&page.page_id];
-                    unheld.push(RemotePage {
-                        page_id: page.page_id.clone(),
-                        title: summary.title.clone(),
-                        parent_id: summary.parent_id.as_ref().map(|p| p.0.clone()),
-                        position: summary.position,
-                        version: summary.version,
-                        status: "current".to_string(),
-                        labels: summary.labels.clone().unwrap_or_default(),
-                        author: summary.author.clone(),
-                        created_at: summary.created_at.clone(),
-                        updated_at: summary.updated_at.clone(),
-                        storage_body: None,
-                        storage_hash: None,
-                        fetched_at: now(),
-                        deleted: false,
-                    });
-                    continue;
-                }
-            },
-        };
-        if page.depth == 0 {
-            record.parent_id = plan.new_parent_id.clone();
-        }
-        if from_source {
-            // The closing pull renders it again, in the destination's context (ADR-0021#d109)
-            record.render_key = String::new();
-        }
-        let summary = &listed[&page.page_id];
-        // The source may call it deleted, but the server lists it (ADR-0021#d109)
-        let mut remote = src
-            .state()
-            .get_remote(&page.page_id)?
-            .or(dst.state().get_remote(&page.page_id)?)
-            .unwrap_or(RemotePage {
-                page_id: record.page_id.clone(),
-                title: record.title.clone(),
-                parent_id: record.parent_id.clone(),
-                position: record.position,
-                version: record.version,
-                status: record.status.clone(),
-                labels: record.labels.clone(),
-                author: record.author.clone(),
-                created_at: record.created_at.clone(),
-                updated_at: record.updated_at.clone(),
-                storage_body: None,
-                storage_hash: None,
-                fetched_at: now(),
-                deleted: false,
-            });
-        remote.deleted = false;
-        remote.status = "current".to_string();
-        remote.title = summary.title.clone();
-        remote.parent_id = summary.parent_id.as_ref().map(|p| p.0.clone());
-        remote.position = summary.position;
-        if let Some(labels) = &summary.labels {
-            remote.labels = labels.clone();
-        }
-        if summary.version != remote.version {
-            remote.storage_body = None;
-            remote.storage_hash = None;
-        }
-        remote.version = summary.version;
-        if remote.storage_body.is_none() && remote.version == record.version {
-            remote.storage_body = Some(record.storage_body.clone());
-            remote.storage_hash = Some(record.storage_hash.clone());
-        }
-        remote_rows.push(remote);
-        base_rows.push((record, from_source));
-    }
-    let placements = {
-        let mut remote: Vec<RemotePage> = dst
-            .state()
-            .all_remote()?
-            .into_iter()
-            .filter(|r| !ids.contains(&r.page_id))
-            .collect();
-        remote.extend(remote_rows.iter().cloned());
-        remote.extend(unheld.iter().cloned());
-        let mut base: Vec<PageRecord> = dst
-            .state()
-            .all_pages()?
-            .into_iter()
-            .filter(|b| !ids.contains(&b.page_id))
-            .collect();
-        base.extend(base_rows.iter().map(|(b, _)| b.clone()));
-        paths::plan_from_records(&remote, &base)
-    };
+    let rows = Rows::gather(src, dst, plan, &listed)?;
+    let placements = rows.placements(dst, &ids)?;
     if let Some(page) = plan
         .pages
         .iter()
         .find(|p| !placements.contains_key(&p.page_id))
     {
-        return Err(ConfedError::state(format!(
-            "no place for page {} in {}; nothing was written",
-            page.page_id, plan.dest.dir
-        )));
+        return Err(no_place(&plan.dest, &page.page_id));
     }
 
     if let (Ok(from), Ok(to)) = (src.page_store(), dst.page_store()) {
         from.copy_pages_to(&to, &ids)?;
     }
 
-    let dst_state = dst.state();
-    dst_state.conn().execute_batch("BEGIN IMMEDIATE")?;
-    let copied: Result<()> = (|| {
-        for user in src.state().all_users()? {
-            if dst_state.get_user(&user.id)?.is_none() {
-                dst_state.upsert_user(&user)?;
-            }
-        }
-        for remote in &unheld {
-            dst_state.upsert_remote(remote)?;
-        }
-        for ((record, from_source), remote) in base_rows.iter().zip(&remote_rows) {
-            dst_state.upsert_page(record)?;
-            dst_state.upsert_remote(remote)?;
-            if !from_source {
-                continue;
-            }
-            for attachment in src.state().page_attachments(&record.page_id)? {
-                dst_state.upsert_attachment(&attachment)?;
-            }
-            for comment in src.state().page_comments(&record.page_id)? {
-                dst_state.upsert_comment(&comment)?;
-            }
-            for removed in src.state().removed_attachments(&record.page_id)? {
-                dst_state.note_removed_attachment(
-                    &removed.page_id,
-                    &removed.filename,
-                    removed.sha256.as_deref(),
-                )?;
-            }
-        }
-        Ok(())
-    })();
-    match copied {
-        Ok(()) => dst_state.conn().execute_batch("COMMIT")?,
-        Err(e) => {
-            let _ = dst_state.conn().execute_batch("ROLLBACK");
-            return Err(e);
-        }
-    }
+    rows.copy(src, dst)?;
 
     let mut moved = Vec::new();
     for page in &mut plan.pages {
-        let placement = &placements[&page.page_id];
-        page.to_path = placement.path.clone();
-        if unheld.iter().any(|r| r.page_id == page.page_id) {
-            moved.push(MovedPage {
-                page_id: page.page_id.clone(),
-                title: page.final_title().to_string(),
-                from: Location {
-                    space: plan.source.key.clone(),
-                    path: page.from_path.clone(),
-                },
-                to: Location {
-                    space: plan.dest.key.clone(),
-                    path: placement.path.clone(),
-                },
-                version: listed
-                    .get(&page.page_id)
-                    .map(|s| s.version)
-                    .unwrap_or_default(),
-            });
+        let placement = placements
+            .get(&page.page_id)
+            .ok_or_else(|| no_place(&plan.dest, &page.page_id))?;
+        page.to_path.clone_from(&placement.path);
+        let version = if rows.holds(&page.page_id) {
+            carry_page(
+                src,
+                dst,
+                &plan.dest,
+                plan.new_parent_id.as_ref(),
+                page,
+                placement,
+            )?
+        } else {
+            Some(0)
+        };
+        let Some(version) = version else {
             continue;
-        }
-        move_page_files(src, dst, &page.from_path, &placement.path)?;
-
-        let path = dst.absolute(&placement.path);
-        let text = std::fs::read_to_string(&path)
-            .map_err(|e| ConfedError::io(format!("reading {}", path.display()), e))?;
-        let mut file = frontmatter::parse(&text, &placement.path)?;
-        // A file edited since the plan keeps its old base, so the edit shows (ADR-0021#d110)
-        let edited_since = dst
-            .state()
-            .get_page(&page.page_id)?
-            .is_some_and(|record| !file.matches_hash(&record.markdown_hash));
-        if let Some(managed) = file.frontmatter.managed.as_mut() {
-            managed.space_key = plan.dest.key.clone();
-        }
-        if page.depth == 0 {
-            file.frontmatter.parent_id = plan.new_parent_id.clone();
-        }
-        let rendered = file.render()?;
-        if rendered != text {
-            crate::sync::write_atomic(&path, &rendered)?;
-        }
-        if let Some(mut record) = dst.state().get_page(&page.page_id)? {
-            record.local_path = placement.path.clone();
-            record.slug = placement.slug.clone();
-            if !edited_since {
-                record.markdown_hash = file.content_hash();
-            }
-            dst.state().upsert_page(&record)?;
-            moved.push(MovedPage {
-                page_id: page.page_id.clone(),
-                title: page.final_title().to_string(),
-                from: Location {
-                    space: plan.source.key.clone(),
-                    path: page.from_path.clone(),
-                },
-                to: Location {
-                    space: plan.dest.key.clone(),
-                    path: placement.path.clone(),
-                },
-                version: listed
-                    .get(&page.page_id)
-                    .map(|s| s.version)
-                    .unwrap_or(record.version),
-            });
-        }
+        };
+        moved.push(MovedPage {
+            page_id: page.page_id.clone(),
+            title: page.final_title().to_string(),
+            from: Location {
+                space: plan.source.key.clone(),
+                path: page.from_path.clone(),
+            },
+            to: Location {
+                space: plan.dest.key.clone(),
+                path: placement.path.clone(),
+            },
+            version: listed.get(&page.page_id).map_or(version, |s| s.version),
+        });
     }
     plan.moved = moved;
     Ok(())
+}
+
+fn not_listed(space: &str, page_ids: &[&str]) -> ConfedError {
+    ConfedError::state_with_hint(
+        format!(
+            "space {space} does not list page(s) {} yet, though the server moved them",
+            page_ids.join(", ")
+        ),
+        "the server may still be finishing the move: `confed instance resume` in a moment",
+    )
+}
+
+fn no_place(dest: &SpaceRef, page_id: &str) -> ConfedError {
+    ConfedError::state(format!(
+        "no place for page {page_id} in {}; nothing was written",
+        dest.dir
+    ))
+}
+
+fn listed_page(page_id: &str, summary: &confed_api::PageSummary) -> RemotePage {
+    RemotePage {
+        page_id: page_id.to_string(),
+        title: summary.title.clone(),
+        parent_id: summary.parent_id.as_ref().map(|p| p.0.clone()),
+        position: summary.position,
+        version: summary.version,
+        status: "current".to_string(),
+        labels: summary.labels.clone().unwrap_or_default(),
+        author: summary.author.clone(),
+        created_at: summary.created_at.clone(),
+        updated_at: summary.updated_at.clone(),
+        storage_body: None,
+        storage_hash: None,
+        fetched_at: now(),
+        deleted: false,
+    }
+}
+
+// The source may call it deleted, but the server lists it (ADR-0021#d109)
+fn server_copy(
+    known: Option<RemotePage>,
+    record: &PageRecord,
+    summary: &confed_api::PageSummary,
+) -> RemotePage {
+    let mut remote = known.unwrap_or_else(|| RemotePage {
+        page_id: record.page_id.clone(),
+        title: record.title.clone(),
+        parent_id: record.parent_id.clone(),
+        position: record.position,
+        version: record.version,
+        status: record.status.clone(),
+        labels: record.labels.clone(),
+        author: record.author.clone(),
+        created_at: record.created_at.clone(),
+        updated_at: record.updated_at.clone(),
+        storage_body: None,
+        storage_hash: None,
+        fetched_at: now(),
+        deleted: false,
+    });
+    remote.deleted = false;
+    remote.status = "current".to_string();
+    remote.title.clone_from(&summary.title);
+    remote.parent_id = summary.parent_id.as_ref().map(|p| p.0.clone());
+    remote.position = summary.position;
+    if let Some(labels) = &summary.labels {
+        remote.labels.clone_from(labels);
+    }
+    if summary.version != remote.version {
+        remote.storage_body = None;
+        remote.storage_hash = None;
+    }
+    remote.version = summary.version;
+    if remote.storage_body.is_none() && remote.version == record.version {
+        remote.storage_body = Some(record.storage_body.clone());
+        remote.storage_hash = Some(record.storage_hash.clone());
+    }
+    remote
+}
+
+struct Rows {
+    held: Vec<(PageRecord, bool)>,
+    remote: Vec<RemotePage>,
+    unheld: Vec<RemotePage>,
+}
+
+impl Rows {
+    fn gather(
+        src: &Workspace,
+        dst: &Workspace,
+        plan: &MovePlan,
+        listed: &HashMap<String, confed_api::PageSummary>,
+    ) -> Result<Self> {
+        let mut base_rows: Vec<(PageRecord, bool)> = Vec::new();
+        let mut remote_rows: Vec<RemotePage> = Vec::new();
+        // Dropped by a pull of the source meanwhile; the closing pull writes them (ADR-0021#d109)
+        let mut unheld: Vec<RemotePage> = Vec::new();
+        for page in &plan.pages {
+            let Some(summary) = listed.get(&page.page_id) else {
+                return Err(not_listed(&plan.dest.key, &[&page.page_id]));
+            };
+            let (mut record, from_source) = match dst.state().get_page(&page.page_id)? {
+                Some(record) => (record, false),
+                None => {
+                    if let Some(record) = src.state().get_page(&page.page_id)? {
+                        (record, true)
+                    } else {
+                        unheld.push(listed_page(&page.page_id, summary));
+                        continue;
+                    }
+                }
+            };
+            if page.depth == 0 {
+                record.parent_id.clone_from(&plan.new_parent_id);
+            }
+            if from_source {
+                // The closing pull renders it again, in the destination's context (ADR-0021#d109)
+                record.render_key = String::new();
+            }
+            let known = src
+                .state()
+                .get_remote(&page.page_id)?
+                .or(dst.state().get_remote(&page.page_id)?);
+            remote_rows.push(server_copy(known, &record, summary));
+            base_rows.push((record, from_source));
+        }
+        Ok(Self {
+            held: base_rows,
+            remote: remote_rows,
+            unheld,
+        })
+    }
+
+    fn placements(
+        &self,
+        dst: &Workspace,
+        ids: &[String],
+    ) -> Result<HashMap<String, paths::Placement>> {
+        let mut remote: Vec<RemotePage> = dst
+            .state()
+            .all_remote()?
+            .into_iter()
+            .filter(|r| !ids.contains(&r.page_id))
+            .collect();
+        remote.extend(self.remote.iter().cloned());
+        remote.extend(self.unheld.iter().cloned());
+        let mut base: Vec<PageRecord> = dst
+            .state()
+            .all_pages()?
+            .into_iter()
+            .filter(|b| !ids.contains(&b.page_id))
+            .collect();
+        base.extend(self.held.iter().map(|(b, _)| b.clone()));
+        Ok(paths::plan_from_records(&remote, &base))
+    }
+
+    fn copy(&self, src: &Workspace, dst: &Workspace) -> Result<()> {
+        let dst_state = dst.state();
+        dst_state.conn().execute_batch("BEGIN IMMEDIATE")?;
+        let copied: Result<()> = (|| {
+            for user in src.state().all_users()? {
+                if dst_state.get_user(&user.id)?.is_none() {
+                    dst_state.upsert_user(&user)?;
+                }
+            }
+            for remote in &self.unheld {
+                dst_state.upsert_remote(remote)?;
+            }
+            for ((record, from_source), remote) in self.held.iter().zip(&self.remote) {
+                dst_state.upsert_page(record)?;
+                dst_state.upsert_remote(remote)?;
+                if !from_source {
+                    continue;
+                }
+                for attachment in src.state().page_attachments(&record.page_id)? {
+                    dst_state.upsert_attachment(&attachment)?;
+                }
+                for comment in src.state().page_comments(&record.page_id)? {
+                    dst_state.upsert_comment(&comment)?;
+                }
+                for removed in src.state().removed_attachments(&record.page_id)? {
+                    dst_state.note_removed_attachment(
+                        &removed.page_id,
+                        &removed.filename,
+                        removed.sha256.as_deref(),
+                    )?;
+                }
+            }
+            Ok(())
+        })();
+        match copied {
+            Ok(()) => dst_state.conn().execute_batch("COMMIT")?,
+            Err(e) => {
+                let _ = dst_state.conn().execute_batch("ROLLBACK");
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
+    fn holds(&self, page_id: &str) -> bool {
+        !self.unheld.iter().any(|r| r.page_id == page_id)
+    }
+}
+
+fn carry_page(
+    src: &Workspace,
+    dst: &Workspace,
+    space: &SpaceRef,
+    new_parent_id: Option<&String>,
+    page: &PlannedPage,
+    placement: &paths::Placement,
+) -> Result<Option<u32>> {
+    move_page_files(src, dst, &page.from_path, &placement.path)?;
+
+    let path = dst.absolute(&placement.path);
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| ConfedError::io(format!("reading {}", path.display()), e))?;
+    let mut file = frontmatter::parse(&text, &placement.path)?;
+    // A file edited since the plan keeps its old base, so the edit shows (ADR-0021#d110)
+    let edited_since = dst
+        .state()
+        .get_page(&page.page_id)?
+        .is_some_and(|record| !file.matches_hash(&record.markdown_hash));
+    if let Some(managed) = file.frontmatter.managed.as_mut() {
+        managed.space_key.clone_from(&space.key);
+    }
+    if page.depth == 0 {
+        file.frontmatter.parent_id = new_parent_id.cloned();
+    }
+    let rendered = file.render()?;
+    if rendered != text {
+        crate::sync::write_atomic(&path, &rendered)?;
+    }
+    let Some(mut record) = dst.state().get_page(&page.page_id)? else {
+        return Ok(None);
+    };
+    record.local_path.clone_from(&placement.path);
+    record.slug.clone_from(&placement.slug);
+    if !edited_since {
+        record.markdown_hash = file.content_hash();
+    }
+    dst.state().upsert_page(&record)?;
+    Ok(Some(record.version))
 }
 
 fn move_page_files(src: &Workspace, dst: &Workspace, from: &str, to: &str) -> Result<()> {
@@ -2142,151 +2242,14 @@ async fn fix_links(
     let fixes = plan.links.clone();
     for fix in fixes {
         // Only an update made counts as done, or a failed one is never retried (ADR-0021#d112)
-        if plan
+        let done = plan
             .links_rewritten
             .iter()
             .any(|r| r.page_id == fix.page_id)
-            || plan.links_by_server.contains(&fix.page_id)
-        {
-            continue;
+            || plan.links_by_server.contains(&fix.page_id);
+        if !done {
+            fix_page_links(client, spaces, plan, &fix, &moves, &mut known).await?;
         }
-        let id = PageId::new(&fix.page_id);
-        let page = client.get_page(&id, BodyFormat::Storage).await?;
-        let own = page.summary.space_key.clone();
-        let before = if fix.moved {
-            plan.source.key.clone()
-        } else {
-            own.clone()
-        };
-        let ours = [&plan.dest.key, &plan.source.key, &fix.space]
-            .into_iter()
-            .filter_map(|key| spaces.get(key.as_str()))
-            .find_map(|ws| ws.state().get_page(&fix.page_id).ok().flatten())
-            .map(|record| record.storage_body);
-        let unjudged = LinkContext {
-            space_before: &before,
-            space_after: &own,
-            moves: &moves,
-            relativize: plan.relativize,
-            exists: None,
-        };
-        let links = link_targets(&page.body_storage, &unjudged);
-        let as_it_was = LinkContext {
-            space_before: &before,
-            space_after: &before,
-            moves: &moves,
-            relativize: plan.relativize,
-            exists: None,
-        };
-        let links_before = ours
-            .as_deref()
-            .map(|o| link_targets(o, &as_it_was))
-            .unwrap_or_default();
-        for link in links.iter().chain(&links_before) {
-            known.look_up(client, &link.meant).await;
-            known.look_up(client, &link.reaches).await;
-        }
-        // Pointed back at the page it reached before the server rewrote it (ADR-0021#d112)
-        let mut repairs = moves.clone();
-        let mut repaired_titles: Vec<String> = Vec::new();
-        for link in &links {
-            if known.exists(&link.reaches.0, &link.reaches.1)
-                || known.exists(&link.meant.0, &link.meant.1)
-            {
-                continue;
-            }
-            let was = links_before
-                .iter()
-                .filter(|b| {
-                    b.reaches.1 == link.reaches.1 && known.exists(&b.reaches.0, &b.reaches.1)
-                })
-                .map(|b| {
-                    moves
-                        .get(&b.reaches)
-                        .cloned()
-                        .unwrap_or_else(|| b.reaches.clone())
-                })
-                .find(|now| known.exists(&now.0, &now.1));
-            if let Some(now) = was {
-                repairs.insert(link.named.clone(), now);
-                repaired_titles.push(link.reaches.1.clone());
-            }
-        }
-        let exists = |space: &str, title: &str| known.exists(space, title);
-        let ctx = LinkContext {
-            exists: Some(&exists),
-            moves: &repairs,
-            ..unjudged
-        };
-        let (rewritten, count) = rewrite_links(&page.body_storage, &ctx);
-
-        for link in &links {
-            let concerns_the_move = fix.moved
-                || link.named != link.meant
-                || moves.values().any(|to| to == &link.reaches);
-            let ends_at = if exists(&link.meant.0, &link.meant.1) {
-                &link.meant
-            } else {
-                &link.reaches
-            };
-            if concerns_the_move
-                && !exists(&ends_at.0, &ends_at.1)
-                && !repaired_titles.contains(&link.reaches.1)
-            {
-                let broken = BrokenLink {
-                    page_id: fix.page_id.clone(),
-                    space: own.clone(),
-                    title: link.reaches.1.clone(),
-                    reaches: link.reaches.0.clone(),
-                };
-                let lost = links_before
-                    .iter()
-                    .any(|b| b.reaches.1 == link.reaches.1 && exists(&b.reaches.0, &b.reaches.1));
-                if lost && !plan.links_lost.contains(&broken) {
-                    plan.links_lost.push(broken.clone());
-                }
-                if !plan.links_broken.contains(&broken) {
-                    plan.links_broken.push(broken);
-                }
-            }
-        }
-
-        if count == 0 {
-            let ours = spaces
-                .get(if fix.moved {
-                    &plan.dest.key
-                } else {
-                    &fix.space
-                })
-                .and_then(|ws| ws.state().get_page(&fix.page_id).ok().flatten())
-                .map(|record| record.storage_body);
-            if ours
-                .as_deref()
-                .is_some_and(|ours| ours != page.body_storage)
-            {
-                plan.links_by_server.push(fix.page_id.clone());
-            }
-            continue;
-        }
-        let updated = client
-            .update_page(
-                &id,
-                &PageUpdate {
-                    title: page.summary.title.clone(),
-                    body_storage: Some(rewritten),
-                    version: page.summary.version + 1,
-                    parent_id: None,
-                    status: None,
-                    message: plan.message.clone(),
-                },
-            )
-            .await?;
-        plan.links_rewritten.push(LinkRewrite {
-            page_id: fix.page_id.clone(),
-            space: own,
-            count,
-            version: updated.summary.version,
-        });
     }
     if !plan.links_by_server.is_empty() {
         plan.warnings.push(format!(
@@ -2303,6 +2266,175 @@ async fn fix_links(
         ));
     }
     Ok(())
+}
+
+async fn fix_page_links(
+    client: &Arc<dyn ConfluenceClient>,
+    spaces: &BTreeMap<String, Workspace>,
+    plan: &mut MovePlan,
+    fix: &LinkFix,
+    moves: &Moves,
+    known: &mut PageIndex,
+) -> Result<()> {
+    let id = PageId::new(&fix.page_id);
+    let page = client.get_page(&id, BodyFormat::Storage).await?;
+    let own = page.summary.space_key.clone();
+    let before = if fix.moved {
+        plan.source.key.clone()
+    } else {
+        own.clone()
+    };
+    let ours = [&plan.dest.key, &plan.source.key, &fix.space]
+        .into_iter()
+        .filter_map(|key| spaces.get(key.as_str()))
+        .find_map(|ws| ws.state().get_page(&fix.page_id).ok().flatten())
+        .map(|record| record.storage_body);
+    let unjudged = LinkContext {
+        space_before: &before,
+        space_after: &own,
+        moves,
+        relativize: plan.relativize,
+        exists: None,
+    };
+    let links = link_targets(&page.body_storage, &unjudged);
+    let as_it_was = LinkContext {
+        space_before: &before,
+        space_after: &before,
+        moves,
+        relativize: plan.relativize,
+        exists: None,
+    };
+    let links_before = ours
+        .as_deref()
+        .map(|o| link_targets(o, &as_it_was))
+        .unwrap_or_default();
+    for link in links.iter().chain(&links_before) {
+        known.look_up(client, &link.meant).await;
+        known.look_up(client, &link.reaches).await;
+    }
+    let (repairs, repaired_titles) = find_repairs(&links, &links_before, moves, known);
+    let exists = |space: &str, title: &str| known.exists(space, title);
+    let ctx = LinkContext {
+        exists: Some(&exists),
+        moves: &repairs,
+        ..unjudged
+    };
+    let (rewritten, count) = rewrite_links(&page.body_storage, &ctx);
+
+    for link in links
+        .iter()
+        .filter(|l| !repaired_titles.contains(&l.reaches.1))
+    {
+        let concerns_the_move =
+            fix.moved || link.named != link.meant || moves.values().any(|to| to == &link.reaches);
+        if concerns_the_move {
+            note_broken(plan, fix, &own, link, &links_before, &exists);
+        }
+    }
+
+    if count == 0 {
+        let ours = spaces
+            .get(if fix.moved {
+                &plan.dest.key
+            } else {
+                &fix.space
+            })
+            .and_then(|ws| ws.state().get_page(&fix.page_id).ok().flatten())
+            .map(|record| record.storage_body);
+        if ours
+            .as_deref()
+            .is_some_and(|ours| ours != page.body_storage)
+        {
+            plan.links_by_server.push(fix.page_id.clone());
+        }
+        return Ok(());
+    }
+    let updated = client
+        .update_page(
+            &id,
+            &PageUpdate {
+                title: page.summary.title.clone(),
+                body_storage: Some(rewritten),
+                version: page.summary.version + 1,
+                parent_id: None,
+                status: None,
+                message: plan.message.clone(),
+            },
+        )
+        .await?;
+    plan.links_rewritten.push(LinkRewrite {
+        page_id: fix.page_id.clone(),
+        space: own,
+        count,
+        version: updated.summary.version,
+    });
+    Ok(())
+}
+
+// Pointed back at the page it reached before the server rewrote it (ADR-0021#d112)
+fn find_repairs(
+    links: &[LinkTarget],
+    links_before: &[LinkTarget],
+    moves: &Moves,
+    known: &PageIndex,
+) -> (Moves, Vec<String>) {
+    let mut repairs = moves.clone();
+    let mut repaired_titles: Vec<String> = Vec::new();
+    for link in links {
+        if known.exists(&link.reaches.0, &link.reaches.1)
+            || known.exists(&link.meant.0, &link.meant.1)
+        {
+            continue;
+        }
+        let was = links_before
+            .iter()
+            .filter(|b| b.reaches.1 == link.reaches.1 && known.exists(&b.reaches.0, &b.reaches.1))
+            .map(|b| {
+                moves
+                    .get(&b.reaches)
+                    .cloned()
+                    .unwrap_or_else(|| b.reaches.clone())
+            })
+            .find(|now| known.exists(&now.0, &now.1));
+        if let Some(now) = was {
+            repairs.insert(link.named.clone(), now);
+            repaired_titles.push(link.reaches.1.clone());
+        }
+    }
+    (repairs, repaired_titles)
+}
+
+fn note_broken(
+    plan: &mut MovePlan,
+    fix: &LinkFix,
+    space: &str,
+    link: &LinkTarget,
+    links_before: &[LinkTarget],
+    exists: &PageExists<'_>,
+) {
+    let ends_at = if exists(&link.meant.0, &link.meant.1) {
+        &link.meant
+    } else {
+        &link.reaches
+    };
+    if exists(&ends_at.0, &ends_at.1) {
+        return;
+    }
+    let broken = BrokenLink {
+        page_id: fix.page_id.clone(),
+        space: space.to_string(),
+        title: link.reaches.1.clone(),
+        reaches: link.reaches.0.clone(),
+    };
+    let lost = links_before
+        .iter()
+        .any(|b| b.reaches.1 == link.reaches.1 && exists(&b.reaches.0, &b.reaches.1));
+    if lost && !plan.links_lost.contains(&broken) {
+        plan.links_lost.push(broken.clone());
+    }
+    if !plan.links_broken.contains(&broken) {
+        plan.links_broken.push(broken);
+    }
 }
 
 struct PageIndex {
@@ -2417,6 +2549,10 @@ async fn settle(
         }
     }
 
+    verify(spaces, plan)
+}
+
+fn verify(spaces: &BTreeMap<String, Workspace>, plan: &mut MovePlan) -> Result<()> {
     let src = spaces
         .get(&plan.source.key)
         .ok_or_else(|| missing_space(&plan.source.key))?;
@@ -2438,14 +2574,14 @@ async fn settle(
                 if !in_source {
                     at_destination += 1;
                 }
-                moved.to.path = record.local_path.clone();
+                moved.to.path.clone_from(&record.local_path);
                 moved.version = record.version;
-                moved.title = record.title.clone();
+                moved.title.clone_from(&record.title);
                 let clean = dscan
                     .pages
                     .iter()
                     .find(|s| s.page_id.as_deref() == Some(moved.page_id.as_str()))
-                    .is_some_and(|s| s.is_clean());
+                    .is_some_and(worktree::PageStatus::is_clean);
                 if !clean {
                     plan.warnings.push(format!(
                         "{}:{} is not clean after the move",
@@ -2502,7 +2638,7 @@ pub async fn take_in_silent_changes(
             .pages
             .iter()
             .find(|s| s.page_id.as_deref() == Some(id.as_str()))
-            .is_some_and(|s| s.is_clean());
+            .is_some_and(worktree::PageStatus::is_clean);
         if !clean {
             continue;
         }
