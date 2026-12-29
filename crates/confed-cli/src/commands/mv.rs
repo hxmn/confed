@@ -8,12 +8,16 @@ use confed_core::local::{self, LocalMove};
 use confed_core::sync::PushOptions;
 use serde_json::json;
 
-/// The move on disk, and what it would reorder: everything `confed mv` does
-/// before the server, with no credential needed.
 struct Planned {
     page_id: String,
     moved: LocalMove,
-    sibling: Option<Option<ReorderTarget>>,
+    reorder: Reorder,
+}
+
+enum Reorder {
+    NotAsked,
+    InPlace,
+    To(ReorderTarget),
 }
 
 fn move_locally(ctx: &mut Context, args: &MvArgs) -> Result<Planned> {
@@ -22,8 +26,6 @@ fn move_locally(ctx: &mut Context, args: &MvArgs) -> Result<Planned> {
     }
     let page_id = ctx.resolve_page(&args.source)?;
 
-    // Order among siblings lives only on the server, and a push does not
-    // carry it: it is made there, now, or not at all.
     let reorder = args.before.is_some() || args.after.is_some() || args.position.is_some();
     if reorder && !args.push {
         return Err(ConfedError::usage_with_hint(
@@ -33,56 +35,53 @@ fn move_locally(ctx: &mut Context, args: &MvArgs) -> Result<Planned> {
     }
 
     let ws = ctx.workspace()?;
-    let moved = match &args.destination {
-        Some(destination) => {
-            let target = ctx.workspace_path(destination);
-            // `mv <page> <dir>/`, or an existing folder: into it, under the
-            // name it has, as mv(1) moves a file.
-            let into = destination.ends_with('/')
-                || destination.ends_with('\\')
-                || (!target.ends_with(".md") && ws.absolute(&target).is_dir());
-            let target = match ws.state().get_page(&page_id)?.filter(|_| into) {
-                Some(record) => {
-                    let name = record
-                        .local_path
-                        .rsplit('/')
-                        .next()
-                        .unwrap_or_default()
-                        .to_string();
-                    let dir = target.trim_end_matches('/');
-                    if dir.is_empty() {
-                        name
-                    } else {
-                        format!("{dir}/{name}")
-                    }
-                }
-                None => target,
-            };
-            local::move_page(ws, &page_id, &target, args.rename_title)?
-        }
-        None => {
-            let record = ws
-                .state()
-                .get_page(&page_id)?
-                .ok_or_else(|| ConfedError::NotFound(format!("no page {}", args.source)))?;
-            LocalMove {
-                page_id: page_id.clone(),
-                from: record.local_path.clone(),
-                to: record.local_path,
-                title_changed: false,
-                parent_changed: false,
-            }
+    let moved = if let Some(destination) = &args.destination {
+        let target = destination_path(ctx, &page_id, destination)?;
+        local::move_page(ws, &page_id, &target, args.rename_title)?
+    } else {
+        let record = ws
+            .state()
+            .get_page(&page_id)?
+            .ok_or_else(|| ConfedError::NotFound(format!("no page {}", args.source)))?;
+        LocalMove {
+            page_id: page_id.clone(),
+            from: record.local_path.clone(),
+            to: record.local_path,
+            title_changed: false,
+            parent_changed: false,
         }
     };
-    let sibling = if reorder {
-        Some(reorder_target(ctx, &page_id, args)?)
+    let reorder = if reorder {
+        reorder_target(ctx, &page_id, args)?.map_or(Reorder::InPlace, Reorder::To)
     } else {
-        None
+        Reorder::NotAsked
     };
     Ok(Planned {
         page_id,
         moved,
-        sibling,
+        reorder,
+    })
+}
+
+fn destination_path(ctx: &Context, page_id: &str, destination: &str) -> Result<String> {
+    let ws = ctx.workspace()?;
+    let target = ctx.workspace_path(destination);
+    #[expect(
+        clippy::case_sensitive_file_extension_comparisons,
+        reason = "confed writes page files as `.md`, in lower case"
+    )]
+    let into_folder = destination.ends_with('/')
+        || destination.ends_with('\\')
+        || (!target.ends_with(".md") && ws.absolute(&target).is_dir());
+    let Some(record) = ws.state().get_page(page_id)?.filter(|_| into_folder) else {
+        return Ok(target);
+    };
+    let name = record.local_path.rsplit('/').next().unwrap_or_default();
+    let dir = target.trim_end_matches('/');
+    Ok(if dir.is_empty() {
+        name.to_string()
+    } else {
+        format!("{dir}/{name}")
     })
 }
 
@@ -99,7 +98,14 @@ fn result(planned: &Planned, pushed: bool, reordered: bool) -> serde_json::Value
     })
 }
 
-/// `confed mv` without `--push`: the files move, and the next push sends it.
+/// Move or rename a page on disk, for the next push to send: `confed mv` without
+/// `--push`. Needs no credential.
+///
+/// # Errors
+///
+/// `ConfedError::NotFound` when the page is not here, `ConfedError::Usage` when the
+/// destination is another space's workspace or a new order is asked for, and
+/// whatever keeps the files from moving.
 pub fn run(ctx: &mut Context, args: &MvArgs) -> Result<Output> {
     let planned = move_locally(ctx, args)?;
     let human = format!(
@@ -112,12 +118,18 @@ pub fn run(ctx: &mut Context, args: &MvArgs) -> Result<Output> {
     Ok(Output::new(result(&planned, false, false), human))
 }
 
-/// `confed mv --push`: the same, then applied on the server.
+/// Move, rename or reorder a page on disk and on the server: `confed mv --push`.
+///
+/// # Errors
+///
+/// As [`run`], except that a new order is made; also `ConfedError::State` when the
+/// push holds the page back, `ConfedError::Other` when it fails, and whatever the
+/// server answers.
 pub async fn run_and_push(ctx: &mut Context, args: &MvArgs) -> Result<Output> {
     let planned = move_locally(ctx, args)?;
     let new_path = planned.moved.to.clone();
     let page_id = planned.page_id.clone();
-    let asked_to_reorder = planned.sibling.is_some();
+    let asked_to_reorder = !matches!(planned.reorder, Reorder::NotAsked);
 
     let mut human = format!("Moved {} -> {new_path}\n", planned.moved.from);
     let mut warnings = Vec::new();
@@ -148,19 +160,19 @@ pub async fn run_and_push(ctx: &mut Context, args: &MvArgs) -> Result<Output> {
     }
     let pushed = !outcome.pushed.is_empty() || !outcome.created.is_empty();
     let mut reordered = false;
-    // `--position` counts from the server's order as it is now.
-    let sibling = match (args.position, &planned.sibling) {
-        (Some(index), Some(_)) => {
+    let target = match (args.position, &planned.reorder) {
+        (_, Reorder::NotAsked) | (None, Reorder::InPlace) => None,
+        (None, Reorder::To(target)) => Some(target.clone()),
+        (Some(index), _) => {
             let ws = ctx.workspace()?;
             let space = confed_api::SpaceId {
                 key: ws.space_key()?,
                 numeric: ws.space_numeric_id()?,
             };
-            Some(position_target_now(&client, &space, &page_id, index).await?)
+            position_target_now(&client, &space, &page_id, index).await?
         }
-        (_, planned) => planned.clone(),
     };
-    if let Some(Some(target)) = &sibling {
+    if let Some(target) = &target {
         client
             .move_page(
                 &confed_api::PageId::new(&page_id),
@@ -187,9 +199,6 @@ pub async fn run_and_push(ctx: &mut Context, args: &MvArgs) -> Result<Output> {
     Ok(Output::new(result(&planned, pushed, reordered), human).warn_all(warnings))
 }
 
-/// Where a reorder puts the page: before or after a sibling, as the server
-/// takes it. `None` when `--position` is past the last sibling and the page
-/// is already last, or it has no siblings.
 #[derive(Clone)]
 struct ReorderTarget {
     parent: confed_api::PageId,
@@ -227,16 +236,14 @@ fn reorder_target(ctx: &Context, page_id: &str, args: &MvArgs) -> Result<Option<
         return Ok(None);
     };
     let own_parent = parent_of(page_id)?;
-    // At the top of the space, a page in a folder is no sibling: it shows no
-    // parent page, but before or after it is inside its folder.
-    let contained = confed_core::sync::contained_pages(ws)?;
+    let in_folder = confed_core::sync::contained_pages(ws)?;
     let listed: Vec<Listed> = ws
         .state()
         .all_remote()?
         .into_iter()
         .filter(|r| !r.deleted)
         .map(|r| Listed {
-            contained: contained.contains(&r.page_id),
+            in_folder: in_folder.contains(&r.page_id),
             page_id: r.page_id,
             parent_id: r.parent_id,
             position: r.position,
@@ -246,18 +253,14 @@ fn reorder_target(ctx: &Context, page_id: &str, args: &MvArgs) -> Result<Option<
     position_target(page_id, own_parent.as_deref(), &listed, index)
 }
 
-/// One page of a listing, as `--position` reads it.
 struct Listed {
     page_id: String,
     parent_id: Option<String>,
     position: Option<i64>,
     title: String,
-    /// In a folder (or whiteboard, database) rather than under a page.
-    contained: bool,
+    in_folder: bool,
 }
 
-/// Where `--position index` puts a page among its siblings in `listed`:
-/// before the one at that index, after the last, or nowhere when it has none.
 fn position_target(
     page_id: &str,
     own_parent: Option<&str>,
@@ -272,7 +275,8 @@ fn position_target(
     let mut siblings: Vec<&Listed> = listed
         .iter()
         .filter(|r| r.parent_id.as_deref() == own_parent && r.page_id != page_id)
-        .filter(|r| own_parent.is_some() || !r.contained)
+        // A page in a folder shows no parent, but is no top-level page (SPEC-0002#s42)
+        .filter(|r| own_parent.is_some() || !r.in_folder)
         .collect();
     siblings.sort_by(|a, b| {
         a.position
@@ -294,8 +298,6 @@ fn position_target(
     })
 }
 
-/// `--position` against the order the server has now — what a fetch saw may
-/// be out of date — among the pages it lists as current.
 async fn position_target_now(
     client: &std::sync::Arc<dyn confed_api::ConfluenceClient>,
     space: &confed_api::SpaceId,
@@ -310,7 +312,7 @@ async fn position_target_now(
     let listed: Vec<Listed> = summaries
         .into_iter()
         .map(|s| Listed {
-            contained: s.container_parent.is_some(),
+            in_folder: s.container_parent.is_some(),
             page_id: s.id.0,
             parent_id: s.parent_id.map(|p| p.0),
             position: s.position,
@@ -320,9 +322,6 @@ async fn position_target_now(
     position_target(page_id, own_parent.as_deref(), &listed, index)
 }
 
-/// A destination inside another workspace of the same instance root is a
-/// move between spaces, which only `confed instance mv` makes: say how, with
-/// the paths as that command takes them, and touch nothing (exit 2).
 fn refuse_other_space(ctx: &Context, source: &str, destination: &str) -> Result<()> {
     let Ok(instance) = ctx.instance() else {
         return Ok(());
@@ -336,16 +335,7 @@ fn refuse_other_space(ctx: &Context, source: &str, destination: &str) -> Result<
         },
         Some(_) => return Ok(()),
         None => {
-            let mut absolute = std::path::PathBuf::new();
-            for part in ctx.cwd.join(destination).components() {
-                match part {
-                    std::path::Component::ParentDir => {
-                        absolute.pop();
-                    }
-                    std::path::Component::CurDir => {}
-                    other => absolute.push(other),
-                }
-            }
+            let absolute = without_dots(&ctx.cwd.join(destination));
             let Some(member) = instance.member_for_path(&absolute)? else {
                 return Ok(());
             };
@@ -365,8 +355,7 @@ fn refuse_other_space(ctx: &Context, source: &str, destination: &str) -> Result<
         Ok(id) => ws
             .state()
             .get_page(&id)?
-            .map(|p| format!("{own}:{}", p.local_path))
-            .unwrap_or_else(|| id.clone()),
+            .map_or(id, |p| format!("{own}:{}", p.local_path)),
         Err(_) => format!("{own}:{source}"),
     };
     let to = format!("{}:{rest}", member.space_key);
@@ -383,6 +372,20 @@ fn refuse_other_space(ctx: &Context, source: &str, destination: &str) -> Result<
     ))
 }
 
+fn without_dots(path: &std::path::Path) -> std::path::PathBuf {
+    let mut out = std::path::PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            std::path::Component::CurDir => {}
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -393,16 +396,14 @@ mod tests {
             parent_id: parent.map(str::to_string),
             position,
             title: title.into(),
-            contained: false,
+            in_folder: false,
         }
     }
 
-    /// The order is the positions the listing gives, not the titles; at the
-    /// top, a page in a folder is no sibling.
     #[test]
     fn a_position_counts_in_the_listings_order() {
         let mut folder = page("9", None, Some(0), "Aardvark");
-        folder.contained = true;
+        folder.in_folder = true;
         let listed = vec![
             page("1", None, Some(2), "Alpha"),
             page("2", None, Some(1), "Zulu"),

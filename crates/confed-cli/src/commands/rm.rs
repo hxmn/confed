@@ -9,14 +9,11 @@ use confed_core::sync::PushOptions;
 use serde_json::{json, Value};
 use std::fmt::Write;
 
-/// The pages removed on disk (or, for a dry run, that would be), as the
-/// result lists them, and the human report so far. No credential needed.
 fn remove_locally(ctx: &mut Context, args: &RmArgs) -> Result<(Vec<Value>, String)> {
     if args.paths.is_empty() {
         return Err(ConfedError::usage("name at least one page to remove"));
     }
-    // Every name resolved and every page checked before anything is removed:
-    // one that cannot go stops the lot.
+    // One page that cannot go stops the lot, before any is removed (ADR-0021#d127)
     let mut page_ids = Vec::with_capacity(args.paths.len());
     for reference in &args.paths {
         let id = ctx.resolve_page(reference)?;
@@ -63,7 +60,13 @@ fn remove_locally(ctx: &mut Context, args: &RmArgs) -> Result<(Vec<Value>, Strin
     Ok((removed, human))
 }
 
-/// `confed rm` without `--push` (or with `--dry-run`): on disk only.
+/// Delete pages on disk only, or with `--dry-run` say which would go: `confed rm`
+/// without `--push`. Needs no credential.
+///
+/// # Errors
+///
+/// `ConfedError::Usage` when no page is named, `ConfedError::NotFound` when one is
+/// not here, and the reason when one cannot be removed; nothing is removed then.
 pub fn run(ctx: &mut Context, args: &RmArgs) -> Result<Output> {
     let (removed, mut human) = remove_locally(ctx, args)?;
     if args.dry_run {
@@ -84,14 +87,17 @@ pub fn run(ctx: &mut Context, args: &RmArgs) -> Result<Output> {
     ))
 }
 
-/// `confed rm --push`: removed on disk, then deleted on the server.
+/// Delete pages on disk, then on the server: `confed rm --push`. Asks first.
+///
+/// # Errors
+///
+/// As [`run`]; also `ConfedError::Usage` when nobody can be asked and `--yes` was
+/// not given, and whatever the server answers.
 pub async fn run_and_push(ctx: &mut Context, args: &RmArgs) -> Result<Output> {
     if args.dry_run {
         return run(ctx, args);
     }
-    // Deleting on the server is not undoable from confed's side: asked
-    // before anything is removed, here or there. Unattended, only `--yes`
-    // says yes — as for every destructive command.
+    // confed cannot undo a delete on the server, so it asks before any (ADR-0021#d127)
     if !ctx.global.yes {
         let pages = crate::output::plural(args.paths.len(), "page", "pages");
         if !ctx.is_interactive() {
@@ -113,8 +119,7 @@ pub async fn run_and_push(ctx: &mut Context, args: &RmArgs) -> Result<Output> {
     let engine = ctx.engine(client)?;
     let ws = ctx.workspace_mut()?;
     let _lock = ws.lock()?;
-    // Only the pages named: an unscoped push would also upload every other
-    // edit and delete any other page whose file is missing.
+    // An unscoped push would delete every page whose file is missing (ADR-0021#d126)
     let scope: Vec<String> = removed
         .iter()
         .filter_map(|r| r["page_id"].as_str().map(str::to_string))

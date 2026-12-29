@@ -10,6 +10,15 @@ use confed_core::sync::PushOptions;
 use serde_json::json;
 use std::fmt::Write;
 
+/// Attach files to a page, list its attachments or remove one, as `args` say.
+///
+/// # Errors
+///
+/// `ConfedError::NotFound` when no such page or attachment is here,
+/// `ConfedError::Usage` for no file, a scratch file or a name that is a path,
+/// `ConfedError::State` when the attachment was never pulled, `ConfedError::Io`
+/// when a file cannot be copied or removed; whatever the server answers with
+/// `--push` or `--remote`.
 pub async fn run(ctx: &mut Context, args: &AttachArgs) -> Result<Output> {
     let page_id = ctx.resolve_page(&args.page)?;
     let ws = ctx.workspace()?;
@@ -59,8 +68,7 @@ pub async fn run(ctx: &mut Context, args: &AttachArgs) -> Result<Output> {
             ));
         }
         let dest = sidecar.join(name);
-        // A file already in the sidecar is attached as it is. Copying a file
-        // onto itself opens it for writing first, which empties it.
+        // Copying a file onto itself empties it (SPEC-0005#s20)
         if !same_file(file, &dest) {
             std::fs::copy(file, &dest)
                 .map_err(|e| ConfedError::io(format!("copying {}", file.display()), e))?;
@@ -102,10 +110,6 @@ pub async fn run(ctx: &mut Context, args: &AttachArgs) -> Result<Output> {
     Ok(Output::new(result, human))
 }
 
-/// `--list`: from the local state by default, from the server with `--remote`.
-///
-/// The local answer is only as fresh as the last fetch, so it says so — a
-/// stale listing that reads as authoritative hides server-side drift.
 async fn list(ctx: &mut Context, page_id: &str, remote: bool) -> Result<Output> {
     let (rows, source) = if remote {
         let client = ctx.build_client()?;
@@ -161,6 +165,7 @@ async fn list(ctx: &mut Context, page_id: &str, remote: bool) -> Result<Output> 
         human.push_str("No attachments.\n");
     }
     if !remote {
+        // A stale listing must not read as the server's (ADR-0021#d124)
         let when = last_fetch.as_deref().unwrap_or("never");
         let _ = writeln!(
             human,
@@ -182,11 +187,6 @@ async fn list(ctx: &mut Context, page_id: &str, remote: bool) -> Result<Output> 
     ))
 }
 
-/// `--rm`: remove the local file, and mean it about the server.
-///
-/// Reporting "removed" for an attachment that is still live is worse than
-/// refusing, so this either deletes it (`--push`) or says plainly that the
-/// deletion is only staged and what it takes to apply.
 async fn remove(
     ctx: &mut Context,
     page_id: &str,
@@ -195,14 +195,8 @@ async fn remove(
     filename: &str,
     push: bool,
 ) -> Result<Output> {
-    // A file name, never a path: `../../notes.txt` or an absolute path would
-    // remove a file outside the sidecar.
-    if filename.is_empty()
-        || filename == "."
-        || filename == ".."
-        || filename.contains(['/', '\\'])
-        || std::path::Path::new(filename).is_absolute()
-    {
+    // A path would remove a file outside the sidecar (ADR-0021#d114)
+    if !is_file_name(filename) {
         return Err(ConfedError::usage_with_hint(
             format!("`{filename}` is not an attachment's file name"),
             "give the name alone, as `confed attach <page> --list` shows it",
@@ -219,8 +213,6 @@ async fn remove(
             "no attachment {filename} on this page; `confed attach <page> --list --remote` shows what is there"
         )));
     }
-    // What gets deleted must be something this workspace has seen: a file — or
-    // a version of one — that only the server has is pulled first.
     if record.is_some_and(|a| !a.downloaded) {
         return Err(ConfedError::state_with_hint(
             format!("{filename} has a version on the server that has not been pulled here"),
@@ -232,7 +224,6 @@ async fn remove(
             .map_err(|e| ConfedError::io(format!("removing {filename}"), e))?;
     }
 
-    // Never uploaded, so there is nothing on the server to chase.
     if !on_server {
         return Ok(Output::new(
             json!({
@@ -244,8 +235,7 @@ async fn remove(
     }
 
     if !push {
-        // Said in the JSON too: a plain `confed push` holds the deletion back,
-        // and a reader of only the result would take "staged" for queued.
+        // "staged" alone reads as queued, but a plain push holds it back (ADR-0021#d125)
         let needs = "the server delete needs `confed push --allow-delete`, or `attach --rm --push`";
         return Ok(Output::new(
             json!({
@@ -269,10 +259,7 @@ async fn remove(
     let scope = vec![local_path.to_string()];
     let ws = ctx.workspace_mut()?;
     let _lock = ws.lock()?;
-    // `allow_attachment_delete`, not `allow_delete`: removing an attachment must
-    // not become a way to delete the page it hangs off.
-    // This file, and nothing else: not the page's other staged deletions,
-    // nor its unpushed edits.
+    // This file and nothing else, least of all its page (ADR-0021#d126)
     let expected = format!("{}/{filename}", paths::sidecar_for(local_path));
     let outcome = engine
         .push(
@@ -310,7 +297,12 @@ async fn remove(
     Ok(output)
 }
 
-/// Are `a` and `b` one file on disk? Both must exist to be.
+fn is_file_name(text: &str) -> bool {
+    !matches!(text, "" | "." | "..")
+        && !text.contains(['/', '\\'])
+        && !std::path::Path::new(text).is_absolute()
+}
+
 fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
         (Ok(a), Ok(b)) => a == b,

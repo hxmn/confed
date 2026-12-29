@@ -420,7 +420,7 @@ async fn dispatch(mut ctx: Context, command: Command, prepared: Prepared) -> Res
         Command::Admin(args) => commands::admin::run(&mut ctx, &args).await,
         Command::Whoami(args) => commands::whoami::run(&mut ctx, &args).await,
         Command::Doctor(args) => commands::doctor::run(&mut ctx, &args).await,
-        Command::Export(args) => commands::export::run(&mut ctx, &args).await,
+        Command::Export(args) => commands::export::run(&mut ctx, &args),
         Command::Tree(args) => commands::tree::run_remote(&mut ctx, &args).await,
         Command::Init(_)
         | Command::Clone(_)

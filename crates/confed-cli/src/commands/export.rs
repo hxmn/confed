@@ -8,7 +8,14 @@ use confed_core::sync::path_matches;
 use serde_json::json;
 use std::fmt::Write;
 
-pub async fn run(ctx: &mut Context, args: &ExportArgs) -> Result<Output> {
+/// Write the pages `args` name, or all of them, under the output directory, each
+/// with its attachments when it is written as HTML.
+///
+/// # Errors
+///
+/// `ConfedError::NotFound` when a path names no page, `ConfedError::Convert` when a
+/// page cannot be rendered, `ConfedError::Io` when a file cannot be written.
+pub fn run(ctx: &mut Context, args: &ExportArgs) -> Result<Output> {
     let ws = ctx.workspace()?;
     let pages = ws.state().all_pages()?;
     let out_dir = ctx.cwd.join(&args.out);
@@ -17,7 +24,6 @@ pub async fn run(ctx: &mut Context, args: &ExportArgs) -> Result<Output> {
     let mut human = String::new();
 
     let scope = ctx.workspace_paths(&args.paths);
-    // A path that names no page is a mistake, as for pull, push and diff.
     let unmatched = confed_core::sync::unmatched_scope(
         &scope,
         pages
@@ -36,13 +42,13 @@ pub async fn run(ctx: &mut Context, args: &ExportArgs) -> Result<Output> {
             continue;
         }
 
-        let (extension, content) = match args.format.as_str() {
-            "storage" => ("xml", page.storage_body.clone()),
-            _ => {
-                let opts = confed_core::sync::page_convert_options(ws, &page.local_path)?;
-                let markdown = confed_converter::storage_to_markdown(&page.storage_body, &opts)?;
-                ("html", standalone_html(&page.title, &markdown.markdown))
-            }
+        let (extension, content) = if args.format == "storage" {
+            ("xml", page.storage_body.clone())
+        } else {
+            let opts = confed_core::sync::page_convert_options(ws, &page.local_path)?;
+            // Storage is not HTML: its code would come out as markup (SPEC-0004#s12)
+            let markdown = confed_converter::storage_to_markdown(&page.storage_body, &opts)?;
+            ("html", standalone_html(&page.title, &markdown.markdown))
         };
 
         let relative = page
@@ -57,8 +63,6 @@ pub async fn run(ctx: &mut Context, args: &ExportArgs) -> Result<Output> {
         }
         std::fs::write(&dest, &content)
             .map_err(|e| ConfedError::io(format!("writing {}", dest.display()), e))?;
-        // The page's images and files, beside it as its Markdown has them, so
-        // the HTML's relative links reach them.
         if extension == "html" {
             copy_sidecar_files(ws, &page.local_path, &out_dir)?;
         }
@@ -84,7 +88,6 @@ pub async fn run(ctx: &mut Context, args: &ExportArgs) -> Result<Output> {
     ))
 }
 
-/// Copy the attachments in a page's sidecar to the same place under `out`.
 fn copy_sidecar_files(
     ws: &confed_core::workspace::Workspace,
     page_path: &str,
@@ -110,10 +113,6 @@ fn copy_sidecar_files(
     Ok(())
 }
 
-/// A readable page, rendered from the page's Markdown. Storage is not HTML —
-/// a code macro's CDATA is a bogus comment to an HTML parser, and the code
-/// after its first `>` would be live markup — so it is never written as is.
-/// Confluence's own CSS is not reproduced.
 fn standalone_html(title: &str, markdown: &str) -> String {
     let body = confed_converter::markdown_to_html(markdown);
     format!(
@@ -153,7 +152,11 @@ mod tests {
     #[test]
     fn code_is_exported_as_text_never_as_markup() {
         let storage = r#"<ac:structured-macro ac:name="code"><ac:plain-text-body><![CDATA[if a > b { run("<img src=x>") }]]></ac:plain-text-body></ac:structured-macro>"#;
-        let md = confed_converter::storage_to_markdown(storage, &Default::default()).unwrap();
+        let md = confed_converter::storage_to_markdown(
+            storage,
+            &confed_converter::ConvertOptions::default(),
+        )
+        .unwrap();
         let html = standalone_html("Code", &md.markdown);
         assert!(html.contains("<pre>"), "{html}");
         assert!(

@@ -9,6 +9,14 @@ use confed_core::worktree::{self, PageState};
 use serde_json::json;
 use std::fmt::Write;
 
+/// Mark conflicted pages resolved, taking one side when `--ours` or `--theirs` is
+/// given, or list them with `--list`. Pages that still have conflict markers are
+/// reported, and the command then exits with `State`.
+///
+/// # Errors
+///
+/// `ConfedError::NotFound` when a named page is not here, `ConfedError::Io` when a
+/// page file cannot be read or written.
 pub fn run(ctx: &mut Context, args: &ResolveArgs) -> Result<Output> {
     let ws = ctx.workspace()?;
     let scan = worktree::scan(ws)?;
