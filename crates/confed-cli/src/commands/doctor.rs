@@ -1,9 +1,10 @@
 //! `confed doctor` — check connectivity, credentials, and local state.
 //!
-//! Every check reports pass / warn / fail with a specific next step, and
-//! `--fix` applies the ones that are safe to automate.
+//! Every check passes, warns or fails with a next step, and `--fix` applies the
+//! ones that are safe to automate.
 
 use crate::cli::DoctorArgs;
+use crate::commands::agent_docs;
 use crate::context::Context;
 use crate::output::Output;
 use confed_core::error::{ExitCode, Result};
@@ -14,20 +15,30 @@ use confed_core::worktree;
 use serde::Serialize;
 use serde_json::json;
 use std::fmt::Write;
+use std::path::Path;
 
+/// How a check went.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CheckStatus {
+    /// Nothing to do, or `--fix` has done it.
     Pass,
+    /// It works, but something could be better.
     Warn,
+    /// It is broken, and the command exits with an error.
     Fail,
 }
 
+/// One check's result, as the JSON `result` lists it under `checks`.
 #[derive(Serialize)]
 pub struct Check {
+    /// What was checked, in a word or two; the same on every run.
     pub name: &'static str,
+    /// How it went.
     pub status: CheckStatus,
+    /// What was found, and what to do about it.
     pub detail: String,
+    /// Whether `--fix` has repaired what is in `detail`.
     pub fix_applied: bool,
 }
 
@@ -63,10 +74,15 @@ impl Check {
     }
 }
 
+/// Check the workspace, its credential and files, and unless `--offline` the server.
+/// A failed check is in the report and the exit code, not an error.
+///
+/// # Errors
+///
+/// When the state database or a file `--fix` rewrites cannot be read or written.
 pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
     let mut checks = Vec::new();
 
-    // --- local state ------------------------------------------------------
     if !ctx.has_workspace() {
         checks.push(Check::fail(
             "workspace",
@@ -77,6 +93,34 @@ pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
     let root = ctx.workspace()?.root().to_path_buf();
     checks.push(Check::pass("workspace", format!("{}", root.display())));
 
+    check_state(ctx, &mut checks)?;
+    check_gitignore(&root, args.fix, &mut checks)?;
+    check_credentials(ctx, &mut checks)?;
+    check_files(ctx, &mut checks)?;
+    check_last_fetch(ctx, &mut checks)?;
+    check_agent_docs(ctx, &root, args.fix, &mut checks)?;
+    checks.extend(agent_rules_check(ctx.workspace()?, args.fix));
+    check_markers(ctx, &mut checks)?;
+    checks.push(converter_self_test());
+    if args.offline {
+        return Ok(report(ctx, checks));
+    }
+    let server_failure = check_server(ctx, args.probe_move, &mut checks).await;
+
+    let mut output = report(ctx, checks);
+    let only_the_server = output.result["checks"].as_array().is_some_and(|c| {
+        c.iter()
+            .filter(|c| c["status"] == "fail")
+            .all(|c| c["name"] == "server")
+    });
+    // As in every other command, unreachable is 5 and a refused credential 3 (ADR-0021#d133)
+    if let (Some(code), true) = (server_failure, only_the_server) {
+        output.exit = code;
+    }
+    Ok(output)
+}
+
+fn check_state(ctx: &Context, checks: &mut Vec<Check>) -> Result<()> {
     match ctx.workspace()?.state().integrity_check() {
         Ok(result) if result == "ok" => {
             checks.push(Check::pass("state database", "integrity check passed"));
@@ -91,8 +135,10 @@ pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
         .get_meta("schema_version")?
         .unwrap_or_default();
     checks.push(Check::pass("state schema", format!("version {schema}")));
+    Ok(())
+}
 
-    // --- .gitignore -------------------------------------------------------
+fn check_gitignore(root: &Path, fix: bool, checks: &mut Vec<Check>) -> Result<()> {
     let gitignore = std::fs::read_to_string(root.join(".gitignore")).unwrap_or_default();
     let missing: Vec<&str> = workspace::IGNORED_FILES
         .iter()
@@ -110,15 +156,17 @@ pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
         ));
     } else {
         let detail = format!("not ignored: {}", missing.join(", "));
-        checks.push(if args.fix {
-            workspace::ensure_gitignore(&root)?;
+        checks.push(if fix {
+            workspace::ensure_gitignore(root)?;
             Check::warn("gitignore", detail).fixed()
         } else {
             Check::warn("gitignore", format!("{detail} (run with --fix)"))
         });
     }
+    Ok(())
+}
 
-    // --- credentials ------------------------------------------------------
+fn check_credentials(ctx: &Context, checks: &mut Vec<Check>) -> Result<()> {
     match ctx.session()? {
         None => checks.push(Check::fail(
             "credentials",
@@ -153,8 +201,6 @@ pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
                 }
             }
             if session.secret_backend == SecretBackend::Sqlite && keyring_available() {
-                // A keyring is here now, so the file store was a choice (or the
-                // keyring appeared later) — not something to warn about.
                 checks.push(Check::pass(
                     "credential store",
                     "the token is in .session.db (mode 0600), as chosen; \
@@ -177,10 +223,12 @@ pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
         checks.push(Check::warn("keyring", "no OS keyring on this machine"));
     }
 
-    // .session.db permissions are enforced on open; reaching here means they are fine.
+    // Opening .session.db enforces its mode, so getting here proves it (ADR-0021#d132)
     checks.push(Check::pass("session file permissions", "0600"));
+    Ok(())
+}
 
-    // --- working tree -----------------------------------------------------
+fn check_files(ctx: &Context, checks: &mut Vec<Check>) -> Result<()> {
     let scan = worktree::scan(ctx.workspace()?)?;
     let tampered: Vec<&str> = scan
         .pages
@@ -222,16 +270,17 @@ pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
             ),
         ));
     }
+    Ok(())
+}
 
+fn check_last_fetch(ctx: &Context, checks: &mut Vec<Check>) -> Result<()> {
     match ctx.workspace()?.state().get_meta("last_fetch_at")? {
         Some(ts) => {
-            let age = chrono::DateTime::parse_from_rfc3339(&ts)
-                .map(|t| {
-                    chrono::Utc::now()
-                        .signed_duration_since(t.with_timezone(&chrono::Utc))
-                        .num_days()
-                })
-                .unwrap_or(0);
+            let age = chrono::DateTime::parse_from_rfc3339(&ts).map_or(0, |t| {
+                chrono::Utc::now()
+                    .signed_duration_since(t.with_timezone(&chrono::Utc))
+                    .num_days()
+            });
             checks.push(if age >= 7 {
                 Check::warn("last fetch", format!("{age} days ago; run `confed fetch`"))
             } else {
@@ -243,10 +292,11 @@ pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
             "never fetched; run `confed fetch`",
         )),
     }
+    Ok(())
+}
 
-    // --- agent docs -------------------------------------------------------
-    use crate::commands::agent_docs;
-    let (missing_docs, stale_docs) = agent_docs::audit(&root);
+fn check_agent_docs(ctx: &Context, root: &Path, fix: bool, checks: &mut Vec<Check>) -> Result<()> {
+    let (missing_docs, stale_docs) = agent_docs::audit(root);
     if missing_docs.is_empty() && stale_docs.is_empty() {
         checks.push(Check::pass(
             "agent docs",
@@ -261,8 +311,6 @@ pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
             problems.push(format!("missing: {}", missing_docs.join(", ")));
         }
         for (name, stamped) in &stale_docs {
-            // The contract describes a confed that is no longer the one in the
-            // path, so an agent following it may be reading obsolete rules.
             problems.push(format!(
                 "{name} was written by {}, this is confed {}",
                 agent_docs::writer(stamped),
@@ -271,7 +319,7 @@ pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
         }
         let detail = problems.join("; ");
 
-        if args.fix {
+        if fix {
             let base_url = ctx.workspace()?.base_url()?.unwrap_or_default();
             let flavor = ctx
                 .workspace()?
@@ -279,7 +327,7 @@ pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
                 .unwrap_or(confed_api::Flavor::Cloud);
             let space = ctx.workspace()?.space_key().unwrap_or_default();
             let rules = agent_docs::current_rules(ctx.workspace()?).unwrap_or(None);
-            agent_docs::write(&root, &base_url, flavor, &space, rules.as_ref())?;
+            agent_docs::write(root, &base_url, flavor, &space, rules.as_ref())?;
             checks.push(Check::warn("agent docs", detail).fixed());
         } else {
             checks.push(Check::warn(
@@ -288,13 +336,11 @@ pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
             ));
         }
     }
-    if let Some(check) = agent_rules_check(ctx.workspace()?, args.fix) {
-        checks.push(check);
-    }
+    Ok(())
+}
 
-    // --- orphan inline markers --------------------------------------------
-    // Markers in a page that no comment claims, usually left behind when a
-    // comment was deleted. Harmless, but they pile up unseen.
+fn check_markers(ctx: &Context, checks: &mut Vec<Check>) -> Result<()> {
+    // A deleted comment can leave its marker in the page (SPEC-0004#s13)
     let mut orphaned: Vec<String> = Vec::new();
     for page in ctx.workspace()?.state().all_pages()? {
         let found = confed_core::sync::orphan_markers(ctx.workspace()?, &page.page_id)?;
@@ -317,18 +363,18 @@ pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
             ),
         ));
     }
+    Ok(())
+}
 
-    // --- converter self-test ---------------------------------------------
-    checks.push(converter_self_test());
-
-    // --- server -----------------------------------------------------------
-    if args.offline {
-        return Ok(report(ctx, checks));
-    }
-    let mut server_failure: Option<ExitCode> = None;
+async fn check_server(
+    ctx: &Context,
+    probe_move: bool,
+    checks: &mut Vec<Check>,
+) -> Option<ExitCode> {
+    let mut failure: Option<ExitCode> = None;
     match ctx.build_client() {
         Err(e) => {
-            server_failure = Some(e.exit_code());
+            failure = Some(e.exit_code());
             checks.push(Check::fail("server", e.to_string()));
         }
         Ok(client) => match client.whoami().await {
@@ -347,34 +393,20 @@ pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
                         yes_no(caps.comment_resolve)
                     ),
                 ));
-                if args.probe_move {
+                if probe_move {
                     checks.push(move_check(client.as_ref(), probe_page(ctx).as_ref()).await);
                 }
             }
             Err(e) => {
                 let e = confed_core::ConfedError::from(e);
-                server_failure = Some(e.exit_code());
+                failure = Some(e.exit_code());
                 checks.push(Check::fail("server", e.to_string()));
             }
         },
     }
-
-    let mut output = report(ctx, checks);
-    // When the server is all that failed, say why the way every other command
-    // does: 5 when it cannot be reached, 3 when it refuses the credential.
-    let only_the_server = output.result["checks"].as_array().is_some_and(|c| {
-        c.iter()
-            .filter(|c| c["status"] == "fail")
-            .all(|c| c["name"] == "server")
-    });
-    if let (Some(code), true) = (server_failure, only_the_server) {
-        output.exit = code;
-    }
-    Ok(output)
+    failure
 }
 
-/// A page of this workspace the move probe can ask about: it must exist,
-/// or the server's answer would not tell anything apart.
 pub(crate) fn probe_page(ctx: &Context) -> Option<confed_api::PageId> {
     let ws = ctx.workspace().ok()?;
     ws.state()
@@ -385,8 +417,6 @@ pub(crate) fn probe_page(ctx: &Context) -> Option<confed_api::PageId> {
         .map(|p| confed_api::PageId::new(p.page_id))
 }
 
-/// Whether the server can move pages between spaces, which
-/// `confed instance mv` needs, asked about `page` without moving it.
 pub(crate) async fn move_check(
     client: &dyn confed_api::ConfluenceClient,
     page: Option<&confed_api::PageId>,
@@ -425,10 +455,7 @@ pub(crate) async fn move_check(
     }
 }
 
-/// Whether `CLAUDE.md` and `AGENTS.md` carry the rules the workspace asks for.
-/// `None` when it asks for none and the files carry none: nothing to report.
 fn agent_rules_check(ws: &Workspace, fix: bool) -> Option<Check> {
-    use crate::commands::agent_docs;
     const NAME: &str = "agent rules";
 
     let page_id = match ws.rules_page_id() {
@@ -453,7 +480,6 @@ fn agent_rules_check(ws: &Workspace, fix: bool) -> Option<Check> {
             drift.join(", ")
         ),
         (Some(id), None) => {
-            // Nothing to copy yet, so nothing `--fix` could do about it.
             let fetched = ws
                 .state()
                 .get_remote(id)
@@ -491,18 +517,15 @@ fn agent_rules_check(ws: &Workspace, fix: bool) -> Option<Check> {
         ),
     };
 
-    Some(if !fix {
-        Check::warn(NAME, format!("{detail} (run with --fix)"))
-    } else {
-        match agent_docs::sync_rules(ws) {
-            Ok(_) => Check::warn(NAME, detail).fixed(),
-            Err(e) => Check::fail(NAME, format!("{detail}; rewriting them failed: {e}")),
-        }
+    if !fix {
+        return Some(Check::warn(NAME, format!("{detail} (run with --fix)")));
+    }
+    Some(match agent_docs::sync_rules(ws) {
+        Ok(_) => Check::warn(NAME, detail).fixed(),
+        Err(e) => Check::fail(NAME, format!("{detail}; rewriting them failed: {e}")),
     })
 }
 
-/// Round-trip a small document so a broken converter is caught here rather than
-/// during a push.
 fn converter_self_test() -> Check {
     let sample = "<p>Hello <strong>world</strong></p><h2>Section</h2><ul><li>one</li></ul>";
     let opts = confed_converter::ConvertOptions::default();
@@ -531,6 +554,10 @@ fn yes_no(value: bool) -> &'static str {
     }
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "a report ends its list of checks; `confed instance doctor` passes its own too"
+)]
 pub(crate) fn report(ctx: &Context, checks: Vec<Check>) -> Output {
     let style = &ctx.style;
     let mut human = String::new();

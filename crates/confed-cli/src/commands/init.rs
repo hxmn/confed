@@ -1,7 +1,7 @@
 //! `confed init` — authenticate, bind the directory to a space, create state.
 //!
-//! Split in two: [`prepare`] runs synchronously (it may prompt and it reads the
-//! OS keyring), then [`run`] does the network work inside the runtime.
+//! Split in two: [`prepare`] before the async runtime starts, since it may prompt
+//! and read the OS keyring, then [`run`].
 
 use crate::cli::InitArgs;
 use crate::context::Context;
@@ -18,40 +18,59 @@ use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// Credentials gathered before the runtime starts.
+/// The server, credential and space to initialize with, as [`prepare`] gathers
+/// them; not yet checked against the server.
 #[derive(Clone)]
 pub struct InitInput {
+    /// The Confluence base URL, without a trailing slash.
     pub base_url: String,
+    /// The Cloud account's email or the Data Center username; `None` for a
+    /// personal access token.
     pub username: Option<String>,
+    /// The API token, personal access token or password.
     pub secret: Secret,
+    /// The flavor, when given or told by the URL; `None` has [`connect`] ask the
+    /// server.
     pub flavor_hint: Option<Flavor>,
+    /// The space key; `None` when the user is still to choose one.
     pub space: Option<String>,
+    /// Where to keep the credential; `None` for the OS keyring, or the file where
+    /// there is none.
     pub credential_store: Option<SecretBackend>,
 }
 
-/// What `clone` knows before credentials are resolved.
+/// What `clone` knows before the credential is looked up, for [`prepare_with`].
 #[derive(Default)]
 pub struct Known {
     /// The base URL out of a space URL given as the source.
     pub base_url: Option<String>,
+    /// The space key given, or taken out of that URL.
     pub space: Option<String>,
     /// The workspace `clone --from` borrows from.
     pub from: Option<Borrowed>,
 }
 
-/// An existing workspace whose instance and credential a new one reuses. Its
-/// settings stand where a workspace's own stored ones would: below flags and
-/// the environment, above prompting.
+/// An existing workspace whose server and credential a new one reuses. Its settings
+/// give way to flags and the environment, and come before asking the user.
 pub struct Borrowed {
+    /// The directory of that workspace.
     pub root: PathBuf,
+    /// Its Confluence base URL.
     pub base_url: String,
+    /// Its server's flavor.
     pub flavor: Flavor,
+    /// Its stored session, which says where its secret is.
     pub session: Session,
 }
 
 impl Borrowed {
-    /// Read `.state.db` and `.session.db` under `path`. The secret itself is
-    /// read later, and only if no flag or variable supplies one.
+    /// The workspace `path` is in, without its secret, which is read later and only
+    /// when no flag or variable supplies one.
+    ///
+    /// # Errors
+    ///
+    /// `ConfedError::Usage` when `path` is in no workspace or its workspace has no
+    /// stored credential; whatever reading its settings gives.
     pub fn load(path: &Path) -> Result<Self> {
         let ws = Workspace::discover(path).map_err(|_| {
             ConfedError::usage_with_hint(
@@ -60,10 +79,11 @@ impl Borrowed {
             )
         })?;
         let root = ws.root().to_path_buf();
-        // Opening the store would create it, in somebody else's workspace.
-        let session = match SessionStore::exists(&root) {
-            true => ws.session()?,
-            false => None,
+        // Opening the store would create it, in somebody else's workspace (ADR-0021#d122)
+        let session = if SessionStore::exists(&root) {
+            ws.session()?
+        } else {
+            None
         }
         .ok_or_else(|| {
             ConfedError::usage_with_hint(
@@ -81,11 +101,9 @@ impl Borrowed {
         })
     }
 
-    /// The stored secret. `None` means it could not be read and the caller may
-    /// prompt instead; without a terminal that is an error with a way out.
     fn secret(&self, interactive: bool) -> Result<Option<Secret>> {
         let root = self.root.display();
-        // A keyring read can raise a password dialog nobody is there to answer.
+        // A keyring read can raise a dialog nobody is there to answer (SPEC-0005#s21)
         if self.session.secret_backend == SecretBackend::Keyring && !interactive {
             return Err(ConfedError::usage_with_hint(
                 format!("the credential of {root} is in the OS keyring, and reading it may prompt"),
@@ -111,21 +129,34 @@ impl Borrowed {
     }
 }
 
+/// Gather what `init` needs, from flags, the environment, stored settings and the
+/// user. Call it before entering the async runtime.
+///
+/// # Errors
+///
+/// `ConfedError::Usage` when the base URL, the username Cloud needs or the token is
+/// missing and nobody can be asked, `ConfedError::Auth` for an empty token, and
+/// whatever reading a stored credential gives.
 pub fn prepare(ctx: &mut Context, args: &InitArgs) -> Result<InitInput> {
     prepare_with(ctx, args, Known::default())
 }
 
+/// [`prepare`], starting from what `clone` already knows.
+///
+/// # Errors
+///
+/// As [`prepare`]; also `ConfedError::Usage` when the workspace borrowed from is of
+/// another server or flavor than the one asked for.
 pub fn prepare_with(ctx: &mut Context, args: &InitArgs, known: Known) -> Result<InitInput> {
     let from = known.from.as_ref();
 
-    // A stored base URL is this directory's own setting, which --from overrides.
     let explicit_base = ctx
         .resolver
         .lookup(&config::BASE_URL, ctx.global.base_url.as_deref())
         .filter(|r| matches!(r.source, Source::Flag | Source::Env))
         .map(|r| r.value);
     if let Some(from) = from {
-        // The borrowed token must not be sent anywhere but where it came from.
+        // The borrowed token goes only where it came from (ADR-0021#d122)
         for asked in known.base_url.iter().chain(explicit_base.iter()) {
             if !same_instance(asked, &from.base_url) {
                 return Err(ConfedError::usage_with_hint(
@@ -168,7 +199,7 @@ pub fn prepare_with(ctx: &mut Context, args: &InitArgs, known: Known) -> Result<
         .or(from.map(|f| f.flavor))
         .or_else(|| confed_api::guess_flavor(&base_url));
 
-    // Cloud always needs an email alongside the API token; DC uses a bearer PAT.
+    // Cloud needs an email beside the API token, Data Center takes a bearer PAT (SPEC-0002#s44)
     let username = match ctx
         .resolver
         .lookup(&config::USERNAME, ctx.global.username.as_deref())
@@ -183,37 +214,8 @@ pub fn prepare_with(ctx: &mut Context, args: &InitArgs, known: Known) -> Result<
         },
     };
 
-    let secret = match ctx
-        .resolver
-        .lookup(&config::TOKEN, ctx.global.token.as_deref())
-    {
-        Some(resolved) => Some(Secret::new(resolved.value)),
-        None => match from {
-            Some(from) => from.secret(ctx.is_interactive())?,
-            None => None,
-        },
-    };
-    let secret = match secret {
-        Some(secret) => secret,
-        None if ctx.is_interactive() => Secret::new(prompt::read_secret(&format!(
-            "{} token: ",
-            flavor_hint
-                .map(|f| f.to_string())
-                .unwrap_or_else(|| "API".into())
-        ))?),
-        None => {
-            return Err(ConfedError::missing_value(
-                "API token",
-                "--token",
-                "CONFED_TOKEN",
-            ));
-        }
-    };
-    if secret.is_empty() {
-        return Err(ConfedError::Auth("no token was provided".into()));
-    }
+    let secret = find_secret(ctx, from, flavor_hint)?;
 
-    // A borrowed credential is kept the way its workspace keeps it.
     let credential_store = args
         .credential_store
         .as_deref()
@@ -237,39 +239,78 @@ pub fn prepare_with(ctx: &mut Context, args: &InitArgs, known: Known) -> Result<
     })
 }
 
+fn find_secret(
+    ctx: &Context,
+    from: Option<&Borrowed>,
+    flavor_hint: Option<Flavor>,
+) -> Result<Secret> {
+    let secret = match ctx
+        .resolver
+        .lookup(&config::TOKEN, ctx.global.token.as_deref())
+    {
+        Some(resolved) => Some(Secret::new(resolved.value)),
+        None => match from {
+            Some(from) => from.secret(ctx.is_interactive())?,
+            None => None,
+        },
+    };
+    let secret = match secret {
+        Some(secret) => secret,
+        None if ctx.is_interactive() => {
+            let kind = flavor_hint.map_or_else(|| "API".to_string(), |f| f.to_string());
+            Secret::new(prompt::read_secret(&format!("{kind} token: "))?)
+        }
+        None => {
+            return Err(ConfedError::missing_value(
+                "API token",
+                "--token",
+                "CONFED_TOKEN",
+            ));
+        }
+    };
+    if secret.is_empty() {
+        return Err(ConfedError::Auth("no token was provided".into()));
+    }
+    Ok(secret)
+}
+
 /// Whether two base URLs name the same Confluence: scheme, host, port and
 /// path, ignoring case in the host and a trailing slash.
+#[must_use]
 pub fn same_instance(a: &str, b: &str) -> bool {
     confed_core::instance::same_instance(a, b)
 }
 
+/// Make the current directory a workspace for the space `input` names.
+///
+/// # Errors
+///
+/// As [`initialize`].
 pub async fn run(ctx: &mut Context, args: &InitArgs, input: InitInput) -> Result<Output> {
     let dir = ctx.cwd.clone();
-    let outcome = initialize(ctx, args, input, &dir).await?;
-    Ok(outcome)
+    initialize(ctx, args, input, &dir).await
 }
 
-/// Shared by `init` and `clone`.
+/// Make `dir` a workspace, for `init` and `clone`: check the credential, bind the
+/// space, store both, and write the agent docs. `ctx` works in it from then on.
+///
+/// # Errors
+///
+/// `ConfedError::State` when `dir` is bound to another space and `--force` was not
+/// given, `ConfedError::Auth` when the server rejects the credential,
+/// `ConfedError::NotFound` when there is no such space, and whatever writing the
+/// workspace gives. Nothing is written before the server has accepted both.
 pub async fn initialize(
     ctx: &mut Context,
     args: &InitArgs,
     input: InitInput,
     dir: &std::path::Path,
 ) -> Result<Output> {
-    // Refuse to silently re-bind a directory to a different space.
-    if let Ok(existing) = Workspace::open(dir) {
-        if let Ok(bound) = existing.space_key() {
-            let requested = input.space.as_deref();
-            if requested.is_some_and(|s| s != bound) && !args.force {
-                return Err(ConfedError::state_with_hint(
-                    format!("this directory is already bound to space {bound}"),
-                    "use --force to re-bind it, or run `confed init` in an empty directory",
-                ));
-            }
-        }
+    if !args.force {
+        refuse_rebinding(dir, input.space.as_deref())?;
     }
 
-    // Verify before storing anything: a bad token should not leave state behind.
+    // A bad token must not leave state behind (ADR-0021#d131)
     let Connected {
         flavor,
         auth_method,
@@ -280,15 +321,7 @@ pub async fn initialize(
     let space_key = resolve_space(ctx, &client, input.space.clone()).await?;
     let space = client.get_space(&space_key).await?;
 
-    let ws = Workspace::create(dir)?;
-    let state = ws.state();
-    state.set_meta("base_url", &input.base_url)?;
-    state.set_meta("flavor", flavor.as_str())?;
-    state.set_meta("space_key", &space.id.key)?;
-    if let Some(numeric) = &space.id.numeric {
-        state.set_meta("space_id", numeric)?;
-    }
-    state.set_meta("space_name", &space.name)?;
+    let ws = create_workspace(dir, &input.base_url, flavor, &space)?;
 
     let session = Session {
         base_url: input.base_url.clone(),
@@ -306,7 +339,6 @@ pub async fn initialize(
     let agent_docs = if args.no_agent_docs {
         Vec::new()
     } else {
-        // A directory being re-initialized may already name a rules page.
         let rules = crate::commands::agent_docs::current_rules(&ws).unwrap_or(None);
         crate::commands::agent_docs::write(
             dir,
@@ -382,23 +414,61 @@ pub async fn initialize(
     Ok(output)
 }
 
-/// A client the server has accepted.
+fn refuse_rebinding(dir: &Path, requested: Option<&str>) -> Result<()> {
+    let bound = Workspace::open(dir).and_then(|ws| ws.space_key());
+    match (bound, requested) {
+        (Ok(bound), Some(space)) if space != bound => Err(ConfedError::state_with_hint(
+            format!("this directory is already bound to space {bound}"),
+            "use --force to re-bind it, or run `confed init` in an empty directory",
+        )),
+        _ => Ok(()),
+    }
+}
+
+fn create_workspace(
+    dir: &Path,
+    base_url: &str,
+    flavor: Flavor,
+    space: &confed_api::Space,
+) -> Result<Workspace> {
+    let ws = Workspace::create(dir)?;
+    let state = ws.state();
+    state.set_meta("base_url", base_url)?;
+    state.set_meta("flavor", flavor.as_str())?;
+    state.set_meta("space_key", &space.id.key)?;
+    if let Some(numeric) = &space.id.numeric {
+        state.set_meta("space_id", numeric)?;
+    }
+    state.set_meta("space_name", &space.name)?;
+    Ok(ws)
+}
+
+/// What [`connect`] found: a client whose credential the server has accepted.
 pub struct Connected {
+    /// The server's flavor, given or detected.
     pub flavor: Flavor,
+    /// How the credential is sent.
     pub auth_method: AuthMethod,
+    /// The client, ready for requests.
     pub client: Arc<dyn ConfluenceClient>,
+    /// Whose credential it is.
     pub user: User,
 }
 
-/// Work out the flavor and the auth method, and check the credential with a
-/// `whoami`. A rejected one is exit 3, before anything is written.
+/// Work out the flavor and the auth method, and check the credential with the
+/// server. Writes nothing.
+///
+/// # Errors
+///
+/// `ConfedError::Auth` when the server rejects the credential,
+/// `ConfedError::Network` when it cannot be reached, and whatever detecting the
+/// flavor gives.
 pub async fn connect(ctx: &Context, input: &InitInput) -> Result<Connected> {
-    let flavor = match input.flavor_hint {
-        Some(flavor) => flavor,
-        None => {
-            let auth = build_auth(input, AuthMethod::Pat);
-            confed_api::detect_flavor(&input.base_url, auth).await?
-        }
+    let flavor = if let Some(flavor) = input.flavor_hint {
+        flavor
+    } else {
+        let auth = build_auth(input, AuthMethod::Pat);
+        confed_api::detect_flavor(&input.base_url, auth).await?
     };
 
     let auth_method = match (flavor, &input.username) {
@@ -435,7 +505,6 @@ fn build_auth(input: &InitInput, method: AuthMethod) -> Auth {
     }
 }
 
-/// Take the requested space, or let the user pick one interactively.
 async fn resolve_space(
     ctx: &Context,
     client: &Arc<dyn ConfluenceClient>,
@@ -463,7 +532,11 @@ async fn resolve_space(
         .map(|s| format!("{:<12} {}", s.id.key, s.name))
         .collect();
     let choice = prompt::select("Which space should this directory track?", &labels)?;
-    Ok(spaces[choice].id.key.clone())
+    spaces
+        .into_iter()
+        .nth(choice)
+        .map(|s| s.id.key)
+        .ok_or_else(|| ConfedError::usage("no space was chosen"))
 }
 
 #[cfg(test)]
@@ -503,8 +576,6 @@ mod tests {
         ));
     }
 
-    /// Without a terminal nobody can answer a keychain dialog, so a credential
-    /// in the keyring is not even read: the error says how to get past it.
     #[test]
     fn a_keyring_credential_is_not_read_without_a_terminal() {
         let dir = tempfile::tempdir().unwrap();
@@ -539,7 +610,6 @@ mod tests {
         let err = Borrowed::load(dir.path()).err().unwrap();
         assert_eq!(err.exit_code(), confed_core::ExitCode::Usage);
 
-        // A workspace with no credential is refused without creating one.
         Workspace::create(dir.path()).unwrap();
         let err = Borrowed::load(dir.path()).err().unwrap();
         assert!(err.to_string().contains("no stored credential"), "{err}");
