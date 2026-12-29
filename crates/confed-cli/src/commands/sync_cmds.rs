@@ -1,18 +1,22 @@
-//! `fetch`, `pull` and `push` — thin wrappers over the sync engine that turn
-//! its outcomes into human text and JSON.
+//! `confed fetch`, `confed pull` and `confed push`: the sync engine's outcomes as
+//! text and JSON.
 
-use crate::cli::{FetchArgs, PullArgs, PushArgs};
-use crate::commands::agent_docs;
-use crate::context::Context;
-use crate::output::{plural, Output};
-use confed_core::error::{ConfedError, ExitCode, Result};
-use confed_core::sync::{FetchOptions, PullOptions, PushOptions};
-use serde_json::json;
-use std::fmt::Write;
-
+/// `confed fetch` — download the server's state without touching page files.
 pub mod fetch {
-    use super::*;
+    use crate::cli::FetchArgs;
+    use crate::context::Context;
+    use crate::output::{plural, Output};
+    use confed_core::error::{ExitCode, Result};
+    use confed_core::sync::FetchOptions;
+    use std::fmt::Write;
 
+    /// Fetch the pages `args` name, or all that changed. A page that fails is a
+    /// warning, and the command then exits with `Partial`.
+    ///
+    /// # Errors
+    ///
+    /// `ConfedError::NotFound` when no such page is here, `ConfedError::State` when
+    /// most of the space is suddenly gone, and whatever else the server answers.
     pub async fn run(ctx: &mut Context, args: &FetchArgs) -> Result<Output> {
         let client = ctx.build_client()?;
         let engine = ctx.engine(client)?;
@@ -111,9 +115,24 @@ pub mod fetch {
     }
 }
 
+/// `confed pull` — fetch, and write what changed to page files.
 pub mod pull {
-    use super::*;
+    use crate::cli::PullArgs;
+    use crate::commands::agent_docs;
+    use crate::context::Context;
+    use crate::output::{plural, Output, Style};
+    use confed_core::error::{ExitCode, Result};
+    use confed_core::sync::{PullOptions, PullOutcome};
+    use std::fmt::Write;
 
+    /// Pull the pages `args` name, or the whole space. Exits with `Conflict` when a
+    /// merge left markers, else with `State` when local changes held a page back.
+    ///
+    /// # Errors
+    ///
+    /// `ConfedError::NotFound` when a path names no page, `ConfedError::State` when
+    /// most of the space is suddenly gone, and whatever else the server answers or
+    /// writing the files gives.
     pub async fn run(ctx: &mut Context, args: &PullArgs) -> Result<Output> {
         let client = ctx.build_client()?;
         let engine = ctx.engine(client.clone())?;
@@ -121,7 +140,6 @@ pub mod pull {
         let mut scope = ctx.workspace_paths(&args.paths);
         scope.extend(ctx.workspace_paths(&args.pages));
 
-        // Label and CQL filters resolve to page ids on the server.
         let mut truncated = Vec::new();
         if let Some(label) = &args.label {
             let space = ctx.workspace()?.space_key()?;
@@ -135,11 +153,9 @@ pub mod pull {
             scope.extend(ids);
             truncated.extend(cut.then(|| "--cql".to_string()));
         }
-        // An empty scope means every page, so a filter that matched nothing
-        // must stop here: `--label typo --reset` would otherwise discard the
-        // local edits of the whole space.
+        // An empty scope means every page, which `--reset` would discard (ADR-0021#d142)
         if scope.is_empty() && (args.label.is_some() || args.cql.is_some()) {
-            let outcome = confed_core::sync::PullOutcome {
+            let outcome = PullOutcome {
                 dry_run: args.dry_run,
                 ..Default::default()
             };
@@ -169,8 +185,54 @@ pub mod pull {
         let outcome = engine.pull(ws, &opts).await?;
 
         let style = &ctx.style;
+        let human = render(style, args.dry_run, &outcome);
+
+        let skipped: Vec<String> = outcome
+            .skipped_dirty
+            .iter()
+            .map(|b| format!("{}: {}", b.path, b.reason))
+            .collect();
+        let mut output = Output::from_result(&outcome, human)
+            .warn_all(skipped)
+            .warn_all(outcome.warnings.iter().cloned())
+            .warn_all(truncated.iter().map(|filter| {
+                format!(
+                    "{filter} matched more than {SEARCH_LIMIT} pages; only the first \
+                     {SEARCH_LIMIT} were pulled — narrow the filter, or pull without one"
+                )
+            }));
+        if !args.dry_run {
+            output = output.warn_all(agent_docs::sync_rules_after(ctx.workspace()?));
+        }
+        let has_conflicts = !outcome.conflicted.is_empty();
+        if has_conflicts {
+            output.exit = ExitCode::Conflict;
+        }
+        if !outcome.skipped_dirty.is_empty() && !args.force && !args.reset {
+            let _ = writeln!(
+                output.human,
+                "\n{}\n{}",
+                style.yellow(&format!(
+                    "{} left as {} because of local changes.",
+                    plural(outcome.skipped_dirty.len(), "page", "pages"),
+                    if outcome.skipped_dirty.len() == 1 {
+                        "it is"
+                    } else {
+                        "they are"
+                    }
+                )),
+                style.dim(&confed_core::sync::blocked_hint(&outcome.skipped_dirty))
+            );
+            if !has_conflicts {
+                output.exit = ExitCode::State;
+            }
+        }
+        Ok(output)
+    }
+
+    fn render(style: &Style, dry_run: bool, outcome: &PullOutcome) -> String {
         let mut human = String::new();
-        if args.dry_run {
+        if dry_run {
             let _ = writeln!(human, "{}", style.dim("Dry run — nothing was written."));
         }
 
@@ -181,7 +243,6 @@ pub mod pull {
             ("deleted", &outcome.deleted),
         ] {
             for page in pages {
-                // A page whose attachments or comments changed and nothing else.
                 let what = if page.ops.is_empty() {
                     String::new()
                 } else {
@@ -230,60 +291,16 @@ pub mod pull {
                 ))
             );
         }
-
-        let skipped: Vec<String> = outcome
-            .skipped_dirty
-            .iter()
-            .map(|b| format!("{}: {}", b.path, b.reason))
-            .collect();
-        let mut output = Output::from_result(&outcome, human)
-            .warn_all(skipped)
-            .warn_all(outcome.warnings.iter().cloned())
-            .warn_all(truncated.iter().map(|filter| {
-                format!(
-                    "{filter} matched more than {SEARCH_LIMIT} pages; only the first \
-                     {SEARCH_LIMIT} were pulled — narrow the filter, or pull without one"
-                )
-            }));
-        if !args.dry_run {
-            output = output.warn_all(agent_docs::sync_rules_after(ctx.workspace()?));
-        }
-        if conflicts > 0 {
-            output.exit = ExitCode::Conflict;
-        }
-        // Pages left alone to keep their local work: named in `skipped_dirty`
-        // and the warnings, with the ways out, and the pull exits 7.
-        if !outcome.skipped_dirty.is_empty() && !args.force && !args.reset {
-            let _ = writeln!(
-                output.human,
-                "\n{}\n{}",
-                style.yellow(&format!(
-                    "{} left as {} because of local changes.",
-                    plural(outcome.skipped_dirty.len(), "page", "pages"),
-                    if outcome.skipped_dirty.len() == 1 {
-                        "it is"
-                    } else {
-                        "they are"
-                    }
-                )),
-                style.dim(&confed_core::sync::blocked_hint(&outcome.skipped_dirty))
-            );
-            if conflicts == 0 {
-                output.exit = ExitCode::State;
-            }
-        }
-        Ok(output)
+        human
     }
 
-    /// How many matches a `--label` or `--cql` filter pulls at most.
     const SEARCH_LIMIT: usize = 10_000;
 
-    /// The ids a filter matches, and whether there were more than the limit:
-    /// one more is asked for, so a cut is known rather than silent.
     async fn search_ids(
         client: &std::sync::Arc<dyn confed_api::ConfluenceClient>,
         cql: &str,
     ) -> Result<(Vec<String>, bool)> {
+        // One more than the limit, so that a cut is reported, not silent (ADR-0021#d142)
         let mut ids: Vec<String> = client
             .search_cql(cql, SEARCH_LIMIT + 1)
             .await?
@@ -296,9 +313,26 @@ pub mod pull {
     }
 }
 
+/// `confed push` — upload what changed in page files.
 pub mod push {
-    use super::*;
+    use crate::cli::PushArgs;
+    use crate::commands::agent_docs;
+    use crate::context::Context;
+    use crate::output::{plural, Output, Style};
+    use confed_core::error::{ConfedError, ExitCode, Result};
+    use confed_core::sync::{PushOptions, PushOutcome, SyncEngine};
+    use serde_json::json;
+    use std::fmt::Write;
 
+    /// Push the pages `args` name, or every local change. Exits with `State` for a
+    /// page moved to another space by hand, `Partial` when a page failed, `Conflict`
+    /// when one was held back because the server has moved on.
+    ///
+    /// # Errors
+    ///
+    /// `ConfedError::Usage` for `--interactive` without a terminal,
+    /// `ConfedError::NotFound` when a path names no page, and whatever the server
+    /// answers to the push as a whole.
     pub async fn run(ctx: &mut Context, args: &PushArgs) -> Result<Output> {
         let client = ctx.build_client()?;
         let engine = ctx.engine(client)?;
@@ -317,29 +351,9 @@ pub mod push {
             only_attachment: None,
         };
 
-        // Show the plan before doing anything irreversible.
         if args.interactive && !args.dry_run {
-            if !ctx.is_interactive() {
-                return Err(ConfedError::usage_with_hint(
-                    "--interactive needs a terminal",
-                    "drop --interactive, or use --dry-run to preview instead",
-                ));
-            }
-            let plan = engine.plan_push(ctx.workspace()?, &opts)?;
-            if plan.is_empty() {
-                return Ok(Output::new(
-                    json!({"pushed": [], "created": [], "deleted": []}),
-                    "Nothing to push.\n",
-                ));
-            }
-            for op in &plan.ops {
-                if ctx.global.yes {
-                    continue;
-                }
-                let question = format!("{:?} {} ({})?", op.kind, op.path, op.ops.join(", "));
-                if !crate::prompt::confirm(&question, true)? {
-                    return Ok(Output::new(json!({"cancelled": true}), "Cancelled.\n"));
-                }
+            if let Some(stopped) = confirm_plan(ctx, &engine, &opts)? {
+                return Ok(stopped);
             }
         }
 
@@ -347,9 +361,73 @@ pub mod push {
         let _lock = ws.lock()?;
         let outcome = engine.push(ws, &opts).await?;
 
-        let style = &ctx.style;
+        let human = render(&ctx.style, args.dry_run, &outcome);
+
+        let mut output = Output::from_result(&outcome, human).warn_all(outcome.warnings.clone());
+        if !args.dry_run {
+            output = output.warn_all(agent_docs::sync_rules_after(ctx.workspace()?));
+        }
+        if !outcome.cross_space.is_empty() {
+            output = output.with_errors(
+                outcome
+                    .cross_space
+                    .iter()
+                    .map(|blocked| crate::output::ErrorEntry {
+                        code: ExitCode::State.name(),
+                        kind: None,
+                        message: format!("{}: {}", blocked.path, blocked.reason),
+                        hint: Some(
+                            "pages move between spaces only with `confed instance mv`, which \
+                             keeps both workspaces in step; restore the page's parent_id"
+                                .into(),
+                        ),
+                    })
+                    .collect(),
+            );
+            output.exit = ExitCode::State;
+        } else if !outcome.failed.is_empty() {
+            output.exit = ExitCode::Partial;
+        } else if outcome.skipped.iter().any(|s| s.kind.is_conflict()) {
+            output.exit = ExitCode::Conflict;
+        }
+        Ok(output)
+    }
+    fn confirm_plan(
+        ctx: &Context,
+        engine: &SyncEngine,
+        opts: &PushOptions,
+    ) -> Result<Option<Output>> {
+        if !ctx.is_interactive() {
+            return Err(ConfedError::usage_with_hint(
+                "--interactive needs a terminal",
+                "drop --interactive, or use --dry-run to preview instead",
+            ));
+        }
+        let plan = engine.plan_push(ctx.workspace()?, opts)?;
+        if plan.is_empty() {
+            return Ok(Some(Output::new(
+                json!({"pushed": [], "created": [], "deleted": []}),
+                "Nothing to push.\n",
+            )));
+        }
+        for op in &plan.ops {
+            if ctx.global.yes {
+                continue;
+            }
+            let question = format!("{:?} {} ({})?", op.kind, op.path, op.ops.join(", "));
+            if !crate::prompt::confirm(&question, true)? {
+                return Ok(Some(Output::new(
+                    json!({"cancelled": true}),
+                    "Cancelled.\n",
+                )));
+            }
+        }
+        Ok(None)
+    }
+
+    fn render(style: &Style, dry_run: bool, outcome: &PushOutcome) -> String {
         let mut human = String::new();
-        if args.dry_run {
+        if dry_run {
             let _ = writeln!(human, "{}", style.dim("Dry run — nothing was uploaded."));
         }
         for page in &outcome.created {
@@ -430,6 +508,11 @@ pub mod push {
                 );
             }
         }
+        human.push_str(&totals(style, dry_run, outcome));
+        human
+    }
+
+    fn totals(style: &Style, dry_run: bool, outcome: &PushOutcome) -> String {
         let total = outcome.created.len() + outcome.pushed.len() + outcome.deleted.len();
         let files = outcome.attachments_uploaded.len() + outcome.attachments_deleted.len();
         let comment_work = outcome.comments_added.len()
@@ -442,49 +525,20 @@ pub mod push {
             && outcome.skipped.is_empty()
             && outcome.failed.is_empty()
         {
-            let _ = writeln!(human, "{}", style.green("Nothing to push."));
-        } else if !args.dry_run {
+            format!("{}\n", style.green("Nothing to push."))
+        } else if !dry_run {
             let attachments = if files > 0 {
                 format!(", {}", plural(files, "attachment", "attachments"))
             } else {
                 String::new()
             };
-            let _ = writeln!(
-                human,
-                "\n{} pushed{}.",
+            format!(
+                "\n{} pushed{}.\n",
                 plural(total, "page", "pages"),
                 attachments
-            );
+            )
+        } else {
+            String::new()
         }
-
-        let mut output = Output::from_result(&outcome, human).warn_all(outcome.warnings.clone());
-        if !args.dry_run {
-            output = output.warn_all(agent_docs::sync_rules_after(ctx.workspace()?));
-        }
-        if !outcome.cross_space.is_empty() {
-            // A move between spaces is not a push: refused, with the way to do it.
-            output = output.with_errors(
-                outcome
-                    .cross_space
-                    .iter()
-                    .map(|blocked| crate::output::ErrorEntry {
-                        code: ExitCode::State.name(),
-                        kind: None,
-                        message: format!("{}: {}", blocked.path, blocked.reason),
-                        hint: Some(
-                            "pages move between spaces only with `confed instance mv`, which \
-                             keeps both workspaces in step; restore the page's parent_id"
-                                .into(),
-                        ),
-                    })
-                    .collect(),
-            );
-            output.exit = ExitCode::State;
-        } else if !outcome.failed.is_empty() {
-            output.exit = ExitCode::Partial;
-        } else if outcome.skipped.iter().any(|s| s.kind.is_conflict()) {
-            output.exit = ExitCode::Conflict;
-        }
-        Ok(output)
     }
 }

@@ -1026,6 +1026,7 @@ fn check_anchor(
 fn posted_details(ctx: &Context, page_id: &str, ids: &[String]) -> Result<serde_json::Value> {
     let ws = ctx.workspace()?;
     let mut records = ws.state().page_comments(page_id)?;
+    // A comment may sit on another page than the one asked about (ADR-0021#d143)
     for page in ws.state().all_pages()? {
         if page.page_id != page_id {
             records.extend(ws.state().page_comments(&page.page_id)?);

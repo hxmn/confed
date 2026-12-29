@@ -1,5 +1,5 @@
-//! `confed diff` — base vs local by default, `--remote` against the server,
-//! `--storage` for the XHTML that push would upload.
+//! `confed diff` — the page files against their base by default, `--remote` against
+//! the server, `--storage` for the XHTML that push would upload.
 
 use crate::cli::DiffArgs;
 use crate::context::Context;
@@ -26,7 +26,6 @@ struct PageDiff {
     hunks: Vec<Hunk>,
     #[serde(skip_serializing_if = "Option::is_none")]
     frontmatter_changes: Option<serde_json::Value>,
-    /// What the server changed since the same base. Only filled by `--base`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     remote_hunks: Vec<Hunk>,
 }
@@ -43,15 +42,28 @@ struct DiffLine {
     text: String,
 }
 
+/// Compare the page files with their base, as last pulled. Needs no credential.
+///
+/// # Errors
+///
+/// `ConfedError::NotFound` when a path names no page, `ConfedError::Convert` when a
+/// page cannot be rendered, and as [`Context::workspace`].
 pub fn run(ctx: &mut Context, args: &DiffArgs) -> Result<Output> {
     let diffs = collect(ctx, args, false)?;
-    render(ctx, args, diffs)
+    Ok(render(ctx, args, &diffs))
 }
 
+/// Compare the page files with the server, fetching first: with `--remote`, its
+/// current pages, with `--version`, one old version of one page.
+///
+/// # Errors
+///
+/// As [`run`]; also `ConfedError::Usage` when `--version` does not get one page, and
+/// whatever the server answers.
 pub async fn run_remote(ctx: &mut Context, args: &DiffArgs) -> Result<Output> {
     if let Some(number) = args.version {
         let diffs = against_version(ctx, args, number).await?;
-        return render(ctx, args, diffs);
+        return Ok(render(ctx, args, &diffs));
     }
     let mut stale = Vec::new();
     if args.remote {
@@ -60,15 +72,14 @@ pub async fn run_remote(ctx: &mut Context, args: &DiffArgs) -> Result<Output> {
         let ws = ctx.workspace_mut()?;
         let _lock = ws.lock()?;
         stale = engine
-            .fetch(ws, &Default::default())
+            .fetch(ws, &confed_core::sync::FetchOptions::default())
             .await?
             .staleness_warnings();
     }
     let diffs = collect(ctx, args, args.remote)?;
-    Ok(render(ctx, args, diffs)?.warn_all(stale))
+    Ok(render(ctx, args, &diffs).warn_all(stale))
 }
 
-/// `diff <page> --version N`: the file against that version on the server.
 async fn against_version(ctx: &mut Context, args: &DiffArgs, number: u32) -> Result<Vec<PageDiff>> {
     let [page] = args.paths.as_slice() else {
         return Err(ConfedError::usage_with_hint(
@@ -144,50 +155,36 @@ fn collect(ctx: &Context, args: &DiffArgs, against_remote: bool) -> Result<Vec<P
             continue;
         };
 
-        // The same context the file on disk was rendered with. Anything less —
-        // no resolved people, no page links — re-renders the base differently
-        // and reports changes the user never made.
+        // Rendered as the file was, or changes nobody made would show (ADR-0021#d139)
         let convert_opts = confed_core::sync::page_convert_options(ws, &local.path)?;
 
-        // The file is what pull wrote: `status` calls it unchanged, and so
-        // does diff. Rendering the base again can come out differently — a
-        // table padded otherwise — and that is not a change anyone made.
+        // As pull wrote it: not to be rendered again, which may differ (ADR-0021#d139)
         if !against_remote && !args.base && local.file.matches_hash(&base_record.markdown_hash) {
             continue;
         }
 
-        let (left_label, left_text) = if against_remote {
+        let left_text = if against_remote {
             let Some(remote_page) = remote.iter().find(|r| r.page_id == page_id) else {
                 continue;
             };
             let storage = remote_page.storage_body.clone().unwrap_or_default();
-            ("remote", render_side(&storage, &convert_opts, args)?)
+            render_side(&storage, &convert_opts, args)?
         } else {
-            (
-                "base",
-                render_side(&base_record.storage_body, &convert_opts, args)?,
-            )
+            render_side(&base_record.storage_body, &convert_opts, args)?
         };
 
-        // --base adds what the *server* changed since the same base, so both
-        // sides of a divergence are visible next to each other.
-        let remote_hunks = if args.base {
-            match remote.iter().find(|r| r.page_id == page_id) {
-                Some(remote_page) => {
-                    let storage = remote_page.storage_body.clone().unwrap_or_default();
-                    let remote_text = render_side(&storage, &convert_opts, args)?;
-                    let base_text = render_side(&base_record.storage_body, &convert_opts, args)?;
-                    build_hunks(&TextDiff::from_lines(&base_text, &remote_text))
-                }
-                None => Vec::new(),
+        let on_server = remote.iter().find(|r| r.page_id == page_id);
+        let remote_hunks = match on_server.filter(|_| args.base) {
+            Some(remote_page) => {
+                let storage = remote_page.storage_body.clone().unwrap_or_default();
+                let remote_text = render_side(&storage, &convert_opts, args)?;
+                let base_text = render_side(&base_record.storage_body, &convert_opts, args)?;
+                build_hunks(&TextDiff::from_lines(&base_text, &remote_text))
             }
-        } else {
-            Vec::new()
+            None => Vec::new(),
         };
 
         let right_text = if args.storage {
-            // What push would actually upload, laid out as `storage.xml` is,
-            // so the diff is of the blocks that change, not of one long line.
             laid_out(&build_push_storage(
                 base_record,
                 &local.file.marked_body(),
@@ -224,54 +221,63 @@ fn collect(ctx: &Context, args: &DiffArgs, against_remote: bool) -> Result<Vec<P
             frontmatter_changes,
             remote_hunks,
         });
-        let _ = left_label;
     }
 
-    // Pages that exist on one side only, as `status` counts them: a file
-    // with no page yet is added, a tracked page whose file is gone deleted.
     if !against_remote {
-        for local in files
-            .iter()
-            .filter(|f| f.file.frontmatter.page_id().is_none())
-        {
-            if !in_scope(&scope, &local.path, "") {
-                continue;
-            }
-            out.push(one_sided(
-                local.path.clone(),
-                String::new(),
-                &local.file.frontmatter.title,
-                "",
-                &local.file.body,
-                "added",
-                args,
-            ));
-        }
-        for record in &base {
-            let tracked = files.iter().any(|f| {
-                f.file.frontmatter.page_id() == Some(record.page_id.as_str())
-                    || f.path == record.local_path
-            });
-            if tracked || !in_scope(&scope, &record.local_path, &record.page_id) {
-                continue;
-            }
-            let convert_opts = confed_core::sync::page_convert_options(ws, &record.local_path)?;
-            let base_text = render_side(&record.storage_body, &convert_opts, args)?;
-            out.push(one_sided(
-                record.local_path.clone(),
-                record.page_id.clone(),
-                &record.title,
-                &base_text,
-                "",
-                "deleted",
-                args,
-            ));
-        }
+        out.extend(one_sided_pages(ctx, args, &scope, &files, &base)?);
     }
     Ok(out)
 }
 
-/// A page on one side only: everything it has is an addition, or a deletion.
+fn one_sided_pages(
+    ctx: &Context,
+    args: &DiffArgs,
+    scope: &[String],
+    files: &[worktree::LocalFile],
+    base: &[PageRecord],
+) -> Result<Vec<PageDiff>> {
+    let ws = ctx.workspace()?;
+    let mut out = Vec::new();
+    for local in files
+        .iter()
+        .filter(|f| f.file.frontmatter.page_id().is_none())
+    {
+        if !in_scope(scope, &local.path, "") {
+            continue;
+        }
+        out.push(one_sided(
+            local.path.clone(),
+            String::new(),
+            &local.file.frontmatter.title,
+            "",
+            &local.file.body,
+            "added",
+            args,
+        ));
+    }
+    for record in base {
+        let tracked = files.iter().any(|f| {
+            f.file.frontmatter.page_id() == Some(record.page_id.as_str())
+                || f.path == record.local_path
+        });
+        if tracked || !in_scope(scope, &record.local_path, &record.page_id) {
+            continue;
+        }
+        let convert_opts = confed_core::sync::page_convert_options(ws, &record.local_path)?;
+        let base_text = render_side(&record.storage_body, &convert_opts, args)?;
+        out.push(one_sided(
+            record.local_path.clone(),
+            record.page_id.clone(),
+            &record.title,
+            &base_text,
+            "",
+            "deleted",
+            args,
+        ));
+    }
+    Ok(out)
+}
+
 fn one_sided(
     path: String,
     page_id: String,
@@ -307,8 +313,6 @@ fn render_side(storage: &str, opts: &ConvertOptions, args: &DiffArgs) -> Result<
     confed_core::sync::comparable_markdown(storage, opts)
 }
 
-/// Storage one block per line, ending in a newline, so two of them diff by
-/// block.
 fn laid_out(storage: &str) -> String {
     let mut text = confed_converter::pretty::format(storage);
     if !text.ends_with('\n') {
@@ -440,18 +444,18 @@ fn frontmatter_diff(base: &PageRecord, local: &worktree::LocalFile) -> Option<se
     (!changes.is_empty()).then_some(serde_json::Value::Object(changes))
 }
 
-fn render(ctx: &Context, args: &DiffArgs, diffs: Vec<PageDiff>) -> Result<Output> {
+fn render(ctx: &Context, args: &DiffArgs, diffs: &[PageDiff]) -> Output {
     let style = &ctx.style;
     let mut human = String::new();
 
     if diffs.is_empty() {
         human.push_str(&style.dim("No differences.\n"));
     } else if args.name_only {
-        for diff in &diffs {
+        for diff in diffs {
             let _ = writeln!(human, "{}", diff.path);
         }
     } else if args.stat {
-        for diff in &diffs {
+        for diff in diffs {
             let _ = writeln!(
                 human,
                 "{:<50} {} {}",
@@ -470,7 +474,7 @@ fn render(ctx: &Context, args: &DiffArgs, diffs: Vec<PageDiff>) -> Result<Output
             total_del
         );
     } else {
-        for diff in &diffs {
+        for diff in diffs {
             let _ = writeln!(
                 human,
                 "\n{}",
@@ -511,5 +515,5 @@ fn render(ctx: &Context, args: &DiffArgs, diffs: Vec<PageDiff>) -> Result<Output
     if args.exit_code && differences {
         output.exit = ExitCode::Differences;
     }
-    Ok(output)
+    output
 }

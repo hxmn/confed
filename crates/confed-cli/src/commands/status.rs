@@ -1,4 +1,4 @@
-//! `confed status` — a git-style summary, computed entirely from local state.
+//! `confed status` — a git-style summary, computed from local state.
 
 use crate::cli::StatusArgs;
 use crate::context::Context;
@@ -24,22 +24,22 @@ struct StatusEntry {
     moved_from: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tampered_fields: Vec<String>,
-    /// Inline comments drafted in the body or the sidecar, waiting for a push.
     #[serde(skip_serializing_if = "is_zero")]
     comment_drafts: usize,
-    /// Inline comments whose anchor text can no longer be found in the page.
     #[serde(skip_serializing_if = "is_zero")]
     orphaned_comments: usize,
-    /// Files in the page's sidecar a push would upload, replace or delete.
     #[serde(skip_serializing_if = "is_zero")]
     attachments_pending: usize,
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde calls skip_serializing_if with a reference"
+)]
 fn is_zero(n: &usize) -> bool {
     *n == 0
 }
 
-/// Comment work that is not page work: drafts to post, anchors that are lost.
 fn comment_counts(ws: &confed_core::workspace::Workspace, page: &PageStatus) -> (usize, usize) {
     let mut drafts = page.comment_drafts;
     let mut orphaned = 0;
@@ -68,8 +68,6 @@ fn comment_counts(ws: &confed_core::workspace::Workspace, page: &PageStatus) -> 
     (drafts, orphaned)
 }
 
-/// Attachment work that is not page work: files in the sidecar a push would
-/// upload, replace with a new version, or delete on the server.
 fn attachment_count(ws: &confed_core::workspace::Workspace, page: &PageStatus) -> usize {
     let (Some(page_id), false) = (&page.page_id, page.path.is_empty()) else {
         return 0;
@@ -80,35 +78,43 @@ fn attachment_count(ws: &confed_core::workspace::Workspace, page: &PageStatus) -
     let sidecar = ws.absolute(&confed_core::paths::sidecar_for(&page.path));
     let recorded = ws.state().page_attachments(page_id).unwrap_or_default();
     confed_core::attachments::unpushed_attachments(&sidecar, &recorded)
-        .map(|pending| pending.len())
-        .unwrap_or(0)
+        .map_or(0, |pending| pending.len())
 }
 
+/// Compare the page files with what was last pulled and fetched. Needs no
+/// credential.
+///
+/// # Errors
+///
+/// When there is no workspace or its state or files cannot be read.
 pub fn run(ctx: &mut Context, args: &StatusArgs) -> Result<Output> {
     let ws = ctx.workspace()?;
     let scan = worktree::scan(ws)?;
-    render(ctx, args, scan)
+    render(ctx, args, &scan)
 }
 
+/// [`run`], fetching first when `--fetch` is given.
+///
+/// # Errors
+///
+/// As [`run`], and whatever the server answers.
 pub async fn run_with_fetch(ctx: &mut Context, args: &StatusArgs) -> Result<Output> {
     let mut stale = Vec::new();
     if args.fetch {
         let client = ctx.build_client()?;
         let engine = ctx.engine(client)?;
         let ws = ctx.workspace_mut()?;
-        // A fetch writes the state: one at a time, as every command that does.
         let _lock = ws.lock()?;
         stale = engine
-            .fetch(ws, &Default::default())
+            .fetch(ws, &confed_core::sync::FetchOptions::default())
             .await?
             .staleness_warnings();
     }
     let scan = worktree::scan(ctx.workspace()?)?;
-    Ok(render(ctx, args, scan)?.warn_all(stale))
+    Ok(render(ctx, args, &scan)?.warn_all(stale))
 }
 
-fn render(ctx: &Context, args: &StatusArgs, scan: Scan) -> Result<Output> {
-    let style = &ctx.style;
+fn render(ctx: &Context, args: &StatusArgs, scan: &Scan) -> Result<Output> {
     let ws = ctx.workspace()?;
     let space = ws.space_key().unwrap_or_default();
     let last_fetch = ws.state().get_meta("last_fetch_at")?;
@@ -160,7 +166,7 @@ fn render(ctx: &Context, args: &StatusArgs, scan: Scan) -> Result<Output> {
             &space,
             last_fetch.as_deref(),
             clean,
-            &scan,
+            scan,
             &counts,
             &attachments,
         )
@@ -170,11 +176,11 @@ fn render(ctx: &Context, args: &StatusArgs, scan: Scan) -> Result<Output> {
     let human = if args.summary {
         render_summary(&result)
     } else if args.short {
-        render_short(&scan, &counts, &attachments)
+        render_short(scan, &counts, &attachments)
     } else {
         render_long(
             ctx,
-            &scan,
+            scan,
             &counts,
             &attachments,
             &space,
@@ -197,12 +203,9 @@ fn render(ctx: &Context, args: &StatusArgs, scan: Scan) -> Result<Output> {
     } else if args.exit_code && differences {
         output.exit = ExitCode::Differences;
     }
-    let _ = style;
     Ok(output)
 }
 
-/// `--summary`: how many pages are in each state, and which differ — what a
-/// script checks, without every page of the space.
 fn summarize(
     space: &str,
     last_fetch: Option<&str>,
@@ -240,7 +243,6 @@ fn summarize(
     })
 }
 
-/// One line: the space, whether it is clean, and its pages by state.
 fn render_summary(result: &serde_json::Value) -> String {
     let states = result["counts_by_state"]
         .as_object()
@@ -284,10 +286,10 @@ fn render_short(scan: &Scan, counts: &[(usize, usize)], attachments: &[usize]) -
         };
         let mut line = format!("{code} {}", display_path(page));
         if drafts > 0 {
-            line.push_str(&format!("  +{drafts} comment"));
+            let _ = write!(line, "  +{drafts} comment");
         }
         if files > 0 {
-            line.push_str(&format!("  +{files} attachment"));
+            let _ = write!(line, "  +{files} attachment");
         }
         let _ = writeln!(out, "{line}");
     }
@@ -297,6 +299,16 @@ fn render_short(scan: &Scan, counts: &[(usize, usize)], attachments: &[usize]) -
     out
 }
 
+type StateSection = (
+    PageState,
+    &'static str,
+    fn(&crate::output::Style, &str) -> String,
+);
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "the sections of one report, in the order they are printed"
+)]
 fn render_long(
     ctx: &Context,
     scan: &Scan,
@@ -318,14 +330,7 @@ fn render_long(
         }
     }
 
-    /// A status section: which state it lists, its heading, and how to color it.
-    type Section = (
-        PageState,
-        &'static str,
-        fn(&crate::output::Style, &str) -> String,
-    );
-
-    let sections: [Section; 8] = [
+    let sections: [StateSection; 8] = [
         (
             PageState::Conflicted,
             "Conflicted (resolve before pushing)",
@@ -368,8 +373,6 @@ fn render_long(
         }
     }
 
-    // A file moved by hand whose content is as it was: in no section above,
-    // but not where pull would put it.
     let moved: Vec<&PageStatus> = scan
         .pages
         .iter()
@@ -500,10 +503,8 @@ fn render_long(
         }
     }
 
-    if !any {
-        let _ = writeln!(out, "\n{}", style.green("Everything is in sync."));
-    } else {
-        let modified = scan
+    if any {
+        let outgoing = scan
             .pages
             .iter()
             .filter(|p| p.state.has_local_work())
@@ -518,10 +519,12 @@ fn render_long(
             "\n{}",
             style.dim(&format!(
                 "{} to push, {} to pull",
-                plural(modified, "page", "pages"),
+                plural(outgoing, "page", "pages"),
                 plural(incoming, "page", "pages")
             ))
         );
+    } else {
+        let _ = writeln!(out, "\n{}", style.green("Everything is in sync."));
     }
     out
 }
@@ -534,7 +537,6 @@ fn display_path(page: &PageStatus) -> String {
     }
 }
 
-/// Nudge when the local view of the server is old enough to mislead.
 fn stale_fetch_warning(last_fetch: Option<&str>) -> Option<String> {
     let last = last_fetch?;
     let then = chrono::DateTime::parse_from_rfc3339(last).ok()?;
