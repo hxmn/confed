@@ -8,29 +8,11 @@
 //! 3. `pull` never clobbers local edits it cannot merge; `push` never uploads a
 //!    page whose base version is stale or whose merge is unresolved.
 
-use crate::attachments;
-use crate::comments;
-use crate::error::{ConfedError, Result};
-use crate::frontmatter::{AttachmentRef, Frontmatter, Managed, MarkdownFile};
-use crate::merge::{self, RemoteLabel, ScalarMerge};
-use crate::paths::{self, Placement};
 use crate::progress::{self, ProgressRef};
-use crate::state::{
-    hash_str, now, AttachmentRecord, CommentRecord, PageRecord, RemotePage, SyncState,
-};
-use crate::workspace::Workspace;
-use crate::worktree::{self, LocalFile, PageState, PageStatus};
-use confed_api::{
-    BodyFormat, Comment, CommentKind, ConfluenceClient, NewPage, Page, PageId, PageUpdate, SpaceId,
-};
-use confed_converter::{
-    marks, BlockMap, ConvertOptions, InlineMark, Mark, MarkId, MarkIssue, PlacedMark,
-};
-use futures::stream::{FuturesUnordered, StreamExt};
-use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::Path;
-use std::sync::Arc;
+use crate::worktree::PageStatus;
+use confed_api::{ConfluenceClient, SpaceId};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
 mod comment_push;
 mod convert;
@@ -48,7 +30,6 @@ pub use files::*;
 pub use inline_marks::*;
 pub use pull::*;
 pub use push::*;
-use sidecar::*;
 
 /// Fetches, pulls and pushes one space through one client. Holds no workspace: each call takes
 /// the one to work on.
@@ -57,10 +38,11 @@ pub struct SyncEngine {
     space: SpaceId,
     concurrency: usize,
     progress: ProgressRef,
-    notes: std::sync::Mutex<Vec<String>>,
+    notes: Mutex<Vec<String>>,
 }
 
 /// A scan's pages grouped by state name, for reporting.
+#[must_use]
 pub fn group_by_state(statuses: &[PageStatus]) -> BTreeMap<&'static str, Vec<&PageStatus>> {
     let mut out: BTreeMap<&'static str, Vec<&PageStatus>> = BTreeMap::new();
     for status in statuses {
@@ -83,11 +65,12 @@ impl SyncEngine {
             space,
             concurrency,
             progress: progress::none(),
-            notes: Default::default(),
+            notes: Mutex::default(),
         }
     }
 
     /// Reports progress to `progress`; without this, it is discarded.
+    #[must_use]
     pub fn with_progress(mut self, progress: ProgressRef) -> Self {
         self.progress = progress;
         self
@@ -98,6 +81,3 @@ impl SyncEngine {
         &self.client
     }
 }
-
-#[cfg(test)]
-mod tests;

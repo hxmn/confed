@@ -1,4 +1,13 @@
-use super::*;
+use super::SyncEngine;
+use crate::error::{ConfedError, Result};
+use crate::pagestore::PageStore;
+use crate::state::{hash_str, now, AttachmentRecord, CommentRecord, RemotePage, StateDb};
+use crate::workspace::Workspace;
+use crate::{attachments, worktree};
+use confed_api::{BodyFormat, Comment, CommentKind, Page, PageId, PageSummary};
+use futures::stream::{FuturesUnordered, StreamExt};
+use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Workspace setting holding when the stored comments were last known to be current, as an RFC
 /// 3339 time. The next check for changed comments asks from here.
@@ -8,7 +17,7 @@ pub const COMMENTS_CHECKED_AT_KEY: &str = "comments_checked_at";
 pub const ATTACHMENTS_CHECKED_AT_KEY: &str = "attachments_checked_at";
 
 // Covers the server's search index catching up with an edit (ADR-0021#d81)
-pub(super) const CHECK_OVERLAP_MINUTES: u64 = 15;
+pub(super) const CHECK_OVERLAP_MINUTES: u32 = 15;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Extra {
@@ -40,7 +49,7 @@ pub(super) const CONTAINED_PAGES_KEY: &str = "contained_pages";
 /// # Errors
 ///
 /// The state database cannot be read.
-pub fn contained_pages(ws: &Workspace) -> Result<std::collections::HashSet<String>> {
+pub fn contained_pages(ws: &Workspace) -> Result<HashSet<String>> {
     Ok(ws
         .state()
         .get_meta(CONTAINED_PAGES_KEY)?
@@ -63,6 +72,17 @@ pub struct FetchOptions {
 }
 
 const MASS_DELETE_MIN: usize = 5;
+
+impl FetchOptions {
+    fn wants(&self, summary: &PageSummary) -> bool {
+        let named = self.pages.is_empty() || self.pages.contains(&summary.id.0);
+        let too_old = self
+            .since
+            .as_deref()
+            .is_some_and(|since| summary.updated_at.as_deref().is_some_and(|u| u < since));
+        named && !too_old
+    }
+}
 
 /// What a fetch did.
 #[derive(Clone, Debug, Default, Serialize)]
@@ -107,6 +127,7 @@ pub struct FetchOutcome {
 
 impl FetchOutcome {
     /// What to tell the user when the comment check failed.
+    #[must_use]
     pub fn comment_check_warning(&self) -> Option<String> {
         let reason = self.comment_check_failed.as_deref()?;
         Some(format!(
@@ -117,6 +138,7 @@ impl FetchOutcome {
     }
 
     /// What to tell the user when the attachment check failed.
+    #[must_use]
     pub fn attachment_check_warning(&self) -> Option<String> {
         let reason = self.attachment_check_failed.as_deref()?;
         Some(format!(
@@ -129,6 +151,7 @@ impl FetchOutcome {
     /// What a command that fetches before showing something must say, so that it does not pass
     /// for current: pages that could not be read, a fetch cut short, and
     /// [`Self::check_warnings`].
+    #[must_use]
     pub fn staleness_warnings(&self) -> Vec<String> {
         let mut out = Vec::new();
         if self.interrupted {
@@ -153,6 +176,7 @@ impl FetchOutcome {
 
     /// Warnings for whoever reports a fetch: the checks that failed, and pages under something
     /// confed does not sync.
+    #[must_use]
     pub fn check_warnings(&self) -> Vec<String> {
         let containers = (!self.under_containers.is_empty()).then(|| {
             let mut kinds: Vec<&str> = self
@@ -288,11 +312,7 @@ pub(super) struct ExtraCheck {
 }
 
 impl ExtraCheck {
-    pub(super) fn new(
-        extra: Extra,
-        state: &crate::state::StateDb,
-        cache: Option<&crate::pagestore::PageStore>,
-    ) -> Result<Self> {
+    pub(super) fn new(extra: Extra, state: &StateDb, cache: Option<&PageStore>) -> Result<Self> {
         let cached = cache.and_then(|c| match extra {
             Extra::Attachments => c.attachments_checked_at().ok().flatten(),
             Extra::Comments => c.comments_checked_at().ok().flatten(),
@@ -416,17 +436,17 @@ pub(super) fn trusted_mark(value: &str) -> Option<chrono::DateTime<chrono::Utc>>
     let mark = chrono::DateTime::parse_from_rfc3339(value)
         .ok()?
         .with_timezone(&chrono::Utc);
-    let drift = chrono::Duration::minutes(CHECK_OVERLAP_MINUTES as i64);
+    let drift = chrono::Duration::minutes(i64::from(CHECK_OVERLAP_MINUTES));
     (mark <= chrono::Utc::now() + drift).then_some(mark)
 }
 
 pub(super) fn minutes_since(mark: chrono::DateTime<chrono::Utc>) -> u64 {
-    let seconds = (chrono::Utc::now() - mark).num_seconds().max(0) as u64;
-    seconds.div_ceil(60)
+    let seconds = (chrono::Utc::now() - mark).num_seconds();
+    u64::try_from(seconds).unwrap_or(0).div_ceil(60)
 }
 
 pub(super) fn restore_extras(
-    state: &crate::state::StateDb,
+    state: &StateDb,
     page_id: &str,
     extras: &crate::pagestore::PageExtras,
 ) -> Result<()> {
@@ -456,6 +476,104 @@ pub(super) fn restore_extras(
     Ok(())
 }
 
+fn record_summary(
+    state: &StateDb,
+    cache: Option<&PageStore>,
+    summary: &PageSummary,
+    checks: &mut [ExtraCheck],
+    outcome: &mut FetchOutcome,
+) -> Result<()> {
+    let existing = state.get_remote(&summary.id.0)?;
+    let have_current_body = existing
+        .as_ref()
+        .is_some_and(|r| r.version == summary.version && r.storage_body.is_some());
+
+    let cached_body = if have_current_body {
+        None
+    } else {
+        cache
+            .as_ref()
+            .and_then(|c| c.body(&summary.id.0, summary.version).ok().flatten())
+    };
+    let needs_body = !have_current_body && cached_body.is_none();
+
+    state.upsert_remote(&RemotePage {
+        page_id: summary.id.0.clone(),
+        title: summary.title.clone(),
+        parent_id: summary.parent_id.as_ref().map(|p| p.0.clone()),
+        position: summary.position,
+        version: summary.version,
+        status: summary.status.as_str().to_string(),
+        // Cloud lists no labels; the stored ones stay (SPEC-0002#s29)
+        labels: summary
+            .labels
+            .clone()
+            .or_else(|| existing.as_ref().map(|r| r.labels.clone()))
+            .unwrap_or_default(),
+        author: summary.author.clone(),
+        created_at: summary.created_at.clone(),
+        updated_at: summary.updated_at.clone(),
+        storage_hash: cached_body.as_deref().map(hash_str),
+        storage_body: cached_body.clone(),
+        fetched_at: now(),
+        deleted: false,
+    })?;
+
+    if needs_body {
+        state.enqueue_fetch(&summary.id.0, &["body", "attachments", "comments"])?;
+        return Ok(());
+    }
+
+    let voucher = if cached_body.is_some() {
+        outcome.from_cache += 1;
+        let extras = cache
+            .as_ref()
+            .and_then(|c| c.extras(&summary.id.0, summary.version).ok().flatten());
+        match extras {
+            Some(extras) => {
+                let own_attachments = !state.page_attachments(&summary.id.0)?.is_empty();
+                let own_comments = !state.page_comments(&summary.id.0)?.is_empty();
+                restore_extras(state, &summary.id.0, &extras)?;
+                Voucher::Cache {
+                    own_attachments,
+                    own_comments,
+                }
+            }
+            None => Voucher::Nobody,
+        }
+    } else if existing.as_ref().is_some_and(|r| r.deleted) {
+        // The search for changes missed this page while it was gone (ADR-0021#d81)
+        Voucher::Nobody
+    } else {
+        Voucher::State
+    };
+    for check in checks {
+        check.place(&summary.id.0, &voucher);
+    }
+    outcome.unchanged += 1;
+    Ok(())
+}
+
+fn drop_vanished(
+    state: &StateDb,
+    live: &HashSet<String>,
+    outcome: &mut FetchOutcome,
+) -> Result<()> {
+    for remote in state.remote_index()? {
+        if !remote.deleted && !live.contains(&remote.page_id) {
+            state.mark_remote_deleted(&remote.page_id)?;
+            outcome.deleted_on_remote.push(remote.page_id);
+        }
+    }
+    // Work owed for a page that is gone would fail on every fetch (ADR-0021#d80)
+    for (id, _) in state.pending_fetches()? {
+        if !live.contains(&id) {
+            state.mark_fetch_done(&id)?;
+        }
+    }
+    Ok(())
+}
+
 impl SyncEngine {
     /// Refreshes the workspace's view of the server: the listing, bodies of changed pages,
     /// attachments and comments. Working files are untouched.
@@ -472,10 +590,9 @@ impl SyncEngine {
     async fn scoped_ids(
         &self,
         scope: &crate::workspace::Scope,
-        summaries: &[confed_api::PageSummary],
-    ) -> Result<std::collections::HashSet<String>> {
-        let mut keep: std::collections::HashSet<String> =
-            summaries.iter().map(|s| s.id.0.clone()).collect();
+        summaries: &[PageSummary],
+    ) -> Result<HashSet<String>> {
+        let mut keep: HashSet<String> = summaries.iter().map(|s| s.id.0.clone()).collect();
         if let Some(root) = &scope.root {
             let mut children: HashMap<String, Vec<String>> = HashMap::new();
             // Pages in a folder count as under whatever holds the folder (SPEC-0002#s35)
@@ -494,7 +611,7 @@ impl SyncEngine {
                     children.entry(parent).or_default().push(s.id.0.clone());
                 }
             }
-            let mut asked = std::collections::HashSet::new();
+            let mut asked = HashSet::new();
             while let Some((kind, container)) = containers.pop() {
                 if !asked.insert(container.clone()) {
                     continue;
@@ -519,7 +636,7 @@ impl SyncEngine {
                     ),
                 }
             }
-            let mut subtree = std::collections::HashSet::new();
+            let mut subtree = HashSet::new();
             let mut stack = vec![root.clone()];
             while let Some(id) = stack.pop() {
                 if subtree.insert(id.clone()) {
@@ -534,7 +651,7 @@ impl SyncEngine {
                 self.space.key,
                 label.replace('"', "\\\"")
             );
-            let labelled: std::collections::HashSet<String> = self
+            let labelled: HashSet<String> = self
                 .client
                 .search_cql(&cql, 100_000)
                 .await?
@@ -574,10 +691,6 @@ impl SyncEngine {
         for summary in &mut summaries {
             summary.author = author_name(ws, summary.author.take());
         }
-        outcome.under_containers = summaries
-            .iter()
-            .filter_map(|s| Some((s.title.clone(), s.container_parent.clone()?)))
-            .collect();
         // A page placed beside one of these would land in its container (SPEC-0002#s35)
         let contained: Vec<&str> = summaries
             .iter()
@@ -585,263 +698,29 @@ impl SyncEngine {
             .map(|s| s.id.0.as_str())
             .collect();
         state.set_meta(CONTAINED_PAGES_KEY, &serde_json::to_string(&contained)?)?;
-        let mut live: std::collections::HashSet<String> =
-            summaries.iter().map(|s| s.id.0.clone()).collect();
-        // The rest of the listing is neither stored nor taken for deleted (ADR-0021#d83)
-        let scope = ws.scope()?;
-        // A page that left the scope goes, rather than stay as a frozen copy (ADR-0021#d83)
-        let mut left_scope: Vec<String> = Vec::new();
-        if !scope.is_whole_space() {
-            let keep = self.scoped_ids(&scope, &summaries).await?;
-            left_scope = state
-                .remote_index()?
-                .into_iter()
-                .filter(|r| !r.deleted && live.contains(&r.page_id) && !keep.contains(&r.page_id))
-                .map(|r| r.page_id)
-                .collect();
-            summaries.retain(|s| keep.contains(&s.id.0));
-            outcome.under_containers = summaries
-                .iter()
-                .filter_map(|s| Some((s.title.clone(), s.container_parent.clone()?)))
-                .collect();
-        }
-
-        // A page missing from one listing may only have been skipped (SPEC-0002#s41)
-        let vanished: Vec<String> = state
-            .remote_index()?
-            .into_iter()
-            .filter(|r| !r.deleted && !live.contains(&r.page_id))
-            .map(|r| r.page_id)
+        let mut live: HashSet<String> = summaries.iter().map(|s| s.id.0.clone()).collect();
+        let left_scope = self.leave_scope(ws, &mut summaries, &live).await?;
+        outcome.under_containers = summaries
+            .iter()
+            .filter_map(|s| Some((s.title.clone(), s.container_parent.clone()?)))
             .collect();
-        let tracked = state.remote_index()?.iter().filter(|r| !r.deleted).count();
-        let mut gone_ids = Vec::new();
-        for page_id in vanished {
-            let gone = match self
-                .client
-                .get_page(&PageId::new(&page_id), BodyFormat::Storage)
-                .await
-            {
-                Ok(page) => {
-                    matches!(
-                        page.summary.status,
-                        confed_api::PageStatus::Trashed
-                            | confed_api::PageStatus::Deleted
-                            | confed_api::PageStatus::Archived
-                    ) || (!page.summary.space_key.is_empty()
-                        && page.summary.space_key != self.space.key)
-                }
-                Err(confed_api::ApiError::NotFound(_)) => true,
-                // Not known to be gone; the next fetch asks again (ADR-0021#d82)
-                Err(e) => {
-                    tracing::debug!(
-                        target: "confed::sync",
-                        page = %page_id, error = %e,
-                        "a page missing from the listing could not be looked up"
-                    );
-                    false
-                }
-            };
-            if gone {
-                gone_ids.push(page_id);
-            } else {
-                live.insert(page_id);
-            }
-        }
+        self.keep_unless_gone(state, &mut live, opts.allow_mass_delete)
+            .await?;
         for id in &left_scope {
             live.remove(id);
         }
-        // Most of a space gone is more likely another site or an outage (ADR-0021#d82)
-        if !opts.allow_mass_delete
-            && gone_ids.len() >= MASS_DELETE_MIN
-            && gone_ids.len() * 2 > tracked
-        {
-            return Err(ConfedError::refused(
-                "mass_delete",
-                crate::error::ExitCode::State,
-                format!(
-                    "the server says {} of the {tracked} pages of space {} are gone; nothing was \
-                     marked deleted",
-                    gone_ids.len(),
-                    self.space.key
-                ),
-                Some(
-                    "check the base URL and your permissions; if the pages really are gone, run \
-                     again with --allow-mass-delete"
-                        .into(),
-                ),
-            ));
-        }
 
         // One write, so a fetch stopped halfway leaves the previous listing whole (ADR-0021#d85)
-        let listed: Result<()> = state.atomically(|state| {
+        state.atomically(|state| {
             for summary in &summaries {
-                if !opts.pages.is_empty() && !opts.pages.contains(&summary.id.0) {
-                    continue;
+                if opts.wants(summary) {
+                    record_summary(state, cache.as_ref(), summary, &mut checks, &mut outcome)?;
                 }
-                if let Some(since) = &opts.since {
-                    if summary
-                        .updated_at
-                        .as_deref()
-                        .is_some_and(|u| u < since.as_str())
-                    {
-                        continue;
-                    }
-                }
+            }
+            drop_vanished(state, &live, &mut outcome)
+        })?;
 
-                let existing = state.get_remote(&summary.id.0)?;
-                let have_current_body = existing
-                    .as_ref()
-                    .is_some_and(|r| r.version == summary.version && r.storage_body.is_some());
-
-                let cached_body = if have_current_body {
-                    None
-                } else {
-                    cache
-                        .as_ref()
-                        .and_then(|c| c.body(&summary.id.0, summary.version).ok().flatten())
-                };
-                let needs_body = !have_current_body && cached_body.is_none();
-
-                state.upsert_remote(&RemotePage {
-                    page_id: summary.id.0.clone(),
-                    title: summary.title.clone(),
-                    parent_id: summary.parent_id.as_ref().map(|p| p.0.clone()),
-                    position: summary.position,
-                    version: summary.version,
-                    status: summary.status.as_str().to_string(),
-                    // Cloud lists no labels; the stored ones stay (SPEC-0002#s29)
-                    labels: summary
-                        .labels
-                        .clone()
-                        .or_else(|| existing.as_ref().map(|r| r.labels.clone()))
-                        .unwrap_or_default(),
-                    author: summary.author.clone(),
-                    created_at: summary.created_at.clone(),
-                    updated_at: summary.updated_at.clone(),
-                    storage_hash: cached_body.as_deref().map(hash_str),
-                    storage_body: cached_body.clone(),
-                    fetched_at: now(),
-                    deleted: false,
-                })?;
-
-                if needs_body {
-                    state.enqueue_fetch(&summary.id.0, &["body", "attachments", "comments"])?;
-                    continue;
-                }
-
-                let voucher = if cached_body.is_some() {
-                    outcome.from_cache += 1;
-                    let extras = cache
-                        .as_ref()
-                        .and_then(|c| c.extras(&summary.id.0, summary.version).ok().flatten());
-                    match extras {
-                        Some(extras) => {
-                            let own_attachments =
-                                !state.page_attachments(&summary.id.0)?.is_empty();
-                            let own_comments = !state.page_comments(&summary.id.0)?.is_empty();
-                            restore_extras(state, &summary.id.0, &extras)?;
-                            Voucher::Cache {
-                                own_attachments,
-                                own_comments,
-                            }
-                        }
-                        None => Voucher::Nobody,
-                    }
-                } else if existing.as_ref().is_some_and(|r| r.deleted) {
-                    // The search for changes missed this page while it was gone (ADR-0021#d81)
-                    Voucher::Nobody
-                } else {
-                    Voucher::State
-                };
-                for check in &mut checks {
-                    check.place(&summary.id.0, &voucher);
-                }
-                outcome.unchanged += 1;
-            }
-
-            for remote in state.remote_index()? {
-                if !remote.deleted && !live.contains(&remote.page_id) {
-                    state.mark_remote_deleted(&remote.page_id)?;
-                    outcome.deleted_on_remote.push(remote.page_id);
-                }
-            }
-            // Work owed for a page that is gone would fail on every fetch (ADR-0021#d80)
-            for (id, _) in state.pending_fetches()? {
-                if !live.contains(&id) {
-                    state.mark_fetch_done(&id)?;
-                }
-            }
-            Ok(())
-        });
-        listed?;
-
-        let whole_space = opts.pages.is_empty() && opts.since.is_none();
-        let mut reread: BTreeMap<String, Vec<&str>> = BTreeMap::new();
-        for check in &mut checks {
-            let extra = check.extra;
-            let mut again: BTreeSet<&String> = check.uncovered.iter().collect();
-            check.checked = whole_space;
-            if !opts.pages.is_empty() {
-                again.extend(&check.covered);
-            } else if let (true, Some(mark)) =
-                (whole_space && !check.covered.is_empty(), check.oldest_mark)
-            {
-                self.progress
-                    .stage(&format!("Checking {}", extra.name()), None);
-                let minutes = minutes_since(mark) + CHECK_OVERLAP_MINUTES;
-                let activity = match extra {
-                    Extra::Attachments => {
-                        self.client
-                            .recent_attachment_activity(&self.space, minutes)
-                            .await
-                    }
-                    Extra::Comments => {
-                        self.client
-                            .recent_comment_activity(&self.space, minutes)
-                            .await
-                    }
-                };
-                match activity {
-                    Ok(confed_api::ContentActivity::Pages(pages)) => {
-                        again.extend(
-                            check
-                                .covered
-                                .iter()
-                                .filter(|id| pages.iter().any(|p| p.0 == **id)),
-                        );
-                    }
-                    Ok(confed_api::ContentActivity::Unbounded) => again.extend(&check.covered),
-                    Err(e) => {
-                        check.checked = false;
-                        check.failed = Some(e.to_string());
-                    }
-                }
-            }
-            if !again.is_empty() && check.state_mark.is_none() && whole_space {
-                tracing::info!(
-                    target: "confed::sync",
-                    pages = again.len(),
-                    "reading every page's {} once: this workspace has not checked them before",
-                    extra.name()
-                );
-            }
-            for id in again {
-                reread.entry(id.clone()).or_default().push(extra.name());
-            }
-        }
-        let queued: HashMap<String, Vec<String>> = state.pending_fetches()?.into_iter().collect();
-        for (id, mut needs) in reread {
-            let owed = queued.get(&id).map(Vec::as_slice).unwrap_or_default();
-            if owed.iter().any(|n| n == "body") {
-                continue;
-            }
-            for need in owed {
-                if !needs.contains(&need.as_str()) {
-                    needs.push(need);
-                }
-            }
-            state.enqueue_fetch(&id, &needs)?;
-        }
+        self.queue_rereads(state, opts, &mut checks).await?;
         // The queue outlives an interrupted run, so the marks can move now (ADR-0021#d81)
         for check in checks.iter().filter(|c| c.checked) {
             state.set_meta(check.extra.mark_key(), &started)?;
@@ -902,6 +781,173 @@ impl SyncEngine {
         Ok((outcome, tally.read))
     }
 
+    // The rest of the listing is neither stored nor taken for deleted (ADR-0021#d83)
+    async fn leave_scope(
+        &self,
+        ws: &Workspace,
+        summaries: &mut Vec<PageSummary>,
+        live: &HashSet<String>,
+    ) -> Result<Vec<String>> {
+        let scope = ws.scope()?;
+        if scope.is_whole_space() {
+            return Ok(Vec::new());
+        }
+        let keep = self.scoped_ids(&scope, summaries).await?;
+        summaries.retain(|s| keep.contains(&s.id.0));
+        Ok(ws
+            .state()
+            .remote_index()?
+            .into_iter()
+            .filter(|r| !r.deleted && live.contains(&r.page_id) && !keep.contains(&r.page_id))
+            .map(|r| r.page_id)
+            .collect())
+    }
+
+    async fn keep_unless_gone(
+        &self,
+        state: &StateDb,
+        live: &mut HashSet<String>,
+        allow_mass_delete: bool,
+    ) -> Result<()> {
+        // A page missing from one listing may only have been skipped (SPEC-0002#s41)
+        let vanished: Vec<String> = state
+            .remote_index()?
+            .into_iter()
+            .filter(|r| !r.deleted && !live.contains(&r.page_id))
+            .map(|r| r.page_id)
+            .collect();
+        let tracked = state.remote_index()?.iter().filter(|r| !r.deleted).count();
+        let mut gone_ids = Vec::new();
+        for page_id in vanished {
+            let gone = match self
+                .client
+                .get_page(&PageId::new(&page_id), BodyFormat::Storage)
+                .await
+            {
+                Ok(page) => {
+                    matches!(
+                        page.summary.status,
+                        confed_api::PageStatus::Trashed
+                            | confed_api::PageStatus::Deleted
+                            | confed_api::PageStatus::Archived
+                    ) || (!page.summary.space_key.is_empty()
+                        && page.summary.space_key != self.space.key)
+                }
+                Err(confed_api::ApiError::NotFound(_)) => true,
+                // Not known to be gone; the next fetch asks again (ADR-0021#d82)
+                Err(e) => {
+                    tracing::debug!(
+                        target: "confed::sync",
+                        page = %page_id, error = %e,
+                        "a page missing from the listing could not be looked up"
+                    );
+                    false
+                }
+            };
+            if gone {
+                gone_ids.push(page_id);
+            } else {
+                live.insert(page_id);
+            }
+        }
+
+        // Most of a space gone is more likely another site or an outage (ADR-0021#d82)
+        if !allow_mass_delete && gone_ids.len() >= MASS_DELETE_MIN && gone_ids.len() * 2 > tracked {
+            return Err(ConfedError::refused(
+                "mass_delete",
+                crate::error::ExitCode::State,
+                format!(
+                    "the server says {} of the {tracked} pages of space {} are gone; nothing was \
+                     marked deleted",
+                    gone_ids.len(),
+                    self.space.key
+                ),
+                Some(
+                    "check the base URL and your permissions; if the pages really are gone, run \
+                     again with --allow-mass-delete"
+                        .into(),
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    async fn queue_rereads(
+        &self,
+        state: &StateDb,
+        opts: &FetchOptions,
+        checks: &mut [ExtraCheck],
+    ) -> Result<()> {
+        let whole_space = opts.pages.is_empty() && opts.since.is_none();
+        let mut reread: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+        for check in checks {
+            let extra = check.extra;
+            let mut again: BTreeSet<&String> = check.uncovered.iter().collect();
+            check.checked = whole_space;
+            if !opts.pages.is_empty() {
+                again.extend(&check.covered);
+            } else if let (true, Some(mark)) =
+                (whole_space && !check.covered.is_empty(), check.oldest_mark)
+            {
+                self.progress
+                    .stage(&format!("Checking {}", extra.name()), None);
+                let minutes = minutes_since(mark) + u64::from(CHECK_OVERLAP_MINUTES);
+                let activity = match extra {
+                    Extra::Attachments => {
+                        self.client
+                            .recent_attachment_activity(&self.space, minutes)
+                            .await
+                    }
+                    Extra::Comments => {
+                        self.client
+                            .recent_comment_activity(&self.space, minutes)
+                            .await
+                    }
+                };
+                match activity {
+                    Ok(confed_api::ContentActivity::Pages(pages)) => {
+                        again.extend(
+                            check
+                                .covered
+                                .iter()
+                                .filter(|id| pages.iter().any(|p| p.0 == **id)),
+                        );
+                    }
+                    Ok(confed_api::ContentActivity::Unbounded) => again.extend(&check.covered),
+                    Err(e) => {
+                        check.checked = false;
+                        check.failed = Some(e.to_string());
+                    }
+                }
+            }
+            if !again.is_empty() && check.state_mark.is_none() && whole_space {
+                tracing::info!(
+                    target: "confed::sync",
+                    pages = again.len(),
+                    "reading every page's {} once: this workspace has not checked them before",
+                    extra.name()
+                );
+            }
+            for id in again {
+                reread.entry(id.clone()).or_default().push(extra.name());
+            }
+        }
+        let queued: HashMap<String, Vec<String>> = state.pending_fetches()?.into_iter().collect();
+        for (id, mut needs) in reread {
+            let owed = queued.get(&id).map(Vec::as_slice).unwrap_or_default();
+            if owed.iter().any(|n| n == "body") {
+                continue;
+            }
+            for need in owed {
+                if !needs.contains(&need.as_str()) {
+                    needs.push(need);
+                }
+            }
+            state.enqueue_fetch(&id, &needs)?;
+        }
+        Ok(())
+    }
+
     // Fetched concurrently, written by one writer, a page at a time (ADR-0021#d85)
     pub(super) async fn run_fetches(
         &self,
@@ -929,7 +975,7 @@ impl SyncEngine {
                 Ok((id, Fetched::Page(fetched))) => {
                     let title = &fetched.page.summary.title;
                     self.progress.item(title);
-                    self.store_fetched(ws, &id, &fetched)?;
+                    Self::store_fetched(ws, &id, &fetched)?;
                     tally.fetched += 1;
                     match &fetched.attachments {
                         Ok(_) => tally.read.attachments.push(id.clone()),
@@ -965,51 +1011,7 @@ impl SyncEngine {
                 )) => {
                     let title = title_of(&id);
                     self.progress.item(&title);
-                    let began = ws.state().begin()?;
-                    let stored: Result<()> = (|| {
-                        let mut read: Vec<&str> = Vec::new();
-                        let mut failed = |error: String| {
-                            tally.failed.push(FailedPage {
-                                page_id: id.clone(),
-                                title: title.clone(),
-                                error,
-                                path: String::new(),
-                            });
-                        };
-                        match attachments {
-                            Some(Ok(listed)) => {
-                                if self.refresh_attachments(ws, &id, &listed)? {
-                                    tally.attachments_changed.push(id.clone());
-                                }
-                                tally.attachments_refreshed += 1;
-                                tally.read.attachments.push(id.clone());
-                                read.push(Extra::Attachments.name());
-                            }
-                            Some(Err(e)) => {
-                                failed(format!("its attachments could not be listed again: {e}"));
-                            }
-                            None => {}
-                        }
-                        match comments {
-                            Some(Ok(comments)) => {
-                                if self.store_comments(ws, &id, &comments, true)? {
-                                    tally.comments_changed.push(id.clone());
-                                }
-                                tally.comments_refreshed += 1;
-                                tally.read.comments.push(id.clone());
-                                read.push(Extra::Comments.name());
-                            }
-                            Some(Err(e)) => {
-                                failed(format!("its comments could not be read again: {e}"));
-                            }
-                            None => {}
-                        }
-                        // Whatever failed stays in the queue (ADR-0021#d80)
-                        ws.state().mark_fetched(&id, &read)?;
-                        Ok(())
-                    })();
-                    ws.state().finish(began, stored.is_ok())?;
-                    stored?;
+                    Self::store_extras(ws, &id, &title, attachments, comments, &mut tally)?;
                 }
                 Err((item, e)) => {
                     let title = title_of(&item.page_id);
@@ -1037,6 +1039,61 @@ impl SyncEngine {
             }
         }
         Ok(tally)
+    }
+
+    fn store_extras(
+        ws: &mut Workspace,
+        id: &str,
+        title: &str,
+        attachments: Option<Listed<confed_api::Attachment>>,
+        comments: Option<Listed<Comment>>,
+        tally: &mut FetchTally,
+    ) -> Result<()> {
+        let began = ws.state().begin()?;
+        let stored: Result<()> = (|| {
+            let mut read: Vec<&str> = Vec::new();
+            let mut failed = |error: String| {
+                tally.failed.push(FailedPage {
+                    page_id: id.to_string(),
+                    title: title.to_string(),
+                    error,
+                    path: String::new(),
+                });
+            };
+            match attachments {
+                Some(Ok(listed)) => {
+                    if Self::refresh_attachments(ws, id, &listed)? {
+                        tally.attachments_changed.push(id.to_string());
+                    }
+                    tally.attachments_refreshed += 1;
+                    tally.read.attachments.push(id.to_string());
+                    read.push(Extra::Attachments.name());
+                }
+                Some(Err(e)) => {
+                    failed(format!("its attachments could not be listed again: {e}"));
+                }
+                None => {}
+            }
+            match comments {
+                Some(Ok(comments)) => {
+                    if Self::store_comments(ws, id, &comments, true)? {
+                        tally.comments_changed.push(id.to_string());
+                    }
+                    tally.comments_refreshed += 1;
+                    tally.read.comments.push(id.to_string());
+                    read.push(Extra::Comments.name());
+                }
+                Some(Err(e)) => {
+                    failed(format!("its comments could not be read again: {e}"));
+                }
+                None => {}
+            }
+            // Whatever failed stays in the queue (ADR-0021#d80)
+            ws.state().mark_fetched(id, &read)?;
+            Ok(())
+        })();
+        ws.state().finish(began, stored.is_ok())?;
+        stored
     }
 
     pub(super) async fn author_named(
@@ -1164,17 +1221,11 @@ impl SyncEngine {
     }
 
     // A body never lands without the lists read with it (ADR-0021#d85)
-    pub(super) fn store_fetched(
-        &self,
-        ws: &mut Workspace,
-        id: &str,
-        fetched: &FetchedPage,
-    ) -> Result<()> {
-        ws.atomically(|ws| self.store_fetched_now(ws, id, fetched))
+    pub(super) fn store_fetched(ws: &mut Workspace, id: &str, fetched: &FetchedPage) -> Result<()> {
+        ws.atomically(|ws| Self::store_fetched_now(ws, id, fetched))
     }
 
     pub(super) fn store_fetched_now(
-        &self,
         ws: &mut Workspace,
         id: &str,
         fetched: &FetchedPage,
@@ -1208,13 +1259,13 @@ impl SyncEngine {
         let mut owed: Vec<&str> = Vec::new();
         match &fetched.attachments {
             Ok(attachments) => {
-                self.store_attachments(ws, id, attachments)?;
+                Self::store_attachments(ws, id, attachments)?;
             }
             Err(_) => owed.push(Extra::Attachments.name()),
         }
         match &fetched.comments {
             Ok(comments) => {
-                self.store_comments(ws, id, comments, false)?;
+                Self::store_comments(ws, id, comments, false)?;
             }
             Err(_) => owed.push(Extra::Comments.name()),
         }
@@ -1248,7 +1299,6 @@ impl SyncEngine {
 
     // The hash of the copy confed wrote stays with the name (ADR-0021#d91)
     pub(super) fn store_attachments(
-        &self,
         ws: &mut Workspace,
         id: &str,
         listed: &[confed_api::Attachment],
@@ -1326,12 +1376,11 @@ impl SyncEngine {
     }
 
     pub(super) fn refresh_attachments(
-        &self,
         ws: &mut Workspace,
         id: &str,
         listed: &[confed_api::Attachment],
     ) -> Result<bool> {
-        let changed = self.store_attachments(ws, id, listed)?;
+        let changed = Self::store_attachments(ws, id, listed)?;
         if let (Ok(cache), Some(remote)) = (ws.page_store(), ws.state().get_remote(id)?) {
             cache.refresh_attachments(id, remote.version, &serde_json::to_string(listed)?)?;
         }
@@ -1340,7 +1389,6 @@ impl SyncEngine {
 
     // With the body unmoved, where confed placed each anchor still holds (ADR-0021#d93)
     pub(super) fn store_comments(
-        &self,
         ws: &mut Workspace,
         id: &str,
         comments: &[Comment],
@@ -1410,8 +1458,8 @@ impl SyncEngine {
             .get_page(page_id)?
             .ok_or_else(|| ConfedError::NotFound(format!("no page {page_id} in this workspace")))?;
         let comments = self.client.list_comments(&PageId::new(page_id)).await?;
-        self.store_comments(ws, page_id, &comments, true)?;
-        self.write_comments_sidecar(ws, page_id, &record.title, &record.local_path, true)
+        Self::store_comments(ws, page_id, &comments, true)?;
+        Self::write_comments_sidecar(ws, page_id, &record.title, &record.local_path, true)
     }
 
     // A mention that cannot be resolved keeps its markup, which loses nothing (ADR-0021#d90)
@@ -1473,5 +1521,28 @@ impl SyncEngine {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pages_under_a_folder_are_named_in_a_warning() {
+        let outcome = FetchOutcome {
+            under_containers: vec![
+                ("Notes".into(), "folder".into()),
+                ("Plan".into(), "whiteboard".into()),
+            ],
+            ..Default::default()
+        };
+        let warnings = outcome.check_warnings();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].contains("2 pages") && warnings[0].contains("folder or whiteboard"),
+            "{warnings:?}"
+        );
+        assert!(warnings[0].contains("Notes, Plan"), "{warnings:?}");
     }
 }

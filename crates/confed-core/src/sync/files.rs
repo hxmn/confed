@@ -1,12 +1,11 @@
-use super::*;
+use crate::error::{ConfedError, Result};
+use std::path::Path;
 
 /// Removes `dir` and each parent above it while they are empty, stopping at the workspace root.
 pub fn prune_empty_dirs(root: &Path, dir: &Path) {
     let mut current = dir.to_path_buf();
     while current.starts_with(root) && current != root {
-        let empty = std::fs::read_dir(&current)
-            .map(|mut d| d.next().is_none())
-            .unwrap_or(false);
+        let empty = std::fs::read_dir(&current).is_ok_and(|mut d| d.next().is_none());
         if !empty || std::fs::remove_dir(&current).is_err() {
             break;
         }
@@ -23,6 +22,7 @@ pub fn prune_empty_dirs(root: &Path, dir: &Path) {
 /// Anything else names a page or a folder, and selects it with everything beneath: `Handbook`,
 /// `Handbook/` and `Handbook.md` all select `Handbook.md` and `Handbook/…`. `.` and an empty
 /// argument select every page.
+#[must_use]
 pub fn path_matches(pattern: &str, path: &str) -> bool {
     if pattern == path {
         return true;
@@ -40,6 +40,10 @@ pub fn path_matches(pattern: &str, path: &str) -> bool {
 
 /// The scope arguments that select none of `pages` (page id, file path). A command that takes a
 /// scope refuses them rather than silently doing nothing.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "callers build the iterator for this call and have no use for it afterwards"
+)]
 pub fn unmatched_scope<'a, 'p>(
     scope: &'a [String],
     pages: impl IntoIterator<Item = (&'p str, &'p str)> + Clone,
@@ -56,6 +60,7 @@ pub fn unmatched_scope<'a, 'p>(
 }
 
 /// The error for scope arguments that matched nothing: exit 6, naming them.
+#[must_use]
 pub fn no_page_matches(unmatched: &[&str]) -> ConfedError {
     let names: Vec<String> = unmatched.iter().map(|s| format!("\"{s}\"")).collect();
     ConfedError::refused(
@@ -130,6 +135,70 @@ pub fn sync_dir(dir: Option<&Path>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scope_patterns_select_paths_and_subtrees() {
+        assert!(path_matches(
+            "Handbook/Onboarding.md",
+            "Handbook/Onboarding.md"
+        ));
+        assert!(path_matches("Handbook/**", "Handbook/Onboarding.md"));
+        assert!(path_matches("Handbook/**", "Handbook/Deep/Nested.md"));
+        assert!(path_matches("*.md", "Root.md"));
+        assert!(!path_matches("Other/**", "Handbook/Onboarding.md"));
+    }
+
+    #[test]
+    fn a_folder_or_a_page_selects_its_subtree() {
+        for folder in ["Team Handbook", "Team Handbook/", "Team Handbook.md"] {
+            assert!(path_matches(folder, "Team Handbook.md"), "{folder}");
+            assert!(
+                path_matches(folder, "Team Handbook/Onboarding.md"),
+                "{folder}"
+            );
+            assert!(
+                path_matches(folder, "Team Handbook/Onboarding/Week One.md"),
+                "{folder}"
+            );
+            assert!(!path_matches(folder, "Team Handbook 2.md"), "{folder}");
+            assert!(!path_matches(folder, "Team Handbook 2/Plan.md"), "{folder}");
+        }
+        assert!(path_matches("docs/", "docs/Style guide.md"));
+        assert!(path_matches(".", "Anything.md"));
+        assert!(path_matches("", "Anything.md"));
+    }
+
+    #[test]
+    fn a_scope_argument_that_selects_nothing_is_named() {
+        let pages = [
+            ("1001", "Team Handbook.md"),
+            ("1002", "Team Handbook/Onboarding.md"),
+        ];
+        let scope: Vec<String> = ["Team Handbook", "1002", "nosuch.md"]
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(unmatched_scope(&scope, pages), ["nosuch.md"]);
+        assert_eq!(
+            no_page_matches(&["nosuch.md"]).exit_code(),
+            crate::error::ExitCode::NotFound
+        );
+    }
+
+    #[test]
+    fn atomic_writes_leave_no_temp_file_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested/Page.md");
+        write_atomic(&path, "hello\n").unwrap();
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "hello\n");
+        let leftovers: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .filter_map(std::result::Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().contains("confed-tmp"))
+            .collect();
+        assert!(leftovers.is_empty());
+    }
 
     #[test]
     fn an_atomic_write_replaces_the_file_whole() {

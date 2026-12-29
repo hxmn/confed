@@ -1,4 +1,12 @@
-use super::*;
+use super::inline_marks::inline_marks_for;
+use crate::error::Result;
+use crate::paths;
+use crate::state::hash_str;
+use crate::workspace::Workspace;
+use confed_converter::{marks, ConvertOptions};
+use std::collections::HashMap;
+use std::hash::BuildHasher;
+use std::sync::Arc;
 
 /// How a comment on the page at `page_path` is converted: in the page's context, so mentions
 /// and page links work in it as they do in the page.
@@ -149,6 +157,7 @@ impl ConvertContext {
 
     /// Options for the page whose file is `path`, which can link to the pages in `links` (page
     /// id to file path).
+    #[must_use]
     pub fn options(&self, path: &str, links: &HashMap<String, String>) -> ConvertOptions {
         let mut page_links = confed_converter::PageLinks {
             by_id: links
@@ -198,7 +207,11 @@ impl Rendering {
 /// Fingerprint of everything a page's Markdown is rendered from: the converter's version, the
 /// storage and the names of the people it mentions. A page whose stored key differs needs
 /// rendering again.
-pub fn render_key(storage: &str, users: &HashMap<String, confed_converter::UserLink>) -> String {
+#[must_use]
+pub fn render_key<S: BuildHasher>(
+    storage: &str,
+    users: &HashMap<String, confed_converter::UserLink, S>,
+) -> String {
     let mut parts = vec![format!("converter={}", confed_converter::CONVERTER_VERSION)];
     let mut mentioned: Vec<String> = confed_converter::user_references(storage)
         .into_iter()
@@ -210,4 +223,75 @@ pub fn render_key(storage: &str, users: &HashMap<String, confed_converter::UserL
     mentioned.sort();
     parts.extend(mentioned);
     hash_str(&parts.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{now, PageRecord, SyncState};
+
+    #[test]
+    fn the_conversion_context_is_rebuilt_when_its_index_moves() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(dir.path()).unwrap();
+        let record = |id: &str, title: &str, path: &str| PageRecord {
+            page_id: id.into(),
+            title: title.into(),
+            slug: title.into(),
+            local_path: path.into(),
+            parent_id: None,
+            position: None,
+            version: 1,
+            status: "current".into(),
+            labels: Vec::new(),
+            author: None,
+            created_at: None,
+            updated_at: None,
+            storage_body: "<p>x</p>".into(),
+            storage_hash: hash_str("<p>x</p>"),
+            markdown_hash: String::new(),
+            block_map: None,
+            sync_state: SyncState::Clean,
+            synced_at: now(),
+            render_key: String::new(),
+        };
+        ws.state()
+            .upsert_page(&record("1001", "Team Handbook", "Team Handbook.md"))
+            .unwrap();
+        let opts = page_convert_options(&ws, "Team Handbook.md").unwrap();
+        assert_eq!(
+            opts.page_titles.get("1001").map(String::as_str),
+            Some("Team Handbook")
+        );
+
+        let before = ws.state().index_generation();
+        let mut bumped = record("1001", "Team Handbook", "Team Handbook.md");
+        bumped.version = 2;
+        ws.state().upsert_page(&bumped).unwrap();
+        assert_eq!(ws.state().index_generation(), before);
+
+        ws.state()
+            .upsert_page(&record("1001", "Onboarding", "Onboarding.md"))
+            .unwrap();
+        ws.state()
+            .upsert_page(&record("1002", "Фраза", "Фраза.md"))
+            .unwrap();
+        let opts = page_convert_options(&ws, "Onboarding.md").unwrap();
+        assert_eq!(
+            opts.page_titles.get("1001").map(String::as_str),
+            Some("Onboarding")
+        );
+        assert_eq!(
+            opts.page_links.by_id.get("1002").map(String::as_str),
+            Some("Фраза.md")
+        );
+
+        ws.state().set_meta("space_key", "ENG").unwrap();
+        assert_eq!(
+            page_convert_options(&ws, "Onboarding.md")
+                .unwrap()
+                .space_key,
+            "ENG"
+        );
+    }
 }

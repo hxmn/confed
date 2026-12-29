@@ -1,8 +1,39 @@
-use super::*;
+use super::comment_push::{pending_comment_work, sidecar_is_current};
+use super::convert::{
+    comment_convert_options, page_convert_options, render_key, ConvertContext, Rendering,
+};
+use super::fetch::{Extra, ExtrasRead, FetchOptions, FetchWork};
+use super::files::{
+    no_page_matches, path_matches, prune_empty_dirs, storage_file_text, unmatched_scope,
+    write_atomic,
+};
+use super::inline_marks::{inline_marks_for, sync_marks};
+use super::sidecar::{
+    listed_attachments, missing_comment_attachments, needs_download, same_refs, would_download,
+    write_attachment_refs, AttachmentSync,
+};
+use super::SyncEngine;
+use crate::error::{ConfedError, Result};
+use crate::frontmatter::{Frontmatter, Managed, MarkdownFile};
+use crate::merge::{RemoteLabel, ScalarMerge};
+use crate::paths::Placement;
+use crate::state::{hash_str, now, CommentRecord, PageRecord, RemotePage, SyncState};
+use crate::workspace::Workspace;
+use crate::worktree::{LocalFile, PageState, PageStatus};
+use crate::{attachments, comments, merge, paths, worktree};
+use confed_api::PageId;
+use confed_converter::{marks, BlockMap};
+use serde::Serialize;
+use std::collections::HashMap;
+use std::path::Path;
 
 /// What a pull covers and how much local work it may touch. The default leaves attachments and
 /// comments alone; see [`PullOptions::everything`].
 #[derive(Clone, Debug, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is one independent flag of `confed pull`"
+)]
 pub struct PullOptions {
     /// Path globs, page files, folders or page ids to pull; empty means every page.
     pub scope: Vec<String>,
@@ -33,12 +64,17 @@ pub struct PullOptions {
 
 impl PullOptions {
     /// A pull of the whole space with attachments and comments.
+    #[must_use]
     pub fn everything() -> Self {
         Self {
             with_attachments: true,
             with_comments: true,
             ..Default::default()
         }
+    }
+
+    fn discards(&self) -> bool {
+        self.force || self.reset
     }
 }
 
@@ -83,6 +119,7 @@ pub struct PullOutcome {
 
 impl PullOutcome {
     /// Whether no page changed. Attachments, skipped pages and warnings do not count.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.created.is_empty()
             && self.updated.is_empty()
@@ -170,6 +207,7 @@ pub enum Blocked {
 
 impl Blocked {
     /// Whether this is a version conflict, which `pull` and then `push` fix (exit 4).
+    #[must_use]
     pub fn is_conflict(self) -> bool {
         matches!(self, Blocked::Conflicted | Blocked::Stale)
     }
@@ -194,6 +232,45 @@ pub(super) struct PullView<'a> {
     pub(super) claimed: Vec<&'a str>,
     pub(super) claimed_sidecars: Vec<&'a str>,
     pub(super) insist: bool,
+}
+
+impl<'a> PullView<'a> {
+    fn new(
+        files: &'a [LocalFile],
+        base: &'a [PageRecord],
+        remote: &'a [RemotePage],
+        statuses: &'a [PageStatus],
+        placements: &'a HashMap<String, Placement>,
+        render: &'a Rendering,
+        opts: &PullOptions,
+    ) -> Self {
+        Self {
+            remote,
+            base,
+            placements,
+            render,
+            files_by_id: files
+                .iter()
+                .filter_map(|f| f.file.frontmatter.page_id().map(|id| (id, f)))
+                .collect(),
+            base_by_id: base.iter().map(|p| (p.page_id.as_str(), p)).collect(),
+            status_by_id: statuses
+                .iter()
+                .rev()
+                .filter_map(|s| Some((s.page_id.as_deref()?, s)))
+                .collect(),
+            // Two pages can swap titles: one's old path is the other's new one (ADR-0021#d89)
+            claimed: placements.values().map(|p| p.path.as_str()).collect(),
+            claimed_sidecars: placements.values().map(|p| p.sidecar.as_str()).collect(),
+            insist: !opts.scope.is_empty() || opts.discards(),
+        }
+    }
+
+    fn is_dirty(&self, page_id: &str) -> bool {
+        self.status_by_id
+            .get(page_id)
+            .is_some_and(|s| s.local_dirty)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -237,6 +314,7 @@ fn render_comment_bodies(
 
 /// The error for pages a pull left alone to keep their local work: names each with the reason,
 /// and the ways out.
+#[must_use]
 pub fn blocked_error(blocked: &[BlockedPage]) -> ConfedError {
     let named: Vec<String> = blocked
         .iter()
@@ -254,6 +332,7 @@ pub fn blocked_error(blocked: &[BlockedPage]) -> ConfedError {
 }
 
 /// What to suggest about pages a pull left alone.
+#[must_use]
 pub fn blocked_hint(blocked: &[BlockedPage]) -> String {
     if blocked.iter().any(|b| b.reason.contains("on the server")) {
         "a page removed on the server has nothing to push to: `confed pull --force <path>` drops \
@@ -265,6 +344,35 @@ pub fn blocked_hint(blocked: &[BlockedPage]) -> String {
         "review with `confed diff`, then push your changes first, or re-run with --force \
          (or `confed pull --force <path>`) to discard local edits"
             .to_string()
+    }
+}
+
+fn check_scope(
+    scope: &[String],
+    placements: &HashMap<String, Placement>,
+    base: &[PageRecord],
+    remote: &[RemotePage],
+) -> Result<()> {
+    let paths: Vec<String> = scope
+        .iter()
+        .filter(|s| !s.chars().all(|c| c.is_ascii_digit()))
+        .cloned()
+        .collect();
+    let unmatched = unmatched_scope(
+        &paths,
+        placements
+            .iter()
+            .map(|(id, p)| (id.as_str(), p.path.as_str()))
+            .chain(
+                base.iter()
+                    .map(|b| (b.page_id.as_str(), b.local_path.as_str())),
+            )
+            .chain(remote.iter().map(|r| (r.page_id.as_str(), ""))),
+    );
+    if unmatched.is_empty() {
+        Ok(())
+    } else {
+        Err(no_page_matches(&unmatched))
     }
 }
 
@@ -351,7 +459,7 @@ pub(super) fn decide_pull(
         PageState::RemoteNew => PullAction::Create,
         // Without a base nothing tells whether the file holds unpushed work (ADR-0021#d86)
         PageState::Untracked => {
-            if opts.force || opts.reset {
+            if opts.discards() {
                 PullAction::Overwrite
             } else {
                 PullAction::Blocked(
@@ -363,9 +471,9 @@ pub(super) fn decide_pull(
         }
         PageState::Behind => PullAction::Overwrite,
         // Merged again, the markers would pass for local text (ADR-0021#d88)
-        PageState::Conflicted if !(opts.force || opts.reset) => PullAction::Nothing,
+        PageState::Conflicted if !opts.discards() => PullAction::Nothing,
         PageState::Diverged | PageState::Conflicted => {
-            if opts.force || opts.reset {
+            if opts.discards() {
                 PullAction::Overwrite
             } else if opts.no_merge {
                 PullAction::Blocked("local edits and remote edits (merging disabled)".into())
@@ -373,9 +481,8 @@ pub(super) fn decide_pull(
                 PullAction::Merge
             }
         }
-        PageState::Modified => PullAction::Nothing,
         PageState::LocalDeleted => {
-            if opts.force || opts.reset {
+            if opts.discards() {
                 PullAction::Create
             } else {
                 PullAction::Nothing
@@ -415,6 +522,16 @@ pub(super) fn move_sidecar(old: &Path, new: &Path) {
     let _ = std::fs::remove_dir(old);
 }
 
+fn remove_old_file(ws: &Workspace, view: &PullView<'_>, old: &str) {
+    let left = ws.absolute(old);
+    if !view.claimed.contains(&old) && left.exists() {
+        let _ = std::fs::remove_file(&left);
+    }
+    if let Some(parent) = left.parent() {
+        prune_empty_dirs(ws.root(), parent);
+    }
+}
+
 impl SyncEngine {
     /// Brings working files in line with the server: fetches unless told not to, then writes,
     /// merges, moves or deletes each page in scope, and its sidecar.
@@ -437,13 +554,13 @@ impl SyncEngine {
         }
 
         let (files, _) = worktree::read_working_files(ws)?;
-        self.reconcile_paths(ws, &files)?;
-        if !opts.dry_run && !(opts.force || opts.reset) {
+        Self::reconcile_paths(ws, &files)?;
+        if !opts.dry_run && !opts.discards() {
             outcome.adopted = self.adopt_untracked(ws, &files).await?;
         }
         let base = ws.state().all_pages()?;
         let mut remote = ws.state().all_remote()?;
-        let placements = self.plan_placements(&remote, &base);
+        let placements = Self::plan_placements(&remote, &base);
         let followed;
         let opts = match by_current_paths(&opts.scope, &base, &placements) {
             Some(scope) => {
@@ -456,11 +573,11 @@ impl SyncEngine {
             None => opts,
         };
         // A label changes without a new version, so no listing shows it (SPEC-0002#s29)
-        if (!opts.scope.is_empty() || opts.force || opts.reset) && !opts.no_fetch {
+        if (!opts.scope.is_empty() || opts.discards()) && !opts.no_fetch {
             let ids: Vec<String> = remote
                 .iter()
                 .filter(|r| !r.deleted && r.storage_body.is_some())
-                .filter(|r| self.in_scope(&opts.scope, &placements, &r.page_id))
+                .filter(|r| Self::in_scope(&opts.scope, &placements, &r.page_id))
                 .map(|r| r.page_id.clone())
                 .collect();
             outcome
@@ -469,52 +586,22 @@ impl SyncEngine {
             remote = ws.state().all_remote()?;
         }
         let statuses = worktree::compute_status(&files, &base, &remote);
-        let paths: Vec<String> = opts
-            .scope
-            .iter()
-            .filter(|s| !s.chars().all(|c| c.is_ascii_digit()))
-            .cloned()
-            .collect();
-        let unmatched = unmatched_scope(
-            &paths,
-            placements
-                .iter()
-                .map(|(id, p)| (id.as_str(), p.path.as_str()))
-                .chain(
-                    base.iter()
-                        .map(|b| (b.page_id.as_str(), b.local_path.as_str())),
-                )
-                .chain(remote.iter().map(|r| (r.page_id.as_str(), ""))),
-        );
-        if !unmatched.is_empty() {
-            return Err(no_page_matches(&unmatched));
-        }
+        check_scope(&opts.scope, &placements, &base, &remote)?;
         let render = Rendering {
             links: link_map(&placements),
             ctx: ConvertContext::load(ws)?,
         };
-        let view = PullView {
-            remote: &remote,
-            base: &base,
-            placements: &placements,
-            render: &render,
-            files_by_id: files
-                .iter()
-                .filter_map(|f| f.file.frontmatter.page_id().map(|id| (id, f)))
-                .collect(),
-            base_by_id: base.iter().map(|p| (p.page_id.as_str(), p)).collect(),
-            status_by_id: statuses
-                .iter()
-                .rev()
-                .filter_map(|s| Some((s.page_id.as_deref()?, s)))
-                .collect(),
-            // Two pages can swap titles: one's old path is the other's new one (ADR-0021#d89)
-            claimed: placements.values().map(|p| p.path.as_str()).collect(),
-            claimed_sidecars: placements.values().map(|p| p.sidecar.as_str()).collect(),
-            insist: !opts.scope.is_empty() || opts.force || opts.reset,
-        };
+        let view = PullView::new(
+            &files,
+            &base,
+            &remote,
+            &statuses,
+            &placements,
+            &render,
+            opts,
+        );
 
-        let plan = self.plan_pull(ws, opts, &view, &mut outcome)?;
+        let plan = Self::plan_pull(ws, opts, &view, &mut outcome)?;
 
         if view.insist {
             self.reread_extras(ws, opts, &view, &read, &mut outcome)
@@ -545,44 +632,10 @@ impl SyncEngine {
                 .await?;
         }
         if !outcome.interrupted {
-            self.warn_missing_comment_attachments(ws, opts, &view, &mut outcome)?;
+            Self::warn_missing_comment_attachments(ws, opts, &view, &mut outcome)?;
         }
-        // Listed, or a pull after a conflict would read as clean (ADR-0021#d88)
         if !opts.reset {
-            for status in view
-                .status_by_id
-                .values()
-                .filter(|s| s.state == PageState::Conflicted)
-            {
-                let Some(page_id) = status.page_id.as_deref() else {
-                    continue;
-                };
-                let listed = outcome.conflicted.iter().any(|c| c.page_id == page_id)
-                    || outcome
-                        .merged
-                        .iter()
-                        .chain(&outcome.updated)
-                        .any(|c| c.page_id == page_id);
-                if listed || !self.in_scope(&opts.scope, view.placements, page_id) {
-                    continue;
-                }
-                let still = ws
-                    .state()
-                    .get_page(page_id)?
-                    .is_some_and(|b| b.sync_state == SyncState::Conflicted);
-                if still {
-                    outcome.conflicted.push(PageChange {
-                        page_id: page_id.to_string(),
-                        path: status.path.clone(),
-                        title: status.title.clone(),
-                        from_version: status.base_version,
-                        to_version: status.base_version,
-                        ops: vec!["unresolved".to_string()],
-                        parent: None,
-                    });
-                }
-            }
-            outcome.conflicted.sort_by(|a, b| a.path.cmp(&b.path));
+            Self::list_unresolved(ws, opts, &view, &mut outcome)?;
         }
         outcome.warnings.extend(self.take_notes());
 
@@ -591,6 +644,50 @@ impl SyncEngine {
             return Err(blocked_error(&outcome.skipped_dirty));
         }
         Ok(outcome)
+    }
+
+    // Listed, or a pull after a conflict would read as clean (ADR-0021#d88)
+    fn list_unresolved(
+        ws: &Workspace,
+        opts: &PullOptions,
+        view: &PullView<'_>,
+        outcome: &mut PullOutcome,
+    ) -> Result<()> {
+        for status in view
+            .status_by_id
+            .values()
+            .filter(|s| s.state == PageState::Conflicted)
+        {
+            let Some(page_id) = status.page_id.as_deref() else {
+                continue;
+            };
+            let listed = outcome.conflicted.iter().any(|c| c.page_id == page_id)
+                || outcome
+                    .merged
+                    .iter()
+                    .chain(&outcome.updated)
+                    .any(|c| c.page_id == page_id);
+            if listed || !Self::in_scope(&opts.scope, view.placements, page_id) {
+                continue;
+            }
+            let still = ws
+                .state()
+                .get_page(page_id)?
+                .is_some_and(|b| b.sync_state == SyncState::Conflicted);
+            if still {
+                outcome.conflicted.push(PageChange {
+                    page_id: page_id.to_string(),
+                    path: status.path.clone(),
+                    title: status.title.clone(),
+                    from_version: status.base_version,
+                    to_version: status.base_version,
+                    ops: vec!["unresolved".to_string()],
+                    parent: None,
+                });
+            }
+        }
+        outcome.conflicted.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(())
     }
 
     async fn fetch_before_pull(
@@ -623,7 +720,6 @@ impl SyncEngine {
     }
 
     fn plan_pull(
-        &self,
         ws: &Workspace,
         opts: &PullOptions,
         view: &PullView<'_>,
@@ -640,7 +736,7 @@ impl SyncEngine {
             .collect();
         let mut plan: Vec<(RemotePage, PullAction)> = Vec::new();
         for remote_page in view.remote {
-            if !self.in_scope(&opts.scope, view.placements, &remote_page.page_id) {
+            if !Self::in_scope(&opts.scope, view.placements, &remote_page.page_id) {
                 continue;
             }
             if owed.contains(&remote_page.page_id) && !remote_page.deleted {
@@ -723,7 +819,7 @@ impl SyncEngine {
                 .remote
                 .iter()
                 .filter(|r| !r.deleted && r.storage_body.is_some())
-                .filter(|r| self.in_scope(&opts.scope, view.placements, &r.page_id))
+                .filter(|r| Self::in_scope(&opts.scope, view.placements, &r.page_id))
                 .map(|r| FetchWork {
                     page_id: r.page_id.clone(),
                     body: false,
@@ -763,47 +859,8 @@ impl SyncEngine {
     ) -> Result<()> {
         let local = view.files_by_id.get(remote_page.page_id.as_str()).copied();
         let base_record = view.base_by_id.get(remote_page.page_id.as_str()).copied();
-
         if action == PullAction::Delete {
-            let path = base_record
-                .map(|b| b.local_path.clone())
-                .unwrap_or_default();
-            let dirty = view
-                .status_by_id
-                .get(remote_page.page_id.as_str())
-                .is_some_and(|s| s.local_dirty);
-            if (opts.force || opts.reset) && (dirty || pending_comment_work(ws, &path) > 0) {
-                outcome.discarded.push(PageChange {
-                    page_id: remote_page.page_id.clone(),
-                    path: path.clone(),
-                    title: remote_page.title.clone(),
-                    from_version: base_record.map(|b| b.version),
-                    to_version: None,
-                    ops: Vec::new(),
-                    parent: None,
-                });
-            }
-            if !opts.dry_run {
-                let kept = self.delete_local(ws, base_record, opts.force || opts.reset)?;
-                if !kept.is_empty() {
-                    outcome.warnings.push(format!(
-                        "{path}: deleted on the server; kept what confed did not put in its \
-                         sidecar: {}",
-                        kept.join(", ")
-                    ));
-                }
-            }
-            self.progress.item(&path);
-            outcome.deleted.push(PageChange {
-                page_id: remote_page.page_id.clone(),
-                path,
-                title: remote_page.title.clone(),
-                from_version: base_record.map(|b| b.version),
-                to_version: None,
-                ops: Vec::new(),
-                parent: None,
-            });
-            return Ok(());
+            return self.pull_deletion(ws, opts, view, &remote_page, outcome);
         }
 
         let Some(placement) = view.placements.get(&remote_page.page_id) else {
@@ -811,61 +868,17 @@ impl SyncEngine {
         };
         let writes = match &action {
             PullAction::Nothing | PullAction::Delete => false,
-            PullAction::Blocked(_) => opts.force || opts.reset,
+            PullAction::Blocked(_) => opts.discards(),
             _ => true,
         };
         if !writes {
             return Ok(());
         }
 
-        // The scan may be minutes old, and a file saved since is unseen local work (ADR-0021#d86)
-        let stays = base_record.is_none_or(|b| b.local_path == placement.path)
-            && local.is_none_or(|l| l.path == placement.path);
-        if stays && !(opts.force || opts.reset || opts.dry_run) {
-            let path = placement.path.as_str();
-            let now = std::fs::read_to_string(ws.absolute(path))
-                .ok()
-                .and_then(|text| crate::frontmatter::parse(&text, path).ok());
-            let changed = match (local, &now) {
-                (Some(scanned), Some(now)) => !now.matches_hash(&scanned.content_hash),
-                (Some(_), None) => false,
-                (None, now) => now.is_some() && matches!(action, PullAction::Create),
-            };
-            if changed {
-                outcome.warnings.push(format!(
-                    "{path}: saved while this pull ran, so it was not overwritten; pull again to \
-                     bring in the server's version"
-                ));
+        if !opts.dry_run && !opts.discards() {
+            if let Some(warning) = Self::file_in_way(ws, view, &remote_page, placement, &action) {
+                outcome.warnings.push(warning);
                 return Ok(());
-            }
-        }
-
-        // A page never lands on another tracked page's file (ADR-0021#d89)
-        if !stays && !(opts.force || opts.reset || opts.dry_run) {
-            let path = placement.path.as_str();
-            let other = std::fs::read_to_string(ws.absolute(path))
-                .ok()
-                .and_then(|text| crate::frontmatter::parse(&text, path).ok())
-                .and_then(|file| file.frontmatter.page_id().map(str::to_string))
-                .filter(|id| {
-                    *id != remote_page.page_id && view.base_by_id.contains_key(id.as_str())
-                });
-            if let Some(other) = other {
-                let dirty = view
-                    .status_by_id
-                    .get(other.as_str())
-                    .is_some_and(|s| s.local_dirty);
-                let staying = view.placements.get(&other).is_some_and(|p| p.path == path);
-                if dirty || staying {
-                    outcome.warnings.push(format!(
-                        "{path}: not overwritten with page {} (\"{}\"): the file is page \
-                         {other}'s{}; pull again once that is settled",
-                        remote_page.page_id,
-                        remote_page.title,
-                        if dirty { ", with local changes" } else { "" }
-                    ));
-                    return Ok(());
-                }
             }
         }
 
@@ -873,33 +886,16 @@ impl SyncEngine {
         let moved_from = base_record
             .map(|b| b.local_path.as_str())
             .filter(|old| *old != placement.path && !opts.dry_run);
-        let mut displaced = false;
-        if let Some(old) = moved_from {
-            let page = remote_page.page_id.as_str();
-            let old_sidecar = paths::sidecar_for(old);
-            let new_sidecar = paths::sidecar_for(&placement.path);
-            displaced =
-                view.placements
-                    .iter()
-                    .any(|(id, p)| id != page && p.sidecar == old_sidecar)
-                    || view.base.iter().any(|b| {
-                        b.page_id != page && paths::sidecar_for(&b.local_path) == new_sidecar
-                    });
-            if displaced {
-                for mut record in ws.state().page_attachments(page)? {
-                    record.downloaded = false;
-                    ws.state().upsert_attachment(&record)?;
-                }
-            } else {
-                move_sidecar(&ws.absolute(&old_sidecar), &ws.absolute(&new_sidecar));
-            }
-        }
+        let displaced = match moved_from {
+            Some(old) => Self::lead_sidecar(ws, view, &remote_page.page_id, old, placement)?,
+            None => false,
+        };
 
         match action {
             PullAction::Nothing | PullAction::Delete => return Ok(()),
             PullAction::Create | PullAction::Overwrite | PullAction::Blocked(_) => {
                 let change =
-                    self.write_page(ws, &remote_page, placement, local, view.render, opts, None)?;
+                    Self::write_page(ws, &remote_page, placement, local, view.render, opts)?;
                 if base_record.is_some() {
                     outcome.updated.push(change);
                 } else {
@@ -931,21 +927,10 @@ impl SyncEngine {
                 from: old.to_string(),
                 to: placement.path.clone(),
             });
-            let left = ws.absolute(old);
-            if !view.claimed.contains(&old) && left.exists() {
-                let _ = std::fs::remove_file(&left);
-            }
-            if let Some(parent) = left.parent() {
-                prune_empty_dirs(ws.root(), parent);
-            }
+            remove_old_file(ws, view, old);
         }
 
-        if (opts.reset || opts.force)
-            && view
-                .status_by_id
-                .get(remote_page.page_id.as_str())
-                .is_some_and(|s| s.local_dirty)
-        {
+        if opts.discards() && view.is_dirty(&remote_page.page_id) {
             outcome.discarded.push(PageChange {
                 page_id: remote_page.page_id.clone(),
                 path: placement.path.clone(),
@@ -959,22 +944,9 @@ impl SyncEngine {
 
         self.progress.item(&placement.path);
 
-        if opts.with_attachments && !opts.dry_run {
-            let synced = self
-                .sync_attachments(ws, &remote_page.page_id, &placement.path, opts, displaced)
+        if !opts.dry_run {
+            self.fill_sidecar(ws, opts, &remote_page, &placement.path, displaced, outcome)
                 .await?;
-            outcome.attachments_downloaded += synced.downloaded;
-            outcome.attachments_removed += synced.removed;
-            outcome.warnings.extend(synced.warnings);
-        }
-        if opts.with_comments && !opts.dry_run {
-            self.write_comments_sidecar(
-                ws,
-                &remote_page.page_id,
-                &remote_page.title,
-                &placement.path,
-                !opts.reset,
-            )?;
         }
 
         if let (Some(old), true) = (moved_from, displaced) {
@@ -985,6 +957,160 @@ impl SyncEngine {
                     &ws.absolute(&paths::sidecar_for(&placement.path)),
                 );
             }
+        }
+        Ok(())
+    }
+
+    fn pull_deletion(
+        &self,
+        ws: &mut Workspace,
+        opts: &PullOptions,
+        view: &PullView<'_>,
+        remote_page: &RemotePage,
+        outcome: &mut PullOutcome,
+    ) -> Result<()> {
+        let base_record = view.base_by_id.get(remote_page.page_id.as_str()).copied();
+        let path = base_record
+            .map(|b| b.local_path.clone())
+            .unwrap_or_default();
+        let dirty = view.is_dirty(&remote_page.page_id);
+        if opts.discards() && (dirty || pending_comment_work(ws, &path) > 0) {
+            outcome.discarded.push(PageChange {
+                page_id: remote_page.page_id.clone(),
+                path: path.clone(),
+                title: remote_page.title.clone(),
+                from_version: base_record.map(|b| b.version),
+                to_version: None,
+                ops: Vec::new(),
+                parent: None,
+            });
+        }
+        if !opts.dry_run {
+            let kept = Self::delete_local(ws, base_record, opts.discards())?;
+            if !kept.is_empty() {
+                outcome.warnings.push(format!(
+                    "{path}: deleted on the server; kept what confed did not put in its \
+                     sidecar: {}",
+                    kept.join(", ")
+                ));
+            }
+        }
+        self.progress.item(&path);
+        outcome.deleted.push(PageChange {
+            page_id: remote_page.page_id.clone(),
+            path,
+            title: remote_page.title.clone(),
+            from_version: base_record.map(|b| b.version),
+            to_version: None,
+            ops: Vec::new(),
+            parent: None,
+        });
+        Ok(())
+    }
+
+    fn file_in_way(
+        ws: &Workspace,
+        view: &PullView<'_>,
+        remote_page: &RemotePage,
+        placement: &Placement,
+        action: &PullAction,
+    ) -> Option<String> {
+        let page_id = remote_page.page_id.as_str();
+        let local = view.files_by_id.get(page_id).copied();
+        let stays = view
+            .base_by_id
+            .get(page_id)
+            .is_none_or(|b| b.local_path == placement.path)
+            && local.is_none_or(|l| l.path == placement.path);
+        let path = placement.path.as_str();
+        let now = std::fs::read_to_string(ws.absolute(path))
+            .ok()
+            .and_then(|text| crate::frontmatter::parse(&text, path).ok());
+
+        // The scan may be minutes old, and a file saved since is unseen local work (ADR-0021#d86)
+        if stays {
+            let changed = match (local, &now) {
+                (Some(scanned), Some(now)) => !now.matches_hash(&scanned.content_hash),
+                (Some(_), None) => false,
+                (None, now) => now.is_some() && matches!(action, PullAction::Create),
+            };
+            return changed.then(|| {
+                format!(
+                    "{path}: saved while this pull ran, so it was not overwritten; pull again to \
+                     bring in the server's version"
+                )
+            });
+        }
+
+        // A page never lands on another tracked page's file (ADR-0021#d89)
+        let other = now
+            .and_then(|file| file.frontmatter.page_id().map(str::to_string))
+            .filter(|id| id != page_id && view.base_by_id.contains_key(id.as_str()))?;
+        let dirty = view.is_dirty(&other);
+        let staying = view.placements.get(&other).is_some_and(|p| p.path == path);
+        (dirty || staying).then(|| {
+            format!(
+                "{path}: not overwritten with page {page_id} (\"{}\"): the file is page \
+                 {other}'s{}; pull again once that is settled",
+                remote_page.title,
+                if dirty { ", with local changes" } else { "" }
+            )
+        })
+    }
+
+    fn lead_sidecar(
+        ws: &Workspace,
+        view: &PullView<'_>,
+        page: &str,
+        old: &str,
+        placement: &Placement,
+    ) -> Result<bool> {
+        let old_sidecar = paths::sidecar_for(old);
+        let new_sidecar = paths::sidecar_for(&placement.path);
+        let displaced = view
+            .placements
+            .iter()
+            .any(|(id, p)| id != page && p.sidecar == old_sidecar)
+            || view
+                .base
+                .iter()
+                .any(|b| b.page_id != page && paths::sidecar_for(&b.local_path) == new_sidecar);
+        if displaced {
+            for mut record in ws.state().page_attachments(page)? {
+                record.downloaded = false;
+                ws.state().upsert_attachment(&record)?;
+            }
+        } else {
+            move_sidecar(&ws.absolute(&old_sidecar), &ws.absolute(&new_sidecar));
+        }
+        Ok(displaced)
+    }
+
+    async fn fill_sidecar(
+        &self,
+        ws: &mut Workspace,
+        opts: &PullOptions,
+        remote_page: &RemotePage,
+        path: &str,
+        displaced: bool,
+        outcome: &mut PullOutcome,
+    ) -> Result<()> {
+        if opts.with_attachments {
+            let synced = self
+                .sync_attachments(ws, &remote_page.page_id, path, opts, displaced)
+                .await?;
+            outcome.attachments_downloaded += synced.downloaded;
+            outcome.attachments_removed += synced.removed;
+            outcome.warnings.extend(synced.warnings);
+        }
+        if opts.with_comments {
+            Self::write_comments_sidecar(
+                ws,
+                &remote_page.page_id,
+                &remote_page.title,
+                path,
+                !opts.reset,
+            )?;
         }
         Ok(())
     }
@@ -1004,15 +1130,15 @@ impl SyncEngine {
                 break;
             }
             if handled.contains(&record.page_id)
-                || !self.in_scope(&opts.scope, view.placements, &record.page_id)
+                || !Self::in_scope(&opts.scope, view.placements, &record.page_id)
             {
                 continue;
             }
             let path = record.local_path.clone();
-            let mut ops: Vec<String> = Vec::new();
+            let mut parts: Vec<String> = Vec::new();
             if opts.with_attachments && ws.absolute(&path).is_file() {
                 let changed = if opts.dry_run {
-                    self.attachments_differ(ws, &record.page_id, &path, opts)?
+                    Self::attachments_differ(ws, &record.page_id, &path, opts)?
                 } else {
                     let synced = self
                         .sync_attachments(ws, &record.page_id, &path, opts, false)
@@ -1023,15 +1149,15 @@ impl SyncEngine {
                     synced.changed
                 };
                 if changed {
-                    ops.push(Extra::Attachments.name().to_string());
+                    parts.push(Extra::Attachments.name().to_string());
                 }
             }
             let comments_changed = if opts.dry_run {
                 opts.with_comments && !sidecar_is_current(ws, &record.page_id, &path)?
             } else {
-                self.ensure_storage_copy(ws, &path, &record.storage_body)?;
+                Self::ensure_storage_copy(ws, &path, &record.storage_body)?;
                 opts.with_comments
-                    && self.write_comments_sidecar(
+                    && Self::write_comments_sidecar(
                         ws,
                         &record.page_id,
                         &record.title,
@@ -1040,16 +1166,16 @@ impl SyncEngine {
                     )?
             };
             if comments_changed {
-                ops.push(Extra::Comments.name().to_string());
+                parts.push(Extra::Comments.name().to_string());
             }
-            if !ops.is_empty() {
+            if !parts.is_empty() {
                 outcome.updated.push(PageChange {
                     page_id: record.page_id.clone(),
                     path,
                     title: record.title.clone(),
                     from_version: Some(record.version),
                     to_version: Some(record.version),
-                    ops,
+                    ops: parts,
                     parent: None,
                 });
             }
@@ -1058,7 +1184,6 @@ impl SyncEngine {
     }
 
     fn warn_missing_comment_attachments(
-        &self,
         ws: &Workspace,
         opts: &PullOptions,
         view: &PullView<'_>,
@@ -1074,7 +1199,7 @@ impl SyncEngine {
             for record in ws.state().all_pages()? {
                 let wanted = touched.contains(&record.page_id.as_str())
                     || (view.insist
-                        && self.in_scope(&opts.scope, view.placements, &record.page_id));
+                        && Self::in_scope(&opts.scope, view.placements, &record.page_id));
                 if wanted {
                     outcome
                         .warnings
@@ -1086,7 +1211,7 @@ impl SyncEngine {
     }
 
     // A page is its id: its file may be renamed, and stays so (ADR-0021#d86)
-    pub(super) fn reconcile_paths(&self, ws: &mut Workspace, files: &[LocalFile]) -> Result<()> {
+    pub(super) fn reconcile_paths(ws: &mut Workspace, files: &[LocalFile]) -> Result<()> {
         for local in files {
             let Some(page_id) = local.file.frontmatter.page_id() else {
                 continue;
@@ -1111,7 +1236,7 @@ impl SyncEngine {
                 "page file was moved locally"
             );
             let mut updated = record;
-            updated.local_path = local.path.clone();
+            updated.local_path.clone_from(&local.path);
             updated.slug = slug;
             ws.state().upsert_page(&updated)?;
         }
@@ -1119,7 +1244,6 @@ impl SyncEngine {
     }
 
     pub(super) fn plan_placements(
-        &self,
         remote: &[RemotePage],
         base: &[PageRecord],
     ) -> HashMap<String, Placement> {
@@ -1127,7 +1251,6 @@ impl SyncEngine {
     }
 
     pub(super) fn in_scope(
-        &self,
         scope: &[String],
         placements: &HashMap<String, Placement>,
         page_id: &str,
@@ -1146,16 +1269,13 @@ impl SyncEngine {
             .any(|pattern| path_matches(pattern, &placement.path))
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn write_page(
-        &self,
+    fn write_page(
         ws: &mut Workspace,
         remote: &RemotePage,
         placement: &Placement,
         local: Option<&LocalFile>,
         render: &Rendering,
         opts: &PullOptions,
-        body_override: Option<String>,
     ) -> Result<PageChange> {
         let storage = remote.storage_body.clone().unwrap_or_default();
         let mut convert_opts = render.options(&placement.path);
@@ -1164,15 +1284,14 @@ impl SyncEngine {
         }
         let converted = confed_converter::storage_to_markdown(&storage, &convert_opts)?;
 
-        let body = body_override.unwrap_or(converted.markdown);
-        let file = self.build_file(ws, remote, placement, local, body)?;
+        let file = Self::build_file(ws, remote, local, converted.markdown)?;
         let rendered = file.render()?;
         // Read before the base moves: afterwards it is the new version (ADR-0021#d78)
         let from_version = ws.state().get_page(&remote.page_id)?.map(|p| p.version);
 
         if !opts.dry_run {
             write_atomic(&ws.absolute(&placement.path), &rendered)?;
-            self.record_base(
+            Self::record_base(
                 ws,
                 remote,
                 placement,
@@ -1271,9 +1390,8 @@ impl SyncEngine {
                     .to_string(),
                 sidecar: paths::sidecar_for(&local.path),
             };
-            let as_rendered =
-                self.build_file(ws, &at, &placement, Some(local), converted.markdown)?;
-            self.record_base(
+            let as_rendered = Self::build_file(ws, &at, Some(local), converted.markdown)?;
+            Self::record_base(
                 ws,
                 &at,
                 &placement,
@@ -1289,10 +1407,8 @@ impl SyncEngine {
     }
 
     pub(super) fn build_file(
-        &self,
         ws: &Workspace,
         remote: &RemotePage,
-        placement: &Placement,
         local: Option<&LocalFile>,
         body: String,
     ) -> Result<MarkdownFile> {
@@ -1309,7 +1425,6 @@ impl SyncEngine {
             author: remote.author.clone(),
             attachments,
         };
-        let _ = placement;
         Ok(MarkdownFile::new(
             Frontmatter {
                 title: remote.title.clone(),
@@ -1324,12 +1439,7 @@ impl SyncEngine {
         ))
     }
 
-    pub(super) fn write_storage_copy(
-        &self,
-        ws: &Workspace,
-        page_path: &str,
-        storage: &str,
-    ) -> Result<()> {
+    pub(super) fn write_storage_copy(ws: &Workspace, page_path: &str, storage: &str) -> Result<()> {
         write_atomic(
             &ws.absolute(&paths::storage_file_for(page_path)),
             &storage_file_text(storage),
@@ -1337,7 +1447,6 @@ impl SyncEngine {
     }
 
     pub(super) fn ensure_storage_copy(
-        &self,
         ws: &Workspace,
         page_path: &str,
         storage: &str,
@@ -1350,9 +1459,11 @@ impl SyncEngine {
         write_atomic(&path, &text)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each is a separate column or file of the base"
+    )]
     pub(super) fn record_base(
-        &self,
         ws: &mut Workspace,
         remote: &RemotePage,
         placement: &Placement,
@@ -1362,7 +1473,7 @@ impl SyncEngine {
         sync_state: SyncState,
         users: &HashMap<String, confed_converter::UserLink>,
     ) -> Result<()> {
-        self.write_storage_copy(ws, &placement.path, storage)?;
+        Self::write_storage_copy(ws, &placement.path, storage)?;
         ws.state().upsert_page(&PageRecord {
             page_id: remote.page_id.clone(),
             title: remote.title.clone(),
@@ -1386,7 +1497,10 @@ impl SyncEngine {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a merge takes both sides, the base and where the result goes"
+    )]
     pub(super) fn merge_page(
         &self,
         ws: &mut Workspace,
@@ -1398,7 +1512,7 @@ impl SyncEngine {
         opts: &PullOptions,
     ) -> Result<(PageChange, bool)> {
         let (Some(local), Some(base_record)) = (local, base_record) else {
-            let change = self.write_page(ws, remote, placement, local, render, opts, None)?;
+            let change = Self::write_page(ws, remote, placement, local, render, opts)?;
             return Ok((change, false));
         };
 
@@ -1426,52 +1540,10 @@ impl SyncEngine {
             &local.file.frontmatter.labels,
             &remote.labels,
         );
-        let title = match merge::merge_scalar(
-            &base_record.title,
-            &local.file.frontmatter.title,
-            &remote.title,
-        ) {
-            ScalarMerge::Value(v) => v,
-            ScalarMerge::Conflict { ours, theirs } => {
-                tracing::warn!(
-                    target: "confed::sync",
-                    page = %remote.page_id, %ours, %theirs, "title changed on both sides"
-                );
-                self.note(format!(
-                    "{}: the title was changed here (\"{ours}\") and on the server \
-                     (\"{theirs}\"); the merge kept yours, and pushing it renames the page",
-                    placement.path
-                ));
-                ours
-            }
-        };
+        let title = self.merge_title(remote, placement, local, base_record);
 
-        let mut file = self.build_file(
-            ws,
-            remote,
-            placement,
-            Some(local),
-            merged.text().to_string(),
-        )?;
-        let parent_id = match merge::merge_scalar(
-            &base_record.parent_id,
-            &local.file.frontmatter.parent_id,
-            &remote.parent_id,
-        ) {
-            ScalarMerge::Value(v) => v,
-            ScalarMerge::Conflict { ours, theirs } => {
-                tracing::warn!(
-                    target: "confed::sync",
-                    page = %remote.page_id, ?ours, ?theirs, "parent changed on both sides"
-                );
-                self.note(format!(
-                    "{}: the page was moved here and on the server; the merge kept your \
-                     parent, and pushing it moves the page there",
-                    placement.path
-                ));
-                ours
-            }
-        };
+        let mut file = Self::build_file(ws, remote, Some(local), merged.text().to_string())?;
+        let parent_id = self.merge_parent(remote, placement, local, base_record);
         file.frontmatter.title = title;
         file.frontmatter.labels = labels;
         file.frontmatter.parent_id = parent_id;
@@ -1484,13 +1556,7 @@ impl SyncEngine {
         let rendered = file.render()?;
 
         // The base is the server's text, so the local half is still owed to push (ADR-0021#d78)
-        let base_file = self.build_file(
-            ws,
-            remote,
-            placement,
-            Some(local),
-            remote_md.markdown.clone(),
-        )?;
+        let base_file = Self::build_file(ws, remote, Some(local), remote_md.markdown.clone())?;
 
         if !opts.dry_run {
             write_atomic(&ws.absolute(&placement.path), &rendered)?;
@@ -1499,7 +1565,7 @@ impl SyncEngine {
             } else {
                 SyncState::Clean
             };
-            self.record_base(
+            Self::record_base(
                 ws,
                 remote,
                 placement,
@@ -1533,9 +1599,64 @@ impl SyncEngine {
         ))
     }
 
+    fn merge_title(
+        &self,
+        remote: &RemotePage,
+        placement: &Placement,
+        local: &LocalFile,
+        base_record: &PageRecord,
+    ) -> String {
+        match merge::merge_scalar(
+            &base_record.title,
+            &local.file.frontmatter.title,
+            &remote.title,
+        ) {
+            ScalarMerge::Value(v) => v,
+            ScalarMerge::Conflict { ours, theirs } => {
+                tracing::warn!(
+                    target: "confed::sync",
+                    page = %remote.page_id, %ours, %theirs, "title changed on both sides"
+                );
+                self.note(format!(
+                    "{}: the title was changed here (\"{ours}\") and on the server \
+                     (\"{theirs}\"); the merge kept yours, and pushing it renames the page",
+                    placement.path
+                ));
+                ours
+            }
+        }
+    }
+
+    fn merge_parent(
+        &self,
+        remote: &RemotePage,
+        placement: &Placement,
+        local: &LocalFile,
+        base_record: &PageRecord,
+    ) -> Option<String> {
+        match merge::merge_scalar(
+            &base_record.parent_id,
+            &local.file.frontmatter.parent_id,
+            &remote.parent_id,
+        ) {
+            ScalarMerge::Value(v) => v,
+            ScalarMerge::Conflict { ours, theirs } => {
+                tracing::warn!(
+                    target: "confed::sync",
+                    page = %remote.page_id, ?ours, ?theirs, "parent changed on both sides"
+                );
+                self.note(format!(
+                    "{}: the page was moved here and on the server; the merge kept your \
+                     parent, and pushing it moves the page there",
+                    placement.path
+                ));
+                ours
+            }
+        }
+    }
+
     // What confed did not put in the sidecar is local work, and stays (ADR-0021#d91)
     pub(super) fn delete_local(
-        &self,
         ws: &mut Workspace,
         base: Option<&PageRecord>,
         discard: bool,
@@ -1583,7 +1704,7 @@ impl SyncEngine {
             kept.sort();
         }
         let children = ws.absolute(&paths::children_dir(&base.local_path));
-        if children.is_dir() && std::fs::read_dir(&children).map(|d| d.count()).unwrap_or(1) == 0 {
+        if children.is_dir() && std::fs::read_dir(&children).is_ok_and(|mut d| d.next().is_none()) {
             let _ = std::fs::remove_dir(&children);
         }
         if let Some(parent) = path.parent() {
@@ -1603,7 +1724,7 @@ impl SyncEngine {
         displaced: bool,
     ) -> Result<AttachmentSync> {
         let mut sync = AttachmentSync::default();
-        let discard = opts.force || opts.reset || displaced;
+        let discard = opts.discards() || displaced;
         let restore = opts.reset;
         let sidecar = paths::sidecar_for(page_path);
         let dir = ws.absolute(&sidecar);
@@ -1628,7 +1749,7 @@ impl SyncEngine {
         if wants(ws)? {
             match self.client.list_attachments(&PageId::new(page_id)).await {
                 Ok(now) => {
-                    self.refresh_attachments(ws, page_id, &now)?;
+                    Self::refresh_attachments(ws, page_id, &now)?;
                     listed = now;
                 }
                 Err(e) => sync.warnings.push(format!(
@@ -1708,7 +1829,6 @@ impl SyncEngine {
     }
 
     pub(super) fn attachments_differ(
-        &self,
         ws: &Workspace,
         page_id: &str,
         page_path: &str,
@@ -1717,7 +1837,7 @@ impl SyncEngine {
         let dir = ws.absolute(&paths::sidecar_for(page_path));
         let records = ws.state().page_attachments(page_id)?;
         let restore = opts.reset;
-        let discard = opts.force || opts.reset;
+        let discard = opts.discards();
         let removable = |gone: &crate::state::RemovedAttachment| {
             gone.sha256.is_some() && dir.join(&gone.filename).is_file()
         };
@@ -1734,7 +1854,6 @@ impl SyncEngine {
     }
 
     pub(super) fn write_comments_sidecar(
-        &self,
         ws: &mut Workspace,
         page_id: &str,
         title: &str,
@@ -1742,7 +1861,7 @@ impl SyncEngine {
         keep_drafts: bool,
     ) -> Result<bool> {
         sync_marks(ws, page_id, page_path)?;
-        self.reanchor_inline_comments(ws, page_id, page_path)?;
+        Self::reanchor_inline_comments(ws, page_id, page_path)?;
         let records = render_comment_bodies(ws, page_id, page_path)?;
         let path = ws
             .absolute(&paths::sidecar_for(page_path))
@@ -1784,7 +1903,6 @@ impl SyncEngine {
 
     // Text not found with confidence is flagged, never attached to a guess (ADR-0021#d93)
     pub(super) fn reanchor_inline_comments(
-        &self,
         ws: &mut Workspace,
         page_id: &str,
         path: &str,
@@ -1796,9 +1914,7 @@ impl SyncEngine {
         let Ok(content) = std::fs::read_to_string(ws.absolute(path)) else {
             return Ok(0);
         };
-        let body = crate::frontmatter::split(&content)
-            .map(|(_, b)| b)
-            .unwrap_or(&content);
+        let body = crate::frontmatter::split(&content).map_or(content.as_str(), |(_, b)| b);
         let body = &marks::strip(body).body;
         let synced = ws.state().get_page(page_id)?.map(|p| p.storage_body);
 
@@ -1843,5 +1959,163 @@ impl SyncEngine {
             }
         }
         Ok(orphaned)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::worktree::FieldChanges;
+
+    #[test]
+    fn a_remote_deletion_with_local_edits_is_blocked_unless_forced() {
+        let remote = RemotePage {
+            page_id: "1".into(),
+            title: "T".into(),
+            parent_id: None,
+            position: None,
+            version: 3,
+            status: "current".into(),
+            labels: vec![],
+            author: None,
+            created_at: None,
+            updated_at: None,
+            storage_body: None,
+            storage_hash: None,
+            fetched_at: now(),
+            deleted: true,
+        };
+        let status = PageStatus {
+            page_id: Some("1".into()),
+            path: "T.md".into(),
+            title: "T".into(),
+            state: PageState::RemoteDeleted,
+            base_version: Some(3),
+            remote_version: Some(3),
+            local_dirty: true,
+            remote_ahead: false,
+            field_changes: FieldChanges::default(),
+            moved_from: None,
+            tampering: vec![],
+            comment_drafts: 0,
+        };
+
+        let blocked = decide_pull(&remote, Some(&status), None, &PullOptions::default(), false);
+        assert!(matches!(blocked, PullAction::Blocked(_)));
+
+        let forced = decide_pull(
+            &remote,
+            Some(&status),
+            None,
+            &PullOptions {
+                force: true,
+                ..Default::default()
+            },
+            false,
+        );
+        assert_eq!(forced, PullAction::Delete);
+    }
+
+    #[test]
+    fn diverged_pages_merge_by_default_and_block_with_no_merge() {
+        let remote = RemotePage {
+            page_id: "1".into(),
+            title: "T".into(),
+            parent_id: None,
+            position: None,
+            version: 9,
+            status: "current".into(),
+            labels: vec![],
+            author: None,
+            created_at: None,
+            updated_at: None,
+            storage_body: Some("<p>x</p>".into()),
+            storage_hash: None,
+            fetched_at: now(),
+            deleted: false,
+        };
+        let status = PageStatus {
+            page_id: Some("1".into()),
+            path: "T.md".into(),
+            title: "T".into(),
+            state: PageState::Diverged,
+            base_version: Some(7),
+            remote_version: Some(9),
+            local_dirty: true,
+            remote_ahead: true,
+            field_changes: FieldChanges::default(),
+            moved_from: None,
+            tampering: vec![],
+            comment_drafts: 0,
+        };
+
+        assert_eq!(
+            decide_pull(&remote, Some(&status), None, &PullOptions::default(), false),
+            PullAction::Merge
+        );
+        assert!(matches!(
+            decide_pull(
+                &remote,
+                Some(&status),
+                None,
+                &PullOptions {
+                    no_merge: true,
+                    ..Default::default()
+                },
+                false
+            ),
+            PullAction::Blocked(_)
+        ));
+        assert_eq!(
+            decide_pull(
+                &remote,
+                Some(&status),
+                None,
+                &PullOptions {
+                    force: true,
+                    ..Default::default()
+                },
+                false
+            ),
+            PullAction::Overwrite
+        );
+    }
+
+    #[test]
+    fn a_locally_modified_page_is_left_alone_by_pull() {
+        let remote = RemotePage {
+            page_id: "1".into(),
+            title: "T".into(),
+            parent_id: None,
+            position: None,
+            version: 7,
+            status: "current".into(),
+            labels: vec![],
+            author: None,
+            created_at: None,
+            updated_at: None,
+            storage_body: Some("<p>x</p>".into()),
+            storage_hash: None,
+            fetched_at: now(),
+            deleted: false,
+        };
+        let status = PageStatus {
+            page_id: Some("1".into()),
+            path: "T.md".into(),
+            title: "T".into(),
+            state: PageState::Modified,
+            base_version: Some(7),
+            remote_version: Some(7),
+            local_dirty: true,
+            remote_ahead: false,
+            field_changes: FieldChanges::default(),
+            moved_from: None,
+            tampering: vec![],
+            comment_drafts: 0,
+        };
+        assert_eq!(
+            decide_pull(&remote, Some(&status), None, &PullOptions::default(), false),
+            PullAction::Nothing
+        );
     }
 }

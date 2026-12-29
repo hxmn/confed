@@ -1,4 +1,12 @@
-use super::*;
+use super::files::write_atomic;
+use crate::error::{ConfedError, Result};
+use crate::frontmatter::MarkdownFile;
+use crate::merge;
+use crate::state::CommentRecord;
+use crate::workspace::Workspace;
+use confed_converter::{marks, InlineMark, Mark, MarkId, MarkIssue, PlacedMark};
+use std::collections::HashMap;
+use std::path::Path;
 
 /// How inline comment marks are written into page bodies (ADR-0017 §7).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,6 +21,7 @@ pub enum MarksMode {
 
 impl MarksMode {
     /// The mode a `comments.marks` value names, or `None` for an unknown one.
+    #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
         match value.trim() {
             "full" => Some(MarksMode::Full),
@@ -23,6 +32,7 @@ impl MarksMode {
     }
 
     /// The value `comments.marks` stores for this mode.
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             MarksMode::Full => "full",
@@ -131,6 +141,7 @@ pub(super) fn live_inline(
 /// The stretch of a stripped body a `new` mark means, as `(start, end)`; `None` for an unclosed
 /// mark. It can start a character or two before the mark, which may not open a line. Whatever
 /// reports or posts a draft uses this.
+#[must_use]
 pub fn draft_span(body: &str, draft: &Mark) -> Option<(usize, usize)> {
     let end = draft.end?;
     Some((marks::intended_start(body, draft.start), end))
@@ -138,9 +149,12 @@ pub fn draft_span(body: &str, draft: &Mark) -> Option<(usize, usize)> {
 
 /// The anchor a body draft creates: the plain text of `body[start..end]` and which occurrence
 /// of it on the page is meant.
+#[must_use]
 pub fn draft_anchor(body: &str, start: usize, end: usize) -> confed_api::InlineAnchor {
-    let selection = marks::plain_text(&body[start..end]).trim().to_string();
-    let before = marks::plain_text(&body[..start]);
+    let selection = marks::plain_text(body.get(start..end).unwrap_or_default())
+        .trim()
+        .to_string();
+    let before = marks::plain_text(body.get(..start).unwrap_or(body));
     let all = marks::plain_text(body);
     let count = all.matches(&selection).count().max(1);
     let index = before.matches(&selection).count().min(count - 1);
@@ -323,6 +337,8 @@ pub(super) fn rewrite_body(path: &Path, content: &str, new_body: &str) -> Result
     if body == new_body {
         return Ok(());
     }
-    let head = &content[..content.len() - body.len()];
+    let Some(head) = content.strip_suffix(body) else {
+        return Ok(());
+    };
     write_atomic(path, &format!("{head}{new_body}"))
 }

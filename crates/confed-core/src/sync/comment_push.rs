@@ -1,4 +1,24 @@
-use super::*;
+use super::convert::{
+    comment_convert_options, comparable_markdown, page_convert_options, render_key,
+};
+use super::fetch::FailedPage;
+use super::files::write_atomic;
+use super::inline_marks::{
+    draft_anchor, draft_span, mark_preview, marks_mode, rewrite_body, sync_marks, validate_drafts,
+};
+use super::pull::deleted_page_message;
+use super::push::{
+    refuse_unpushed_block, CommentWork, PushKind, PushOptions, PushPlan, StoragePreview,
+};
+use super::SyncEngine;
+use crate::error::{ConfedError, Result};
+use crate::frontmatter::MarkdownFile;
+use crate::state::{hash_str, CommentRecord, PageRecord};
+use crate::workspace::Workspace;
+use crate::{comments, paths, worktree};
+use confed_api::{BodyFormat, Comment, CommentKind, Page, PageId, PageUpdate};
+use confed_converter::{marks, Mark, MarkId};
+use std::path::Path;
 
 /// Inline-comment markers in a page's base that belong to no comment confed knows, as `(ref,
 /// text)`. Usually left by deleted comments, which Data Center does not unwrap.
@@ -175,6 +195,7 @@ pub(super) fn selection_on(
 
 /// The error a selection problem deserves: exit 6 for text that is not there, exit 2 for a
 /// request that has to say more.
+#[must_use]
 pub fn selection_error(
     e: confed_converter::selection::SelectionError,
     text: &str,
@@ -239,7 +260,6 @@ impl SyncEngine {
     }
 
     fn name_draft(
-        &self,
         ws: &Workspace,
         abs: &Path,
         content: &str,
@@ -289,8 +309,13 @@ impl SyncEngine {
         sidecar: &mut comments::Sidecar,
         work: &mut CommentWork,
     ) -> Result<()> {
-        while let Some(index) = sidecar.comments.iter().position(|c| c.is_draft()) {
-            let draft = sidecar.comments[index].clone();
+        while let Some((index, draft)) = sidecar
+            .comments
+            .iter()
+            .cloned()
+            .enumerate()
+            .find(|(_, c)| c.is_draft())
+        {
             let storage = confed_converter::markdown_to_storage(
                 &draft.body,
                 &comment_convert_options(ws, &record.local_path)?,
@@ -317,63 +342,15 @@ impl SyncEngine {
                         work.added.push(found.id.0);
                     }
                     sidecar.comments.remove(index);
-                    self.rewrite_sidecar(ws, record, path, sidecar)?;
+                    Self::rewrite_sidecar(ws, record, path, sidecar)?;
                     ws.state().delete_meta(&journal)?;
                     continue;
                 }
             }
             ws.state().set_meta(&journal, &crate::state::now())?;
-            let posted = match &draft.anchor {
-                Some(anchor) if draft.kind == comments::SidecarKind::Inline => {
-                    self.require_inline_create()?;
-                    let occurrence = anchor.match_index.map(|i| i + 1);
-                    let page = self.client.get_page(page_id, BodyFormat::Storage).await?;
-                    let local = local_body(ws, &record.local_path);
-                    let selection = selection_on(
-                        &page.body_storage,
-                        &anchor.text,
-                        occurrence,
-                        local.as_deref(),
-                        &record.local_path,
-                        self.client.flavor() == confed_api::Flavor::Cloud,
-                    )?;
-                    let posted = self
-                        .client
-                        .add_inline_comment(page_id, &selection, &storage)
-                        .await?;
-                    ws.state()
-                        .upsert_comment(&self.named_record(ws, &record.page_id, &posted).await?)?;
-                    self.adopt_comment_version(ws, &record.page_id, &posted)
-                        .await?;
-                    posted
-                }
-                _ => {
-                    let parent = draft.reply_to.as_deref().map(confed_api::CommentId::new);
-                    let parent_is_inline = parent.as_ref().is_some_and(|p| {
-                        ws.state().page_comments(&record.page_id).is_ok_and(|all| {
-                            all.iter()
-                                .any(|c| c.comment_id == p.0 && c.kind == "inline")
-                        })
-                    });
-                    let posted = match &parent {
-                        // Inline threads are one level deep, as in the web UI (SPEC-0002#s39)
-                        Some(parent) if parent_is_inline => {
-                            let root = thread_root(ws, &record.page_id, parent)?;
-                            self.client
-                                .add_inline_reply(page_id, &root, &storage)
-                                .await?
-                        }
-                        _ => {
-                            self.client
-                                .add_footer_comment(page_id, &storage, parent.as_ref())
-                                .await?
-                        }
-                    };
-                    ws.state()
-                        .upsert_comment(&self.named_record(ws, &record.page_id, &posted).await?)?;
-                    posted
-                }
-            };
+            let posted = self
+                .post_draft(ws, record, page_id, &draft, &storage)
+                .await?;
             if posted.parent_comment_id.is_some() {
                 work.replies.push(posted.id.0);
             } else {
@@ -381,9 +358,84 @@ impl SyncEngine {
             }
             ws.state().delete_meta(&journal)?;
             sidecar.comments.remove(index);
-            self.rewrite_sidecar(ws, record, path, sidecar)?;
+            Self::rewrite_sidecar(ws, record, path, sidecar)?;
         }
 
+        self.resolve_requested(ws, record, path, sidecar, work)
+            .await?;
+        sync_marks(ws, &record.page_id, &record.local_path)?;
+        Ok(())
+    }
+
+    async fn post_draft(
+        &self,
+        ws: &mut Workspace,
+        record: &PageRecord,
+        page_id: &PageId,
+        draft: &comments::SidecarComment,
+        storage: &str,
+    ) -> Result<Comment> {
+        match &draft.anchor {
+            Some(anchor) if draft.kind == comments::SidecarKind::Inline => {
+                self.require_inline_create()?;
+                let occurrence = anchor.match_index.map(|i| i + 1);
+                let page = self.client.get_page(page_id, BodyFormat::Storage).await?;
+                let local = local_body(ws, &record.local_path);
+                let selection = selection_on(
+                    &page.body_storage,
+                    &anchor.text,
+                    occurrence,
+                    local.as_deref(),
+                    &record.local_path,
+                    self.client.flavor() == confed_api::Flavor::Cloud,
+                )?;
+                let posted = self
+                    .client
+                    .add_inline_comment(page_id, &selection, storage)
+                    .await?;
+                ws.state()
+                    .upsert_comment(&self.named_record(ws, &record.page_id, &posted).await?)?;
+                self.adopt_comment_version(ws, &record.page_id, &posted)
+                    .await?;
+                Ok(posted)
+            }
+            _ => {
+                let parent = draft.reply_to.as_deref().map(confed_api::CommentId::new);
+                let parent_is_inline = parent.as_ref().is_some_and(|p| {
+                    ws.state().page_comments(&record.page_id).is_ok_and(|all| {
+                        all.iter()
+                            .any(|c| c.comment_id == p.0 && c.kind == "inline")
+                    })
+                });
+                let posted = match &parent {
+                    // Inline threads are one level deep, as in the web UI (SPEC-0002#s39)
+                    Some(parent) if parent_is_inline => {
+                        let root = thread_root(ws, &record.page_id, parent)?;
+                        self.client
+                            .add_inline_reply(page_id, &root, storage)
+                            .await?
+                    }
+                    _ => {
+                        self.client
+                            .add_footer_comment(page_id, storage, parent.as_ref())
+                            .await?
+                    }
+                };
+                ws.state()
+                    .upsert_comment(&self.named_record(ws, &record.page_id, &posted).await?)?;
+                Ok(posted)
+            }
+        }
+    }
+
+    async fn resolve_requested(
+        &self,
+        ws: &Workspace,
+        record: &PageRecord,
+        path: &Path,
+        sidecar: &mut comments::Sidecar,
+        work: &mut CommentWork,
+    ) -> Result<()> {
         while let Some(id) = sidecar.resolve_requests.first().cloned() {
             if !self.client.capabilities().comment_resolve {
                 return Err(ConfedError::Unsupported(format!(
@@ -405,9 +457,8 @@ impl SyncEngine {
             }
             work.resolved.push(id.clone());
             sidecar.resolve_requests.remove(0);
-            self.rewrite_sidecar(ws, record, path, sidecar)?;
+            Self::rewrite_sidecar(ws, record, path, sidecar)?;
         }
-        sync_marks(ws, &record.page_id, &record.local_path)?;
         Ok(())
     }
 
@@ -451,7 +502,38 @@ impl SyncEngine {
             }
         }
 
-        // Drafts on files confed does not track are reported, not dropped (ADR-0021#d94)
+        self.report_untracked(ws, opts, &mut work).await?;
+
+        for record in ws.state().all_pages()? {
+            if work.failed.iter().any(|f| f.page_id == record.page_id)
+                || !opts.covers(&record.page_id, &record.local_path)
+            {
+                continue;
+            }
+            match self.push_body_drafts(ws, &record).await {
+                Ok(added) => work.added.extend(added),
+                Err(ConfedError::NotFound(_)) if self.page_gone(&record).await?.is_some() => {
+                    work.failed.extend(self.page_gone(&record).await?);
+                }
+                Err(ConfedError::Partial(error)) => work.failed.push(FailedPage {
+                    page_id: record.page_id.clone(),
+                    title: record.title.clone(),
+                    error,
+                    path: record.local_path.clone(),
+                }),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(work)
+    }
+
+    // Drafts on files confed does not track are reported, not dropped (ADR-0021#d94)
+    async fn report_untracked(
+        &self,
+        ws: &Workspace,
+        opts: &PushOptions,
+        work: &mut CommentWork,
+    ) -> Result<()> {
         let (files, _) = worktree::read_working_files(ws)?;
         for local in &files {
             let Some(page_id) = local.file.frontmatter.page_id() else {
@@ -500,28 +582,7 @@ impl SyncEngine {
                 path: String::new(),
             });
         }
-
-        for record in ws.state().all_pages()? {
-            if work.failed.iter().any(|f| f.page_id == record.page_id)
-                || !opts.covers(&record.page_id, &record.local_path)
-            {
-                continue;
-            }
-            match self.push_body_drafts(ws, &record).await {
-                Ok(added) => work.added.extend(added),
-                Err(ConfedError::NotFound(_)) if self.page_gone(&record).await?.is_some() => {
-                    work.failed.extend(self.page_gone(&record).await?);
-                }
-                Err(ConfedError::Partial(error)) => work.failed.push(FailedPage {
-                    page_id: record.page_id.clone(),
-                    title: record.title.clone(),
-                    error,
-                    path: record.local_path.clone(),
-                }),
-                Err(e) => return Err(e),
-            }
-        }
-        Ok(work)
+        Ok(())
     }
 
     pub(super) fn storage_previews(
@@ -585,7 +646,7 @@ impl SyncEngine {
             )
             .ok()
             .and_then(|t| comments::parse(&t).ok());
-            for draft in sidecar.iter().flat_map(|s| s.drafts()) {
+            for draft in sidecar.iter().flat_map(comments::Sidecar::drafts) {
                 let what = match (&draft.anchor, &draft.reply_to) {
                     (Some(a), _) => format!("inline comment on \"{}\"", a.text),
                     (_, Some(parent)) => format!("reply to {parent}"),
@@ -601,7 +662,7 @@ impl SyncEngine {
                         };
                         let what = format!(
                             "inline comment on \"{}\"",
-                            marks::plain_text(&file.body[start..end]).trim()
+                            marks::plain_text(file.body.get(start..end).unwrap_or_default()).trim()
                         );
                         preview(what, draft.draft_body().unwrap_or_default())?;
                     }
@@ -655,7 +716,7 @@ impl SyncEngine {
         record.body_storage = Some(storage);
         record.body_markdown = body_markdown.trim().to_string();
         ws.state().upsert_comment(&record)?;
-        self.refresh_comment_files(ws, &page)
+        Self::refresh_comment_files(ws, &page)
     }
 
     /// Deletes a posted comment and its replies on the server, then here, and returns the ids
@@ -693,15 +754,11 @@ impl SyncEngine {
         for id in &gone {
             ws.state().delete_comment(id)?;
         }
-        self.refresh_comment_files(ws, &page)?;
+        Self::refresh_comment_files(ws, &page)?;
         Ok(replies)
     }
 
-    pub(super) fn refresh_comment_files(
-        &self,
-        ws: &mut Workspace,
-        page: &PageRecord,
-    ) -> Result<()> {
+    pub(super) fn refresh_comment_files(ws: &mut Workspace, page: &PageRecord) -> Result<()> {
         let path = ws
             .absolute(&paths::sidecar_for(&page.local_path))
             .join(comments::COMMENTS_FILENAME);
@@ -709,7 +766,7 @@ impl SyncEngine {
             .ok()
             .and_then(|t| comments::parse(&t).ok())
             .unwrap_or_default();
-        self.rewrite_sidecar(ws, page, &path, &sidecar)?;
+        Self::rewrite_sidecar(ws, page, &path, &sidecar)?;
         sync_marks(ws, &page.page_id, &page.local_path)
     }
 
@@ -725,7 +782,6 @@ impl SyncEngine {
     }
 
     pub(super) fn rewrite_sidecar(
-        &self,
         ws: &Workspace,
         record: &PageRecord,
         path: &Path,
@@ -741,6 +797,49 @@ impl SyncEngine {
             &sidecar.resolve_requests,
         );
         write_atomic(path, &text)
+    }
+
+    async fn server_anchor(
+        &self,
+        record: &PageRecord,
+        path: &str,
+        body: &str,
+        draft: &Mark,
+        local: &confed_api::InlineAnchor,
+    ) -> Result<confed_api::InlineAnchor> {
+        let page = self
+            .client
+            .get_page(&PageId::new(&record.page_id), BodyFormat::Storage)
+            .await?;
+        let fold = self.client.flavor() == confed_api::Flavor::Cloud;
+        selection_on(
+            &page.body_storage,
+            &local.text,
+            Some(local.match_index.unwrap_or(0) + 1),
+            Some(body),
+            path,
+            fold,
+        )
+        .and_then(|sel| {
+            let loose = local.match_count.unwrap_or(1);
+            let on_server = server_occurrences(&page.body_storage, &local.text, fold);
+            if on_server != loose {
+                return Err(ConfedError::state_with_hint(
+                    format!(
+                        "{path}: line {}: \"{}\" occurs {loose} time(s) in the file but \
+                         {on_server} on the server, so which one the mark means is unclear",
+                        draft.line, local.text
+                    ),
+                    "push the page first, or comment from comments.md with \
+                     `confed comment add --sidecar --occurrence N`",
+                ));
+            }
+            Ok(confed_api::InlineAnchor {
+                context_before: local.context_before.clone(),
+                context_after: local.context_after.clone(),
+                ..sel
+            })
+        })
     }
 
     // Each mark gets its id as soon as it is posted, so a retry is safe (ADR-0021#d97)
@@ -805,46 +904,16 @@ impl SyncEngine {
             if let Some(found) = lost {
                 let new_record = self.named_record(ws, &record.page_id, &found).await?;
                 ws.state().upsert_comment(&new_record)?;
-                self.name_draft(ws, &abs, &content, &mut file, &draft, &new_record)?;
+                Self::name_draft(ws, &abs, &content, &mut file, &draft, &new_record)?;
                 ws.state().delete_meta(&journal)?;
                 added.push(found.id.0.clone());
                 self.adopt_comment_version(ws, &record.page_id, &found)
                     .await?;
                 continue;
             }
-            let page = self
-                .client
-                .get_page(&PageId::new(&record.page_id), BodyFormat::Storage)
+            let anchor = self
+                .server_anchor(record, &path, &file.body, &draft, &local)
                 .await?;
-            let fold = self.client.flavor() == confed_api::Flavor::Cloud;
-            let anchor = selection_on(
-                &page.body_storage,
-                &local.text,
-                Some(local.match_index.unwrap_or(0) + 1),
-                Some(&file.body),
-                &path,
-                fold,
-            )
-            .and_then(|sel| {
-                let loose = local.match_count.unwrap_or(1);
-                let on_server = server_occurrences(&page.body_storage, &local.text, fold);
-                if on_server != loose {
-                    return Err(ConfedError::state_with_hint(
-                        format!(
-                            "{path}: line {}: \"{}\" occurs {loose} time(s) in the file but \
-                             {on_server} on the server, so which one the mark means is unclear",
-                            draft.line, local.text
-                        ),
-                        "push the page first, or comment from comments.md with \
-                         `confed comment add --sidecar --occurrence N`",
-                    ));
-                }
-                Ok(confed_api::InlineAnchor {
-                    context_before: local.context_before.clone(),
-                    context_after: local.context_after.clone(),
-                    ..sel
-                })
-            })?;
 
             ws.state().set_meta(&journal, &crate::state::now())?;
             let posted = match self
@@ -868,7 +937,7 @@ impl SyncEngine {
             };
             let new_record = self.named_record(ws, &record.page_id, &posted).await?;
             ws.state().upsert_comment(&new_record)?;
-            self.name_draft(ws, &abs, &content, &mut file, &draft, &new_record)?;
+            Self::name_draft(ws, &abs, &content, &mut file, &draft, &new_record)?;
             ws.state().delete_meta(&journal)?;
             added.push(posted.id.0.clone());
             self.adopt_comment_version(ws, &record.page_id, &posted)
@@ -944,7 +1013,7 @@ impl SyncEngine {
                 },
             )
             .await?;
-        self.adopt_body(ws, &base, &updated).await?;
+        Self::adopt_body(ws, &base, &updated)?;
         Ok(orphans)
     }
 
@@ -986,7 +1055,7 @@ impl SyncEngine {
             }
         }
 
-        self.adopt_body(ws, &base, &page).await
+        Self::adopt_body(ws, &base, &page)
     }
 
     // Without the new markers, a push of any edit would orphan their threads (SPEC-0002#s30)
@@ -1034,7 +1103,7 @@ impl SyncEngine {
         let opts = page_convert_options(ws, &path)?;
         let converted = confed_converter::storage_to_markdown(&page.body_storage, &opts)?;
         let mut updated = base.clone();
-        updated.storage_body = page.body_storage.clone();
+        updated.storage_body.clone_from(&page.body_storage);
         updated.storage_hash = hash_str(&page.body_storage);
         updated.block_map = serde_json::to_string(&converted.block_map).ok();
         ws.state().upsert_page(&updated)?;
@@ -1053,17 +1122,17 @@ impl SyncEngine {
             page = %page_id, markers = added.len(),
             "took in inline-comment markers added on the server without a new version"
         );
-        self.write_storage_copy(ws, &path, &page.body_storage)?;
+        Self::write_storage_copy(ws, &path, &page.body_storage)?;
         Ok(true)
     }
 
-    async fn adopt_body(&self, ws: &mut Workspace, base: &PageRecord, page: &Page) -> Result<()> {
+    fn adopt_body(ws: &mut Workspace, base: &PageRecord, page: &Page) -> Result<()> {
         let page_id = base.page_id.as_str();
         let path = base.local_path.clone();
         let opts = page_convert_options(ws, &path)?;
         let converted = confed_converter::storage_to_markdown(&page.body_storage, &opts)?;
         let mut updated = base.clone();
-        updated.storage_body = page.body_storage.clone();
+        updated.storage_body.clone_from(&page.body_storage);
         updated.storage_hash = hash_str(&page.body_storage);
         updated.version = page.summary.version;
         updated.updated_at = page.summary.updated_at.clone().or(updated.updated_at);
@@ -1096,6 +1165,6 @@ impl SyncEngine {
         if let Ok(cache) = ws.page_store() {
             cache.put_body(page_id, page.summary.version, &page.body_storage)?;
         }
-        self.write_storage_copy(ws, &path, &page.body_storage)
+        Self::write_storage_copy(ws, &path, &page.body_storage)
     }
 }

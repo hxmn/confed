@@ -1,4 +1,10 @@
-use super::*;
+use super::files::write_atomic;
+use crate::attachments;
+use crate::error::Result;
+use crate::frontmatter::AttachmentRef;
+use crate::state::{AttachmentRecord, PageRecord};
+use crate::workspace::Workspace;
+use std::path::Path;
 
 #[derive(Default)]
 pub(super) struct AttachmentSync {

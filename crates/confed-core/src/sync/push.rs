@@ -1,4 +1,21 @@
-use super::*;
+use super::comment_push::pending_comment_work;
+use super::convert::{comparable_markdown, page_convert_options, render_key};
+use super::fetch::{Extra, FailedPage};
+use super::files::{no_page_matches, path_matches, unmatched_scope, write_atomic};
+use super::inline_marks::{draft_span, validate_drafts};
+use super::pull::{deleted_page_message, Blocked, BlockedPage, PageChange, ParentRef};
+use super::sidecar::write_attachment_refs;
+use super::SyncEngine;
+use crate::error::{ConfedError, Result};
+use crate::frontmatter::{Managed, MarkdownFile};
+use crate::state::{hash_str, now, AttachmentRecord, PageRecord, RemotePage, SyncState};
+use crate::workspace::Workspace;
+use crate::worktree::{LocalFile, PageState, PageStatus};
+use crate::{attachments, comments, paths, worktree};
+use confed_api::{BodyFormat, NewPage, Page, PageId, PageUpdate};
+use confed_converter::{marks, BlockMap, ConvertOptions, MarkId, PlacedMark};
+use serde::Serialize;
+use std::collections::HashMap;
 
 pub(super) const PENDING_CREATE: &str = "pending_create:";
 
@@ -43,6 +60,10 @@ fn is_the_lost_create(page: &Page, sent: &SentCreate, me: Option<&str>) -> bool 
 /// What a push sends and what it may remove. The default sends page changes only, and deletes
 /// nothing.
 #[derive(Clone, Debug, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is one independent flag of `confed push`"
+)]
 pub struct PushOptions {
     /// Path globs, page files, folders or page ids to push; empty means every page.
     pub scope: Vec<String>,
@@ -103,6 +124,12 @@ pub struct PushOp {
     pub base_version: Option<u32>,
     /// The server's version as of the last fetch, where it has the page.
     pub remote_version: Option<u32>,
+}
+
+impl PushOp {
+    fn changes(&self, aspect: &str) -> bool {
+        self.ops.iter().any(|o| o == aspect)
+    }
 }
 
 /// What a push does to a page.
@@ -185,6 +212,7 @@ pub struct PushPlan {
 
 impl PushPlan {
     /// Whether there is nothing to send. What is skipped does not count.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.ops.is_empty() && self.attachment_ops.is_empty() && self.comment_ops.is_empty()
     }
@@ -297,27 +325,40 @@ impl AttachmentReport {
     }
 }
 
+fn page_report<'a>(
+    pages: &'a mut Vec<PageReport>,
+    path: &str,
+    page_id: &str,
+) -> &'a mut PageReport {
+    let at = pages
+        .iter()
+        .position(|p| p.path == path || (!page_id.is_empty() && p.page_id == page_id));
+    let at = at.unwrap_or_else(|| {
+        pages.push(PageReport {
+            path: path.to_string(),
+            page_id: page_id.to_string(),
+            ..Default::default()
+        });
+        pages.len() - 1
+    });
+    &mut pages[at]
+}
+
+fn is_page_path(path: &str) -> bool {
+    path.strip_suffix(".md").is_some()
+}
+
 impl PushOutcome {
+    fn record(&mut self, kind: PushKind, change: PageChange) {
+        match kind {
+            PushKind::Create => self.created.push(change),
+            PushKind::Update => self.pushed.push(change),
+            PushKind::Delete => self.deleted.push(change),
+        }
+    }
+
     fn by_page(mut self) -> Self {
         let mut pages: Vec<PageReport> = Vec::new();
-        fn entry<'a>(
-            pages: &'a mut Vec<PageReport>,
-            path: &str,
-            page_id: &str,
-        ) -> &'a mut PageReport {
-            let at = pages
-                .iter()
-                .position(|p| p.path == path || (!page_id.is_empty() && p.page_id == page_id));
-            let at = at.unwrap_or_else(|| {
-                pages.push(PageReport {
-                    path: path.to_string(),
-                    page_id: page_id.to_string(),
-                    ..Default::default()
-                });
-                pages.len() - 1
-            });
-            &mut pages[at]
-        }
         for (change, create) in self
             .created
             .iter()
@@ -325,7 +366,7 @@ impl PushOutcome {
             .chain(self.pushed.iter().map(|c| (c, false)))
             .chain(self.deleted.iter().map(|c| (c, false)))
         {
-            let page = entry(&mut pages, &change.path, &change.page_id);
+            let page = page_report(&mut pages, &change.path, &change.page_id);
             if create {
                 page.ops.push("create".into());
             }
@@ -349,24 +390,28 @@ impl PushOutcome {
         };
         for file in &self.attachments_uploaded {
             if let Some((path, name)) = owner(file) {
-                entry(&mut pages, &path, "").attachments.uploaded.push(name);
+                page_report(&mut pages, &path, "")
+                    .attachments
+                    .uploaded
+                    .push(name);
             }
         }
         for file in &self.attachments_deleted {
             if let Some((path, name)) = owner(file) {
-                entry(&mut pages, &path, "").attachments.deleted.push(name);
+                page_report(&mut pages, &path, "")
+                    .attachments
+                    .deleted
+                    .push(name);
             }
         }
         for blocked in &self.skipped {
-            let path = owner(&blocked.path)
-                .map(|(p, _)| p)
-                .unwrap_or_else(|| blocked.path.clone());
-            let path = if blocked.path.ends_with(".md") {
+            let path = owner(&blocked.path).map_or_else(|| blocked.path.clone(), |(p, _)| p);
+            let path = if is_page_path(&blocked.path) {
                 blocked.path.clone()
             } else {
                 path
             };
-            entry(&mut pages, &path, &blocked.page_id)
+            page_report(&mut pages, &path, &blocked.page_id)
                 .skipped
                 .push(blocked.reason.clone());
         }
@@ -376,7 +421,7 @@ impl PushOutcome {
             } else {
                 &failed.path
             };
-            entry(&mut pages, path, &failed.page_id)
+            page_report(&mut pages, path, &failed.page_id)
                 .failed
                 .push(failed.error.clone());
         }
@@ -416,14 +461,16 @@ pub(super) fn refuse_unpushed_block(
     end: usize,
     path: &str,
 ) -> Result<()> {
-    let block_start = body[..start].rfind("\n\n").map_or(0, |i| i + 2);
-    let block_end = body[end..].find("\n\n").map_or(body.len(), |i| end + i);
-    let block = body[block_start..block_end].trim();
+    let before = body.get(..start).unwrap_or_default();
+    let after = body.get(end..).unwrap_or_default();
+    let block_start = before.rfind("\n\n").map_or(0, |i| i + 2);
+    let block_end = after.find("\n\n").map_or(body.len(), |i| end + i);
+    let block = body.get(block_start..block_end).unwrap_or_default().trim();
     let base_md = comparable_markdown(&base.storage_body, &page_convert_options(ws, path)?)?;
     if block.is_empty() || base_md.contains(block) {
         return Ok(());
     }
-    let line = body[..start].matches('\n').count() + 1;
+    let line = before.matches('\n').count() + 1;
     Err(ConfedError::state_with_hint(
         format!("{path}: line {line}: the paragraph with the new comment has unpushed edits"),
         "push the page first (`confed push`), then the comment; Confluence checks the \
@@ -434,19 +481,20 @@ pub(super) fn refuse_unpushed_block(
 fn raw_md_links(storage: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut rest = storage;
-    while let Some(at) = rest.find("<a href=\"") {
-        let tail = &rest[at + "<a href=\"".len()..];
-        let Some(end) = tail.find('"') else { break };
-        let href = tail[..end]
+    while let Some((_, tail)) = rest.split_once("<a href=\"") {
+        let Some((raw, after)) = tail.split_once('"') else {
+            break;
+        };
+        let href = raw
             .replace("&quot;", "\"")
             .replace("&lt;", "<")
             .replace("&gt;", ">")
             .replace("&amp;", "&");
         let target = href.split('#').next().unwrap_or_default();
-        if !href.contains("://") && !href.starts_with("mailto:") && target.ends_with(".md") {
+        if !href.contains("://") && !href.starts_with("mailto:") && is_page_path(target) {
             out.push(href);
         }
-        rest = &tail[end..];
+        rest = after;
     }
     out
 }
@@ -455,8 +503,7 @@ fn md_target_exists(ws: &Workspace, page_path: &str, link: &str) -> bool {
     let target = link.split('#').next().unwrap_or_default();
     let target = percent_encoding::percent_decode_str(target)
         .decode_utf8()
-        .map(|t| t.into_owned())
-        .unwrap_or_else(|_| target.to_string());
+        .map_or_else(|_| target.to_string(), std::borrow::Cow::into_owned);
     let dir = page_path.rsplit_once('/').map_or("", |(d, _)| d);
     let joined = if dir.is_empty() {
         target
@@ -476,7 +523,7 @@ fn dead_md_links(ws: &Workspace, page_path: &str, storage: &str) -> Vec<String> 
 // Cloud would split such a label in two (SPEC-0002#s33)
 fn refuse_labels_with_spaces(ws: &Workspace, plan: &PushPlan) -> Result<()> {
     for op in &plan.ops {
-        let sends_labels = op.kind == PushKind::Create || op.ops.iter().any(|o| o == "labels");
+        let sends_labels = op.kind == PushKind::Create || op.changes("labels");
         if !sends_labels {
             continue;
         }
@@ -501,6 +548,296 @@ fn refuse_labels_with_spaces(ws: &Workspace, plan: &PushPlan) -> Result<()> {
                     "use one word, e.g. \"{}\"",
                     label.split_whitespace().collect::<Vec<_>>().join("-")
                 ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn held_back(
+    status: &PageStatus,
+    file: Option<&LocalFile>,
+    remote: Option<&RemotePage>,
+) -> Option<BlockedPage> {
+    let blocked = |reason: String, kind: Blocked| {
+        Some(BlockedPage {
+            page_id: status.page_id.clone().unwrap_or_default(),
+            path: status.path.clone(),
+            reason,
+            kind,
+        })
+    };
+    if status.state == PageState::Conflicted {
+        return blocked(
+            "unresolved merge conflict; run `confed resolve` first".into(),
+            Blocked::Conflicted,
+        );
+    }
+    // An edit after `confed resolve` can leave markers behind (ADR-0021#d88)
+    if file.is_some_and(|f| crate::merge::has_conflict_hunk(&f.file.body)) {
+        return blocked(
+            "the file still has conflict markers; resolve them first".into(),
+            Blocked::Conflicted,
+        );
+    }
+    if !status.tampering.is_empty() {
+        let fields: Vec<&str> = status.tampering.iter().map(|t| t.field).collect();
+        return blocked(
+            format!(
+                "tool-managed frontmatter was edited ({}); run `confed pull --force` on this page",
+                fields.join(", ")
+            ),
+            Blocked::LocalWork,
+        );
+    }
+    let base_version = status.base_version?;
+    let remote = remote.filter(|r| r.version > base_version && !r.deleted)?;
+    blocked(
+        format!(
+            "remote is at version {} but this file is based on {base_version}; run `confed pull`",
+            remote.version
+        ),
+        Blocked::Stale,
+    )
+}
+
+fn plan_page(
+    status: &PageStatus,
+    file: Option<&LocalFile>,
+    base: Option<&PageRecord>,
+    opts: &PushOptions,
+    plan: &mut PushPlan,
+) {
+    let (kind, aspects) = match status.state {
+        PageState::LocalNew => (PushKind::Create, vec!["body".to_string()]),
+        PageState::LocalDeleted if opts.allow_delete => {
+            (PushKind::Delete, vec!["delete".to_string()])
+        }
+        PageState::LocalDeleted => {
+            plan.skipped.push(BlockedPage {
+                page_id: status.page_id.clone().unwrap_or_default(),
+                path: status.path.clone(),
+                reason: "deleted locally; pass --allow-delete to delete it on the server".into(),
+                kind: Blocked::NeedsAllowDelete,
+            });
+            return;
+        }
+        _ => (PushKind::Update, changed_aspects(status, file, base)),
+    };
+    if aspects.is_empty() {
+        return;
+    }
+    let tracked = kind != PushKind::Create;
+    plan.ops.push(PushOp {
+        page_id: status.page_id.clone().filter(|_| tracked),
+        path: status.path.clone(),
+        title: status.title.clone(),
+        kind,
+        ops: aspects,
+        base_version: status.base_version.filter(|_| tracked),
+        remote_version: status.remote_version.filter(|_| tracked),
+    });
+}
+
+fn changed_aspects(
+    status: &PageStatus,
+    file: Option<&LocalFile>,
+    base: Option<&PageRecord>,
+) -> Vec<String> {
+    let fields = &status.field_changes;
+    // Cloud wants the body for a new title or parent too (SPEC-0002#s38)
+    let labels_only = fields.labels
+        && !fields.title
+        && !fields.parent
+        && matches!((base, file), (Some(b), Some(f)) if f.file.body_matches(b));
+    [
+        ("body", status.local_dirty && !labels_only),
+        ("title", fields.title),
+        ("labels", fields.labels),
+        ("parent", fields.parent),
+    ]
+    .into_iter()
+    .filter(|(_, changed)| *changed)
+    .map(|(aspect, _)| aspect.to_string())
+    .collect()
+}
+
+fn plan_attachments(
+    ws: &Workspace,
+    opts: &PushOptions,
+    statuses: &[PageStatus],
+    plan: &mut PushPlan,
+) -> Result<()> {
+    for status in statuses {
+        let created = status.page_id.is_none()
+            && plan
+                .ops
+                .iter()
+                .any(|op| op.kind == PushKind::Create && op.path == status.path);
+        let page_id = match &status.page_id {
+            Some(page_id) => page_id,
+            None if created => &String::new(),
+            None => continue,
+        };
+        if status.path.is_empty() {
+            continue;
+        }
+        if !opts.scope.is_empty()
+            && !opts
+                .scope
+                .iter()
+                .any(|s| s == page_id || path_matches(s, &status.path))
+        {
+            continue;
+        }
+        let sidecar_rel = paths::sidecar_for(&status.path);
+        let sidecar = ws.absolute(&sidecar_rel);
+        let (recorded, removed) = if created {
+            (Vec::new(), Vec::new())
+        } else {
+            (
+                ws.state().page_attachments(page_id)?,
+                ws.state().removed_attachments(page_id)?,
+            )
+        };
+        for action in attachments::diff_attachments(&sidecar, &recorded)? {
+            let (kind, attachment_id) = match &action {
+                attachments::AttachmentAction::Unchanged { .. } => continue,
+                // Uploading this copy would undo the deletion (ADR-0021#d92)
+                attachments::AttachmentAction::Upload { filename }
+                    if removed.iter().any(|r| &r.filename == filename) =>
+                {
+                    plan.skipped.push(BlockedPage {
+                        page_id: page_id.clone(),
+                        path: format!("{sidecar_rel}/{filename}"),
+                        reason: "the attachment was deleted on the server; `confed pull` \
+                                 removes this copy, or keeps it if it has changed"
+                            .into(),
+                        kind: Blocked::Other,
+                    });
+                    continue;
+                }
+                attachments::AttachmentAction::Upload { .. } => (AttachmentOpKind::Upload, None),
+                attachments::AttachmentAction::Reupload { filename, .. }
+                    if !opts.allow_empty
+                        && attachments::file_size(&sidecar.join(filename)) == Some(0)
+                        && recorded
+                            .iter()
+                            .any(|r| &r.filename == filename && r.file_size.unwrap_or(0) > 0) =>
+                {
+                    plan.skipped.push(BlockedPage {
+                        page_id: page_id.clone(),
+                        path: format!("{sidecar_rel}/{filename}"),
+                        reason: "the file is empty and the attachment is not; pass \
+                                 --allow-empty to upload it anyway"
+                            .into(),
+                        kind: Blocked::Other,
+                    });
+                    continue;
+                }
+                attachments::AttachmentAction::Reupload { attachment_id, .. } => {
+                    (AttachmentOpKind::Reupload, Some(attachment_id.clone()))
+                }
+                attachments::AttachmentAction::Delete { attachment_id, .. } => {
+                    (AttachmentOpKind::Delete, Some(attachment_id.clone()))
+                }
+            };
+            let filename = action.filename().to_string();
+            plan.attachment_ops.push(AttachmentOp {
+                page_id: page_id.clone(),
+                path: status.path.clone(),
+                file: format!("{sidecar_rel}/{filename}"),
+                filename,
+                attachment_id,
+                kind,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn plan_comments(
+    ws: &Workspace,
+    opts: &PushOptions,
+    statuses: &[PageStatus],
+    files: &[LocalFile],
+    remote: &[RemotePage],
+    plan: &mut PushPlan,
+) -> Result<()> {
+    let gone: Vec<&str> = remote
+        .iter()
+        .filter(|r| r.deleted)
+        .map(|r| r.page_id.as_str())
+        .collect();
+    for status in statuses {
+        let Some(page_id) = &status.page_id else {
+            continue;
+        };
+        if !opts.covers(page_id, &status.path) {
+            continue;
+        }
+        if gone.contains(&page_id.as_str()) || status.state == PageState::RemoteDeleted {
+            if pending_comment_work(ws, &status.path) > 0 {
+                plan.comment_failures.push(FailedPage {
+                    page_id: page_id.clone(),
+                    title: status.title.clone(),
+                    error: deleted_page_message(&status.path),
+                    path: String::new(),
+                });
+            }
+            continue;
+        }
+        let path = ws
+            .absolute(&paths::sidecar_for(&status.path))
+            .join(comments::COMMENTS_FILENAME);
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let sidecar = comments::parse(&text)?;
+        for draft in sidecar.drafts() {
+            let chars = draft.body.trim().chars().count();
+            plan.comment_ops
+                .push(match (&draft.anchor, &draft.reply_to) {
+                    (Some(anchor), _) if draft.kind == comments::SidecarKind::Inline => {
+                        format!(
+                            "{page_id}: add inline comment on \"{}\"{} (comments.md)",
+                            anchor.text,
+                            anchor
+                                .match_index
+                                .map(|i| format!(", occurrence {}", i + 1))
+                                .unwrap_or_default()
+                        )
+                    }
+                    (_, Some(parent)) => {
+                        format!("{page_id}: reply to {parent} ({chars} chars)")
+                    }
+                    _ => format!("{page_id}: add comment ({chars} chars)"),
+                });
+        }
+        for id in &sidecar.resolve_requests {
+            plan.comment_ops.push(format!("{page_id}: resolve {id}"));
+        }
+    }
+    for local in files {
+        let Some(page_id) = local.file.frontmatter.page_id() else {
+            continue;
+        };
+        if !opts.covers(page_id, &local.path)
+            || plan.comment_failures.iter().any(|f| f.page_id == page_id)
+        {
+            continue;
+        }
+        if local.file.drafts().next().is_some() {
+            validate_drafts(&local.file, &local.path)?;
+        }
+        for draft in local.file.drafts() {
+            let Some((start, end)) = draft_span(&local.file.body, draft) else {
+                continue;
+            };
+            plan.comment_ops.push(format!(
+                "{page_id}: add inline comment on \"{}\" (line {})",
+                marks::plain_text(local.file.body.get(start..end).unwrap_or_default()).trim(),
+                draft.line
             ));
         }
     }
@@ -533,241 +870,36 @@ impl SyncEngine {
         }
 
         let mut plan = PushPlan::default();
-        for status in &statuses {
-            if !opts.scope.is_empty()
-                && !opts.scope.iter().any(|s| {
-                    Some(s.as_str()) == status.page_id.as_deref() || path_matches(s, &status.path)
-                })
-            {
+        for status in statuses
+            .iter()
+            .filter(|s| opts.covers(s.page_id.as_deref().unwrap_or_default(), &s.path))
+        {
+            if status.state != PageState::Conflicted && !status.state.has_local_work() {
                 continue;
             }
-            if status.state == PageState::Conflicted {
-                plan.skipped.push(BlockedPage {
-                    page_id: status.page_id.clone().unwrap_or_default(),
-                    path: status.path.clone(),
-                    reason: "unresolved merge conflict; run `confed resolve` first".into(),
-                    kind: Blocked::Conflicted,
-                });
+            let file = files.iter().find(|f| f.path == status.path);
+            let page_id = status.page_id.as_deref();
+            let remote = page_id.and_then(|id| remote_by_id.get(id).copied());
+            if let Some(blocked) = held_back(status, file, remote) {
+                plan.skipped.push(blocked);
                 continue;
             }
-
-            if !status.state.has_local_work() {
-                continue;
-            }
-            // An edit after `confed resolve` can leave markers behind (ADR-0021#d88)
-            if files
-                .iter()
-                .find(|f| f.path == status.path)
-                .is_some_and(|f| crate::merge::has_conflict_hunk(&f.file.body))
-            {
-                plan.skipped.push(BlockedPage {
-                    page_id: status.page_id.clone().unwrap_or_default(),
-                    path: status.path.clone(),
-                    reason: "the file still has conflict markers; resolve them first".into(),
-                    kind: Blocked::Conflicted,
-                });
-                continue;
-            }
-            if !status.tampering.is_empty() {
-                let fields: Vec<&str> = status.tampering.iter().map(|t| t.field).collect();
-                plan.skipped.push(BlockedPage {
-                    page_id: status.page_id.clone().unwrap_or_default(),
-                    path: status.path.clone(),
-                    reason: format!(
-                        "tool-managed frontmatter was edited ({}); run `confed pull --force` on this page",
-                        fields.join(", ")
-                    ),
-                    kind: Blocked::LocalWork,
-                });
-                continue;
-            }
-
-            if let (Some(page_id), Some(base_version)) = (&status.page_id, status.base_version) {
-                if let Some(remote) = remote_by_id.get(page_id.as_str()) {
-                    if remote.version > base_version && !remote.deleted {
-                        plan.skipped.push(BlockedPage {
-                            page_id: page_id.clone(),
-                            path: status.path.clone(),
-                            reason: format!(
-                                "remote is at version {} but this file is based on {}; run `confed pull`",
-                                remote.version, base_version
-                            ),
-                            kind: Blocked::Stale,
-                        });
-                        continue;
-                    }
-                }
-            }
-
-            match status.state {
-                PageState::LocalNew => plan.ops.push(PushOp {
-                    page_id: None,
-                    path: status.path.clone(),
-                    title: status.title.clone(),
-                    kind: PushKind::Create,
-                    ops: vec!["body".into()],
-                    base_version: None,
-                    remote_version: None,
-                }),
-                PageState::LocalDeleted => {
-                    if opts.allow_delete {
-                        plan.ops.push(PushOp {
-                            page_id: status.page_id.clone(),
-                            path: status.path.clone(),
-                            title: status.title.clone(),
-                            kind: PushKind::Delete,
-                            ops: vec!["delete".into()],
-                            base_version: status.base_version,
-                            remote_version: status.remote_version,
-                        });
-                    } else {
-                        plan.skipped.push(BlockedPage {
-                            page_id: status.page_id.clone().unwrap_or_default(),
-                            path: status.path.clone(),
-                            reason:
-                                "deleted locally; pass --allow-delete to delete it on the server"
-                                    .into(),
-                            kind: Blocked::NeedsAllowDelete,
-                        });
-                    }
-                }
-                _ => {
-                    let mut ops = Vec::new();
-                    // Cloud wants the body for a new title or parent too (SPEC-0002#s38)
-                    let metadata_only = status.field_changes.labels
-                        && !status.field_changes.title
-                        && !status.field_changes.parent
-                        && status.page_id.as_deref().is_some_and(|id| {
-                            let base = base.iter().find(|b| b.page_id == id);
-                            let file = files.iter().find(|f| f.path == status.path);
-                            matches!((base, file), (Some(b), Some(f)) if f.file.body_matches(b))
-                        });
-                    if status.local_dirty && !metadata_only {
-                        ops.push("body".to_string());
-                    }
-                    if status.field_changes.title {
-                        ops.push("title".to_string());
-                    }
-                    if status.field_changes.labels {
-                        ops.push("labels".to_string());
-                    }
-                    if status.field_changes.parent {
-                        ops.push("parent".to_string());
-                    }
-                    if ops.is_empty() {
-                        continue;
-                    }
-                    plan.ops.push(PushOp {
-                        page_id: status.page_id.clone(),
-                        path: status.path.clone(),
-                        title: status.title.clone(),
-                        kind: PushKind::Update,
-                        ops,
-                        base_version: status.base_version,
-                        remote_version: status.remote_version,
-                    });
-                }
-            }
+            let base = page_id.and_then(|id| base.iter().find(|b| b.page_id == id));
+            plan_page(status, file, base, opts, &mut plan);
         }
 
         // Creates parent first, deletes child first (ADR-0021#d101)
         plan.ops.sort_by_key(|op| {
-            let depth = op.path.matches('/').count();
+            let depth = i64::try_from(op.path.matches('/').count()).unwrap_or(i64::MAX);
             match op.kind {
-                PushKind::Create => (0, depth as i64),
-                PushKind::Update => (1, depth as i64),
-                PushKind::Delete => (2, -(depth as i64)),
+                PushKind::Create => (0, depth),
+                PushKind::Update => (1, depth),
+                PushKind::Delete => (2, -depth),
             }
         });
 
         if opts.with_attachments {
-            for status in &statuses {
-                let created = status.page_id.is_none()
-                    && plan
-                        .ops
-                        .iter()
-                        .any(|op| op.kind == PushKind::Create && op.path == status.path);
-                let page_id = match &status.page_id {
-                    Some(page_id) => page_id,
-                    None if created => &String::new(),
-                    None => continue,
-                };
-                if status.path.is_empty() {
-                    continue;
-                }
-                if !opts.scope.is_empty()
-                    && !opts
-                        .scope
-                        .iter()
-                        .any(|s| s == page_id || path_matches(s, &status.path))
-                {
-                    continue;
-                }
-                let sidecar_rel = paths::sidecar_for(&status.path);
-                let sidecar = ws.absolute(&sidecar_rel);
-                let (recorded, removed) = if created {
-                    (Vec::new(), Vec::new())
-                } else {
-                    (
-                        ws.state().page_attachments(page_id)?,
-                        ws.state().removed_attachments(page_id)?,
-                    )
-                };
-                for action in attachments::diff_attachments(&sidecar, &recorded)? {
-                    let (kind, attachment_id) = match &action {
-                        attachments::AttachmentAction::Unchanged { .. } => continue,
-                        // Uploading this copy would undo the deletion (ADR-0021#d92)
-                        attachments::AttachmentAction::Upload { filename }
-                            if removed.iter().any(|r| &r.filename == filename) =>
-                        {
-                            plan.skipped.push(BlockedPage {
-                                page_id: page_id.clone(),
-                                path: format!("{sidecar_rel}/{filename}"),
-                                reason: "the attachment was deleted on the server; `confed pull` \
-                                         removes this copy, or keeps it if it has changed"
-                                    .into(),
-                                kind: Blocked::Other,
-                            });
-                            continue;
-                        }
-                        attachments::AttachmentAction::Upload { .. } => {
-                            (AttachmentOpKind::Upload, None)
-                        }
-                        attachments::AttachmentAction::Reupload { filename, .. }
-                            if !opts.allow_empty
-                                && attachments::file_size(&sidecar.join(filename)) == Some(0)
-                                && recorded.iter().any(|r| {
-                                    &r.filename == filename && r.file_size.unwrap_or(0) > 0
-                                }) =>
-                        {
-                            plan.skipped.push(BlockedPage {
-                                page_id: page_id.clone(),
-                                path: format!("{sidecar_rel}/{filename}"),
-                                reason: "the file is empty and the attachment is not; pass \
-                                         --allow-empty to upload it anyway"
-                                    .into(),
-                                kind: Blocked::Other,
-                            });
-                            continue;
-                        }
-                        attachments::AttachmentAction::Reupload { attachment_id, .. } => {
-                            (AttachmentOpKind::Reupload, Some(attachment_id.clone()))
-                        }
-                        attachments::AttachmentAction::Delete { attachment_id, .. } => {
-                            (AttachmentOpKind::Delete, Some(attachment_id.clone()))
-                        }
-                    };
-                    let filename = action.filename().to_string();
-                    plan.attachment_ops.push(AttachmentOp {
-                        page_id: page_id.clone(),
-                        path: status.path.clone(),
-                        file: format!("{sidecar_rel}/{filename}"),
-                        filename,
-                        attachment_id,
-                        kind,
-                    });
-                }
-            }
+            plan_attachments(ws, opts, &statuses, &mut plan)?;
         }
         if opts.comments_only {
             plan.ops.clear();
@@ -780,83 +912,7 @@ impl SyncEngine {
             plan.skipped.retain(|s| &s.path == file);
         }
         if opts.with_comments {
-            let gone: Vec<&str> = remote
-                .iter()
-                .filter(|r| r.deleted)
-                .map(|r| r.page_id.as_str())
-                .collect();
-            for status in &statuses {
-                let Some(page_id) = &status.page_id else {
-                    continue;
-                };
-                if !opts.covers(page_id, &status.path) {
-                    continue;
-                }
-                if gone.contains(&page_id.as_str()) || status.state == PageState::RemoteDeleted {
-                    if pending_comment_work(ws, &status.path) > 0 {
-                        plan.comment_failures.push(FailedPage {
-                            page_id: page_id.clone(),
-                            title: status.title.clone(),
-                            error: deleted_page_message(&status.path),
-                            path: String::new(),
-                        });
-                    }
-                    continue;
-                }
-                let path = ws
-                    .absolute(&paths::sidecar_for(&status.path))
-                    .join(comments::COMMENTS_FILENAME);
-                let Ok(text) = std::fs::read_to_string(&path) else {
-                    continue;
-                };
-                let sidecar = comments::parse(&text)?;
-                for draft in sidecar.drafts() {
-                    let chars = draft.body.trim().chars().count();
-                    plan.comment_ops
-                        .push(match (&draft.anchor, &draft.reply_to) {
-                            (Some(anchor), _) if draft.kind == comments::SidecarKind::Inline => {
-                                format!(
-                                    "{page_id}: add inline comment on \"{}\"{} (comments.md)",
-                                    anchor.text,
-                                    anchor
-                                        .match_index
-                                        .map(|i| format!(", occurrence {}", i + 1))
-                                        .unwrap_or_default()
-                                )
-                            }
-                            (_, Some(parent)) => {
-                                format!("{page_id}: reply to {parent} ({chars} chars)")
-                            }
-                            _ => format!("{page_id}: add comment ({chars} chars)"),
-                        });
-                }
-                for id in &sidecar.resolve_requests {
-                    plan.comment_ops.push(format!("{page_id}: resolve {id}"));
-                }
-            }
-            for local in &files {
-                let Some(page_id) = local.file.frontmatter.page_id() else {
-                    continue;
-                };
-                if !opts.covers(page_id, &local.path)
-                    || plan.comment_failures.iter().any(|f| f.page_id == page_id)
-                {
-                    continue;
-                }
-                if local.file.drafts().next().is_some() {
-                    validate_drafts(&local.file, &local.path)?;
-                }
-                for draft in local.file.drafts() {
-                    let Some((start, end)) = draft_span(&local.file.body, draft) else {
-                        continue;
-                    };
-                    plan.comment_ops.push(format!(
-                        "{page_id}: add inline comment on \"{}\" (line {})",
-                        marks::plain_text(&local.file.body[start..end]).trim(),
-                        draft.line
-                    ));
-                }
-            }
+            plan_comments(ws, opts, &statuses, &files, &remote, &mut plan)?;
         }
 
         Ok(plan)
@@ -882,92 +938,7 @@ impl SyncEngine {
         };
 
         if opts.dry_run {
-            for op in plan
-                .ops
-                .iter()
-                .filter(|o| o.kind == PushKind::Update && o.ops.iter().any(|x| x == "body"))
-            {
-                let (Some(page_id), Ok(text)) =
-                    (&op.page_id, std::fs::read_to_string(ws.absolute(&op.path)))
-                else {
-                    continue;
-                };
-                let (Ok(mut file), Some(base)) = (
-                    crate::frontmatter::parse(&text, &op.path),
-                    ws.state().get_page(page_id)?,
-                ) else {
-                    continue;
-                };
-                self.drop_foreign_marks(ws, page_id, &op.path, &mut file)?;
-                let convert_opts = page_convert_options(ws, &op.path)?;
-                self.warn_orphans(ws, &base, &op.path, &file, &convert_opts)?;
-                let (body, opts) = self.upload_body(ws, &base, &op.path, &file, &convert_opts)?;
-                let _ = self.build_storage(&base, &body, &opts);
-                if let Ok(base_md) =
-                    confed_converter::storage_to_markdown(&base.storage_body, &convert_opts)
-                {
-                    let losses = confed_converter::patch_losses(
-                        &base.storage_body,
-                        &base_md.block_map,
-                        &base_md.markdown,
-                        &file.marked_body(),
-                        &convert_opts,
-                    )
-                    .unwrap_or_default();
-                    let head = crate::frontmatter::split(&text)
-                        .map(|(_, body)| text[..text.len() - body.len()].lines().count())
-                        .unwrap_or(0);
-                    outcome
-                        .losses
-                        .extend(losses.into_iter().map(|loss| BlockLoss {
-                            path: op.path.clone(),
-                            line: head + loss.line,
-                            what: loss.what,
-                        }));
-                }
-            }
-            outcome.warnings.extend(self.take_notes());
-            for op in &plan.ops {
-                let change = PageChange {
-                    page_id: op.page_id.clone().unwrap_or_default(),
-                    path: op.path.clone(),
-                    title: op.title.clone(),
-                    from_version: op.base_version,
-                    to_version: if op.ops.iter().all(|o| o == "labels") {
-                        op.base_version
-                    } else {
-                        op.base_version.map(|v| v + 1)
-                    },
-                    ops: op.ops.clone(),
-                    parent: (op.kind == PushKind::Create)
-                        .then(|| self.planned_parent(ws, &op.path))
-                        .transpose()?,
-                };
-                match op.kind {
-                    PushKind::Create => outcome.created.push(change),
-                    PushKind::Update => outcome.pushed.push(change),
-                    PushKind::Delete => outcome.deleted.push(change),
-                }
-            }
-            // What a dry run hides, it promises not to happen (ADR-0021#d103)
-            for op in &plan.attachment_ops {
-                match op.kind {
-                    AttachmentOpKind::Upload | AttachmentOpKind::Reupload => {
-                        outcome.attachments_uploaded.push(op.file.clone());
-                    }
-                    AttachmentOpKind::Delete if opts.deletes_attachments() => {
-                        outcome.attachments_deleted.push(op.file.clone());
-                    }
-                    AttachmentOpKind::Delete => outcome.skipped.push(blocked_attachment(op)),
-                }
-            }
-            self.warn_dead_links(ws, &plan.ops)?;
-            outcome.warnings.extend(self.take_notes());
-            outcome.comments_pending = plan.comment_ops.clone();
-            outcome.failed.extend(plan.comment_failures.clone());
-            if opts.show_storage {
-                outcome.storage = self.storage_previews(ws, opts, &plan)?;
-            }
+            self.preview(ws, opts, &plan, &mut outcome)?;
             return Ok(outcome.by_page());
         }
 
@@ -982,11 +953,7 @@ impl SyncEngine {
             self.progress.item(&op.path);
             let result = self.apply_push_op(ws, op, opts, &mut created_ids).await;
             match result {
-                Ok(Some(change)) => match op.kind {
-                    PushKind::Create => outcome.created.push(change),
-                    PushKind::Update => outcome.pushed.push(change),
-                    PushKind::Delete => outcome.deleted.push(change),
-                },
+                Ok(Some(change)) => outcome.record(op.kind, change),
                 Ok(None) => {}
                 Err(e) => outcome.failed.push(FailedPage {
                     page_id: op.page_id.clone().unwrap_or_default(),
@@ -1015,7 +982,7 @@ impl SyncEngine {
 
         // Attachments follow the bodies that name them (ADR-0021#d101)
         if opts.with_attachments {
-            let ops: Vec<AttachmentOp> = plan
+            let files: Vec<AttachmentOp> = plan
                 .attachment_ops
                 .iter()
                 .filter_map(|op| {
@@ -1029,8 +996,10 @@ impl SyncEngine {
                     })
                 })
                 .collect();
-            let uploaded = self.push_attachments(ws, opts, &ops, &mut outcome).await?;
-            self.relist_attachments(ws, &ops, &outcome, &uploaded)
+            let uploaded = self
+                .push_attachments(ws, opts, &files, &mut outcome)
+                .await?;
+            self.relist_attachments(ws, &files, &outcome, &uploaded)
                 .await?;
         }
         if opts.with_comments {
@@ -1046,9 +1015,111 @@ impl SyncEngine {
         Ok(outcome.by_page())
     }
 
+    fn preview(
+        &self,
+        ws: &Workspace,
+        opts: &PushOptions,
+        plan: &PushPlan,
+        outcome: &mut PushOutcome,
+    ) -> Result<()> {
+        self.preview_bodies(ws, plan, outcome)?;
+        outcome.warnings.extend(self.take_notes());
+        for op in &plan.ops {
+            let change = PageChange {
+                page_id: op.page_id.clone().unwrap_or_default(),
+                path: op.path.clone(),
+                title: op.title.clone(),
+                from_version: op.base_version,
+                to_version: if op.ops.iter().all(|o| o == "labels") {
+                    op.base_version
+                } else {
+                    op.base_version.map(|v| v + 1)
+                },
+                ops: op.ops.clone(),
+                parent: (op.kind == PushKind::Create)
+                    .then(|| Self::planned_parent(ws, &op.path))
+                    .transpose()?,
+            };
+            outcome.record(op.kind, change);
+        }
+        // What a dry run hides, it promises not to happen (ADR-0021#d103)
+        for op in &plan.attachment_ops {
+            match op.kind {
+                AttachmentOpKind::Upload | AttachmentOpKind::Reupload => {
+                    outcome.attachments_uploaded.push(op.file.clone());
+                }
+                AttachmentOpKind::Delete if opts.deletes_attachments() => {
+                    outcome.attachments_deleted.push(op.file.clone());
+                }
+                AttachmentOpKind::Delete => outcome.skipped.push(blocked_attachment(op)),
+            }
+        }
+        self.warn_dead_links(ws, &plan.ops)?;
+        outcome.warnings.extend(self.take_notes());
+        outcome.comments_pending.clone_from(&plan.comment_ops);
+        outcome.failed.extend(plan.comment_failures.clone());
+        if opts.show_storage {
+            outcome.storage = self.storage_previews(ws, opts, plan)?;
+        }
+        Ok(())
+    }
+
+    fn preview_bodies(
+        &self,
+        ws: &Workspace,
+        plan: &PushPlan,
+        outcome: &mut PushOutcome,
+    ) -> Result<()> {
+        for op in plan
+            .ops
+            .iter()
+            .filter(|o| o.kind == PushKind::Update && o.changes("body"))
+        {
+            let (Some(page_id), Ok(text)) =
+                (&op.page_id, std::fs::read_to_string(ws.absolute(&op.path)))
+            else {
+                continue;
+            };
+            let (Ok(mut file), Some(base)) = (
+                crate::frontmatter::parse(&text, &op.path),
+                ws.state().get_page(page_id)?,
+            ) else {
+                continue;
+            };
+            self.drop_foreign_marks(ws, page_id, &op.path, &mut file)?;
+            let convert_opts = page_convert_options(ws, &op.path)?;
+            self.warn_orphans(ws, &base, &op.path, &file, &convert_opts)?;
+            let (body, opts) = self.upload_body(ws, &base, &op.path, &file, &convert_opts)?;
+            let _ = self.build_storage(&base, &body, &opts);
+            if let Ok(base_md) =
+                confed_converter::storage_to_markdown(&base.storage_body, &convert_opts)
+            {
+                let losses = confed_converter::patch_losses(
+                    &base.storage_body,
+                    &base_md.block_map,
+                    &base_md.markdown,
+                    &file.marked_body(),
+                    &convert_opts,
+                )
+                .unwrap_or_default();
+                let head = crate::frontmatter::split(&text)
+                    .and_then(|(_, body)| text.strip_suffix(body))
+                    .map_or(0, |head| head.lines().count());
+                outcome
+                    .losses
+                    .extend(losses.into_iter().map(|loss| BlockLoss {
+                        path: op.path.clone(),
+                        line: head + loss.line,
+                        what: loss.what,
+                    }));
+            }
+        }
+        Ok(())
+    }
+
     fn warn_dead_links(&self, ws: &Workspace, ops: &[PushOp]) -> Result<()> {
         for op in ops {
-            let sends_body = op.kind == PushKind::Create || op.ops.iter().any(|o| o == "body");
+            let sends_body = op.kind == PushKind::Create || op.changes("body");
             if !sends_body {
                 continue;
             }
@@ -1058,8 +1129,9 @@ impl SyncEngine {
             let Ok(file) = crate::frontmatter::parse(&text, &op.path) else {
                 continue;
             };
-            let opts = page_convert_options(ws, &op.path)?;
-            let Ok(storage) = confed_converter::markdown_to_storage(&file.body, &opts) else {
+            let convert_opts = page_convert_options(ws, &op.path)?;
+            let Ok(storage) = confed_converter::markdown_to_storage(&file.body, &convert_opts)
+            else {
                 continue;
             };
             for link in dead_md_links(ws, &op.path, &storage) {
@@ -1117,7 +1189,7 @@ impl SyncEngine {
                 Ok(mut updated) => {
                     updated.summary.author =
                         self.author_named(ws, updated.summary.author.take()).await?;
-                    self.commit_page(ws, &updated, path, &file, None)?;
+                    Self::commit_page(ws, &updated, path, &file, None)?;
                     if let Some(change) = outcome.created.iter_mut().find(|c| &c.page_id == page_id)
                     {
                         change.to_version = Some(updated.summary.version);
@@ -1143,7 +1215,7 @@ impl SyncEngine {
         let mut kept = Vec::new();
         for op in std::mem::take(&mut plan.ops) {
             let wants_parent = match op.kind {
-                PushKind::Update => op.ops.iter().any(|o| o == "parent"),
+                PushKind::Update => op.changes("parent"),
                 PushKind::Create => true,
                 PushKind::Delete => false,
             };
@@ -1207,11 +1279,11 @@ impl SyncEngine {
         &self,
         ws: &mut Workspace,
         opts: &PushOptions,
-        ops: &[AttachmentOp],
+        planned: &[AttachmentOp],
         outcome: &mut PushOutcome,
     ) -> Result<Vec<confed_api::Attachment>> {
         let mut uploaded = Vec::new();
-        for op in ops {
+        for op in planned {
             // What this push already sent must still reach the caller (ADR-0021#d84)
             match self.push_attachment(ws, opts, op, outcome).await {
                 Ok(Some(attachment)) => uploaded.push(attachment),
@@ -1314,7 +1386,7 @@ impl SyncEngine {
                             listed.push(own.clone());
                         }
                     }
-                    self.refresh_attachments(ws, page_id, &listed)?;
+                    Self::refresh_attachments(ws, page_id, &listed)?;
                 }
                 // Owed to the next fetch; the push itself went through (ADR-0021#d113)
                 Err(e) => {
@@ -1340,267 +1412,261 @@ impl SyncEngine {
         created_ids: &mut HashMap<String, String>,
     ) -> Result<Option<PageChange>> {
         match op.kind {
-            PushKind::Delete => {
-                let Some(page_id) = &op.page_id else {
-                    return Ok(None);
-                };
-                self.client.delete_page(&PageId::new(page_id)).await?;
-                ws.state().atomically(|state| {
-                    state.delete_page(page_id)?;
-                    state.delete_remote(page_id)?;
-                    state.log(
-                        "push-delete",
-                        Some(page_id),
-                        op.base_version,
-                        None,
-                        "ok",
-                        None,
-                    )
-                })?;
-                Ok(Some(PageChange {
-                    page_id: page_id.clone(),
-                    path: op.path.clone(),
-                    title: op.title.clone(),
-                    from_version: op.base_version,
-                    to_version: None,
-                    ops: op.ops.clone(),
-                    parent: None,
-                }))
-            }
-            PushKind::Create => {
-                let path = op.path.clone();
-                let content = std::fs::read_to_string(ws.absolute(&path))
-                    .map_err(|e| ConfedError::io(format!("reading {path}"), e))?;
-                let file = crate::frontmatter::parse(&content, &path)?;
-
-                let parent_id = self.resolve_parent(ws, &path, &file, created_ids)?;
-                let journal = format!("{PENDING_CREATE}{path}");
-
-                if let Some(found) = self
-                    .find_lost_create(ws, &journal, parent_id.as_deref())
-                    .await?
-                {
-                    let (mut page, sent) = found;
-                    created_ids.insert(path.clone(), page.summary.id.0.clone());
-                    page.summary.author = self.author_named(ws, page.summary.author.take()).await?;
-                    self.commit_page(ws, &page, &path, &file, None)?;
-                    // The base is what was sent, not the file as it is (ADR-0021#d96)
-                    if let Some(mut record) = ws.state().get_page(&page.summary.id.0)? {
-                        record.markdown_hash = sent.content_hash;
-                        ws.state().upsert_page(&record)?;
-                    }
-                    ws.state().delete_meta(&journal)?;
-                    ws.state().log(
-                        "push-create",
-                        Some(&page.summary.id.0),
-                        None,
-                        Some(page.summary.version),
-                        "ok",
-                        Some("found the page an interrupted push had created"),
-                    )?;
-                    return Ok(Some(PageChange {
-                        page_id: page.summary.id.0.clone(),
-                        path,
-                        title: page.summary.title.clone(),
-                        from_version: None,
-                        to_version: Some(page.summary.version),
-                        ops: op.ops.clone(),
-                        parent: None,
-                    }));
-                }
-
-                let convert_opts = page_convert_options(ws, &path)?;
-                let storage = confed_converter::markdown_to_storage(&file.body, &convert_opts)?;
-
-                // On record from before the request until the id is written (ADR-0021#d96)
-                let sent = SentCreate {
-                    title: file.frontmatter.title.clone(),
-                    parent_id: parent_id.clone(),
-                    content_hash: file.content_hash(),
-                    storage_hash: Some(hash_str(&confed_converter::pretty::minify(&storage))),
-                    sent_at: Some(now()),
-                };
-                let record = serde_json::to_string(&sent).map_err(|e| {
-                    ConfedError::state(format!("recording the create of {path}: {e}"))
-                })?;
-                ws.state().set_meta(&journal, &record)?;
-
-                let created = self
-                    .client
-                    .create_page(&NewPage {
-                        space: self.space.clone(),
-                        title: file.frontmatter.title.clone(),
-                        parent_id: parent_id.as_deref().map(PageId::new),
-                        body_storage: storage,
-                        labels: file.frontmatter.labels.clone(),
-                    })
-                    .await;
-                let created = match created {
-                    Ok(created) => created,
-                    // No answer: the page may exist, so the record stays (ADR-0021#d96)
-                    Err(
-                        e @ (confed_api::ApiError::Network { .. } | confed_api::ApiError::Io(_)),
-                    ) => return Err(e.into()),
-                    Err(e) => {
-                        ws.state().delete_meta(&journal)?;
-                        return Err(e.into());
-                    }
-                };
-
-                created_ids.insert(path.clone(), created.summary.id.0.clone());
-                let mut created = created;
-                created.summary.author =
-                    self.author_named(ws, created.summary.author.take()).await?;
-                self.commit_page(ws, &created, &path, &file, None)?;
-                ws.state().delete_meta(&journal)?;
-                ws.state().log(
-                    "push-create",
-                    Some(&created.summary.id.0),
-                    None,
-                    Some(created.summary.version),
-                    "ok",
-                    None,
-                )?;
-                Ok(Some(PageChange {
-                    page_id: created.summary.id.0.clone(),
-                    path,
-                    title: created.summary.title.clone(),
-                    from_version: None,
-                    to_version: Some(created.summary.version),
-                    ops: op.ops.clone(),
-                    parent: None,
-                }))
-            }
-            PushKind::Update => {
-                let Some(page_id) = op.page_id.clone() else {
-                    return Ok(None);
-                };
-                let path = op.path.clone();
-                // Markers added since are taken in, so copied blocks carry them (SPEC-0002#s30)
-                if op.ops.iter().any(|o| o == "body") {
-                    self.adopt_server_markers(ws, &page_id).await?;
-                }
-                let content = std::fs::read_to_string(ws.absolute(&path))
-                    .map_err(|e| ConfedError::io(format!("reading {path}"), e))?;
-                let file = crate::frontmatter::parse(&content, &path)?;
-                let base_record = ws
-                    .state()
-                    .get_page(&page_id)?
-                    .ok_or_else(|| ConfedError::state(format!("{path}: no base record")))?;
-
-                if op.ops.iter().all(|o| o == "labels") {
-                    return self
-                        .push_labels_only(ws, op, &page_id, &file, &base_record)
-                        .await;
-                }
-
-                let convert_opts = page_convert_options(ws, &path)?;
-                let mut file = file;
-                self.drop_foreign_marks(ws, &page_id, &path, &mut file)?;
-                self.warn_orphans(ws, &base_record, &path, &file, &convert_opts)?;
-                // The marked body, so a regenerated block keeps its comments (ADR-0021#d100)
-                let body_storage = if op.ops.iter().any(|o| o == "body") {
-                    let (body, opts) =
-                        self.upload_body(ws, &base_record, &path, &file, &convert_opts)?;
-                    Some(self.build_storage(&base_record, &body, &opts)?)
-                } else {
-                    None
-                };
-
-                let sent = body_storage.clone();
-                let mut updated = self
-                    .client
-                    .update_page(
-                        &PageId::new(&page_id),
-                        &PageUpdate {
-                            title: file.frontmatter.title.clone(),
-                            body_storage,
-                            version: base_record.version + 1,
-                            parent_id: file
-                                .frontmatter
-                                .parent_id
-                                .as_deref()
-                                .filter(|_| op.ops.iter().any(|o| o == "parent"))
-                                .map(PageId::new),
-                            status: None,
-                            message: opts.message.clone(),
-                        },
-                    )
-                    .await?;
-
-                // Updated: the base must follow whatever happens to the labels (ADR-0021#d98)
-                let labels_failed = if op.ops.iter().any(|o| o == "labels") {
-                    match self
-                        .sync_labels(&page_id, &base_record.labels, &file.frontmatter.labels)
-                        .await
-                    {
-                        Ok(()) => None,
-                        Err(e) => {
-                            let id = PageId::new(&page_id);
-                            let now = self
-                                .client
-                                .get_labels(&id)
-                                .await
-                                .unwrap_or_else(|_| base_record.labels.clone());
-                            Some((now, e))
-                        }
-                    }
-                } else {
-                    None
-                };
-
-                // An update cannot name "no parent", so the page is moved (SPEC-0002#s34)
-                if op.ops.iter().any(|o| o == "parent") && file.frontmatter.parent_id.is_none() {
-                    self.move_to_top(ws, &page_id).await?;
-                    updated.summary.parent_id = None;
-                }
-                updated.summary.author =
-                    self.author_named(ws, updated.summary.author.take()).await?;
-
-                self.commit_page(
-                    ws,
-                    &updated,
-                    &path,
-                    &file,
-                    labels_failed.as_ref().map(|(now, _)| now.as_slice()),
-                )?;
-                if let Some(sent) = sent.filter(|sent| *sent != updated.body_storage) {
-                    self.take_in_server_text(ws, &page_id, &path, &sent, &updated.body_storage)?;
-                }
-                if let Some((_, e)) = labels_failed {
-                    ws.state().log(
-                        "push-update",
-                        Some(&page_id),
-                        Some(base_record.version),
-                        Some(updated.summary.version),
-                        "labels-failed",
-                        Some(&e.to_string()),
-                    )?;
-                    return Err(ConfedError::Other(format!(
-                        "{path}: updated to version {}, but its labels could not be changed \
-                         ({e}); the next push tries them again",
-                        updated.summary.version
-                    )));
-                }
-                ws.state().log(
-                    "push-update",
-                    Some(&page_id),
-                    Some(base_record.version),
-                    Some(updated.summary.version),
-                    "ok",
-                    Some(&op.ops.join(",")),
-                )?;
-                Ok(Some(PageChange {
-                    page_id,
-                    path,
-                    title: updated.summary.title.clone(),
-                    from_version: Some(base_record.version),
-                    to_version: Some(updated.summary.version),
-                    ops: op.ops.clone(),
-                    parent: None,
-                }))
-            }
+            PushKind::Create => self.push_creation(ws, op, created_ids).await.map(Some),
+            PushKind::Update => self.push_update(ws, op, opts).await,
+            PushKind::Delete => self.push_deletion(ws, op).await,
         }
+    }
+
+    async fn push_deletion(&self, ws: &mut Workspace, op: &PushOp) -> Result<Option<PageChange>> {
+        let Some(page_id) = &op.page_id else {
+            return Ok(None);
+        };
+        self.client.delete_page(&PageId::new(page_id)).await?;
+        ws.state().atomically(|state| {
+            state.delete_page(page_id)?;
+            state.delete_remote(page_id)?;
+            state.log(
+                "push-delete",
+                Some(page_id),
+                op.base_version,
+                None,
+                "ok",
+                None,
+            )
+        })?;
+        Ok(Some(PageChange {
+            page_id: page_id.clone(),
+            path: op.path.clone(),
+            title: op.title.clone(),
+            from_version: op.base_version,
+            to_version: None,
+            ops: op.ops.clone(),
+            parent: None,
+        }))
+    }
+
+    async fn push_creation(
+        &self,
+        ws: &mut Workspace,
+        op: &PushOp,
+        created_ids: &mut HashMap<String, String>,
+    ) -> Result<PageChange> {
+        let path = op.path.clone();
+        let content = std::fs::read_to_string(ws.absolute(&path))
+            .map_err(|e| ConfedError::io(format!("reading {path}"), e))?;
+        let file = crate::frontmatter::parse(&content, &path)?;
+
+        let parent_id = Self::resolve_parent(ws, &path, &file, created_ids)?;
+        let journal = format!("{PENDING_CREATE}{path}");
+
+        if let Some(found) = self
+            .find_lost_create(ws, &journal, parent_id.as_deref())
+            .await?
+        {
+            let (mut page, sent) = found;
+            created_ids.insert(path.clone(), page.summary.id.0.clone());
+            page.summary.author = self.author_named(ws, page.summary.author.take()).await?;
+            Self::commit_page(ws, &page, &path, &file, None)?;
+            // The base is what was sent, not the file as it is (ADR-0021#d96)
+            if let Some(mut record) = ws.state().get_page(&page.summary.id.0)? {
+                record.markdown_hash = sent.content_hash;
+                ws.state().upsert_page(&record)?;
+            }
+            ws.state().delete_meta(&journal)?;
+            ws.state().log(
+                "push-create",
+                Some(&page.summary.id.0),
+                None,
+                Some(page.summary.version),
+                "ok",
+                Some("found the page an interrupted push had created"),
+            )?;
+            return Ok(PageChange {
+                page_id: page.summary.id.0.clone(),
+                path,
+                title: page.summary.title.clone(),
+                from_version: None,
+                to_version: Some(page.summary.version),
+                ops: op.ops.clone(),
+                parent: None,
+            });
+        }
+
+        let convert_opts = page_convert_options(ws, &path)?;
+        let storage = confed_converter::markdown_to_storage(&file.body, &convert_opts)?;
+
+        // On record from before the request until the id is written (ADR-0021#d96)
+        let sent = SentCreate {
+            title: file.frontmatter.title.clone(),
+            parent_id: parent_id.clone(),
+            content_hash: file.content_hash(),
+            storage_hash: Some(hash_str(&confed_converter::pretty::minify(&storage))),
+            sent_at: Some(now()),
+        };
+        let record = serde_json::to_string(&sent)
+            .map_err(|e| ConfedError::state(format!("recording the create of {path}: {e}")))?;
+        ws.state().set_meta(&journal, &record)?;
+
+        let created = self
+            .client
+            .create_page(&NewPage {
+                space: self.space.clone(),
+                title: file.frontmatter.title.clone(),
+                parent_id: parent_id.as_deref().map(PageId::new),
+                body_storage: storage,
+                labels: file.frontmatter.labels.clone(),
+            })
+            .await;
+        let created = match created {
+            Ok(created) => created,
+            // No answer: the page may exist, so the record stays (ADR-0021#d96)
+            Err(e @ (confed_api::ApiError::Network { .. } | confed_api::ApiError::Io(_))) => {
+                return Err(e.into())
+            }
+            Err(e) => {
+                ws.state().delete_meta(&journal)?;
+                return Err(e.into());
+            }
+        };
+
+        created_ids.insert(path.clone(), created.summary.id.0.clone());
+        let mut created = created;
+        created.summary.author = self.author_named(ws, created.summary.author.take()).await?;
+        Self::commit_page(ws, &created, &path, &file, None)?;
+        ws.state().delete_meta(&journal)?;
+        ws.state().log(
+            "push-create",
+            Some(&created.summary.id.0),
+            None,
+            Some(created.summary.version),
+            "ok",
+            None,
+        )?;
+        Ok(PageChange {
+            page_id: created.summary.id.0.clone(),
+            path,
+            title: created.summary.title.clone(),
+            from_version: None,
+            to_version: Some(created.summary.version),
+            ops: op.ops.clone(),
+            parent: None,
+        })
+    }
+
+    async fn push_update(
+        &self,
+        ws: &mut Workspace,
+        op: &PushOp,
+        opts: &PushOptions,
+    ) -> Result<Option<PageChange>> {
+        let Some(page_id) = op.page_id.clone() else {
+            return Ok(None);
+        };
+        let path = op.path.clone();
+        // Markers added since are taken in, so copied blocks carry them (SPEC-0002#s30)
+        if op.changes("body") {
+            self.adopt_server_markers(ws, &page_id).await?;
+        }
+        let content = std::fs::read_to_string(ws.absolute(&path))
+            .map_err(|e| ConfedError::io(format!("reading {path}"), e))?;
+        let mut file = crate::frontmatter::parse(&content, &path)?;
+        let base_record = ws
+            .state()
+            .get_page(&page_id)?
+            .ok_or_else(|| ConfedError::state(format!("{path}: no base record")))?;
+
+        if op.ops.iter().all(|o| o == "labels") {
+            return self
+                .push_labels_only(ws, op, &page_id, &file, &base_record)
+                .await;
+        }
+
+        let convert_opts = page_convert_options(ws, &path)?;
+        self.drop_foreign_marks(ws, &page_id, &path, &mut file)?;
+        self.warn_orphans(ws, &base_record, &path, &file, &convert_opts)?;
+        // The marked body, so a regenerated block keeps its comments (ADR-0021#d100)
+        let body_storage = if op.changes("body") {
+            let (body, opts) = self.upload_body(ws, &base_record, &path, &file, &convert_opts)?;
+            Some(self.build_storage(&base_record, &body, &opts)?)
+        } else {
+            None
+        };
+
+        let sent = body_storage.clone();
+        let mut updated = self
+            .client
+            .update_page(
+                &PageId::new(&page_id),
+                &PageUpdate {
+                    title: file.frontmatter.title.clone(),
+                    body_storage,
+                    version: base_record.version + 1,
+                    parent_id: file
+                        .frontmatter
+                        .parent_id
+                        .as_deref()
+                        .filter(|_| op.changes("parent"))
+                        .map(PageId::new),
+                    status: None,
+                    message: opts.message.clone(),
+                },
+            )
+            .await?;
+
+        // Updated: the base must follow whatever happens to the labels (ADR-0021#d98)
+        let labels_failed = if op.changes("labels") {
+            self.push_labels(&page_id, &base_record.labels, &file.frontmatter.labels)
+                .await
+        } else {
+            None
+        };
+
+        // An update cannot name "no parent", so the page is moved (SPEC-0002#s34)
+        if op.changes("parent") && file.frontmatter.parent_id.is_none() {
+            self.move_to_top(ws, &page_id).await?;
+            updated.summary.parent_id = None;
+        }
+        updated.summary.author = self.author_named(ws, updated.summary.author.take()).await?;
+
+        Self::commit_page(
+            ws,
+            &updated,
+            &path,
+            &file,
+            labels_failed.as_ref().map(|(now, _)| now.as_slice()),
+        )?;
+        if let Some(sent) = sent.filter(|sent| *sent != updated.body_storage) {
+            Self::take_in_server_text(ws, &page_id, &path, &sent, &updated.body_storage)?;
+        }
+        let log = |result: &str, detail: &str| {
+            ws.state().log(
+                "push-update",
+                Some(&page_id),
+                Some(base_record.version),
+                Some(updated.summary.version),
+                result,
+                Some(detail),
+            )
+        };
+        if let Some((_, e)) = labels_failed {
+            log("labels-failed", &e.to_string())?;
+            return Err(ConfedError::Other(format!(
+                "{path}: updated to version {}, but its labels could not be changed \
+                 ({e}); the next push tries them again",
+                updated.summary.version
+            )));
+        }
+        log("ok", &op.ops.join(","))?;
+        Ok(Some(PageChange {
+            page_id,
+            path,
+            title: updated.summary.title.clone(),
+            from_version: Some(base_record.version),
+            to_version: Some(updated.summary.version),
+            ops: op.ops.clone(),
+            parent: None,
+        }))
     }
 
     async fn move_to_top(&self, ws: &Workspace, page_id: &str) -> Result<()> {
@@ -1821,7 +1887,7 @@ impl SyncEngine {
         Ok(())
     }
 
-    fn planned_parent(&self, ws: &Workspace, path: &str) -> Result<ParentRef> {
+    fn planned_parent(ws: &Workspace, path: &str) -> Result<ParentRef> {
         let file = std::fs::read_to_string(ws.absolute(path))
             .ok()
             .and_then(|text| crate::frontmatter::parse(&text, path).ok());
@@ -1873,7 +1939,6 @@ impl SyncEngine {
     }
 
     pub(super) fn resolve_parent(
-        &self,
         ws: &Workspace,
         path: &str,
         file: &MarkdownFile,
@@ -1913,7 +1978,6 @@ impl SyncEngine {
 
     // Cloud stores a body other than the one sent (SPEC-0002#s32)
     fn take_in_server_text(
-        &self,
         ws: &mut Workspace,
         page_id: &str,
         path: &str,
@@ -1962,10 +2026,10 @@ impl SyncEngine {
             .await
             .unwrap_or_else(|_| file.frontmatter.labels.clone());
         let mut written = file.clone();
-        written.frontmatter.labels = labels.clone();
+        written.frontmatter.labels.clone_from(&labels);
         write_atomic(&ws.absolute(&op.path), &written.render()?)?;
         let mut record = base.clone();
-        record.labels = labels.clone();
+        record.labels.clone_from(&labels);
         record.markdown_hash = written.content_hash();
         ws.state().upsert_page(&record)?;
         if let Some(mut remote) = ws.state().get_remote(page_id)? {
@@ -1989,6 +2053,21 @@ impl SyncEngine {
             ops: op.ops.clone(),
             parent: None,
         }))
+    }
+
+    async fn push_labels(
+        &self,
+        page_id: &str,
+        base: &[String],
+        desired: &[String],
+    ) -> Option<(Vec<String>, ConfedError)> {
+        let e = self.sync_labels(page_id, base, desired).await.err()?;
+        let now = self
+            .client
+            .get_labels(&PageId::new(page_id))
+            .await
+            .unwrap_or_else(|_| base.to_vec());
+        Some((now, e))
     }
 
     pub(super) async fn sync_labels(
@@ -2060,7 +2139,6 @@ impl SyncEngine {
     }
 
     pub(super) fn commit_page(
-        &self,
         ws: &mut Workspace,
         page: &Page,
         path: &str,
@@ -2087,7 +2165,7 @@ impl SyncEngine {
             author: summary.author.clone(),
             attachments: attachments::to_refs(&ws.state().page_attachments(&summary.id.0)?),
         });
-        file.frontmatter.title = summary.title.clone();
+        file.frontmatter.title.clone_from(&summary.title);
 
         // The id is written first, into the file as it is now (ADR-0021#d95)
         let on_disk = std::fs::read_to_string(ws.absolute(path))
@@ -2096,7 +2174,10 @@ impl SyncEngine {
             .filter(|now| !now.matches_hash(&local.content_hash()));
         match on_disk {
             Some(mut newer) => {
-                newer.frontmatter.managed = file.frontmatter.managed.clone();
+                newer
+                    .frontmatter
+                    .managed
+                    .clone_from(&file.frontmatter.managed);
                 write_atomic(&ws.absolute(path), &newer.render()?)?;
             }
             None => write_atomic(&ws.absolute(path), &file.render()?)?,
@@ -2105,7 +2186,7 @@ impl SyncEngine {
         if let Some(labels) = server_labels {
             recorded.frontmatter.labels = labels.to_vec();
         }
-        self.write_storage_copy(ws, path, &page.body_storage)?;
+        Self::write_storage_copy(ws, path, &page.body_storage)?;
 
         let block_map =
             match confed_converter::storage_to_markdown(&page.body_storage, &convert_opts) {
@@ -2171,7 +2252,7 @@ impl SyncEngine {
 }
 
 #[cfg(test)]
-mod lost_create_tests {
+mod tests {
     use super::*;
     use confed_api::{PageStatus, PageSummary};
 
