@@ -37,9 +37,11 @@ pub fn run(mut ctx: Context) -> Result<Output> {
         "run it from a terminal; every action it offers is also a command \
          (status, diff, pull, push, resolve)",
     )?;
-    ctx.workspace()?;
+    ctx.workspace()?; // fail early with "run confed init" rather than on a blank screen
 
-    // The OS keyring blocks, so credentials are read before the event loop (ADR-0013#d266)
+    // Credentials are resolved out here: the OS keyring blocks, and the TUI must
+    // not stall its own event loop on it. A workspace with no session still
+    // opens — browsing, diffing and resolving are entirely offline.
     let (client, engine) = match connect(&mut ctx) {
         Ok(pair) => pair,
         Err(e) => {
@@ -59,6 +61,7 @@ pub fn run(mut ctx: Context) -> Result<Output> {
     let (mut guard, mut terminal) = term::TerminalGuard::enter()?;
     let outcome = event_loop(&mut terminal, &mut app);
     guard.restore();
+    // Let an in-flight operation stop cleanly before the runtime goes away.
     app.shutdown();
     runtime.shutdown_timeout(Duration::from_millis(500));
     outcome?;
@@ -126,7 +129,7 @@ fn event_loop(terminal: &mut term::Tui, app: &mut App) -> Result<()> {
 
         if event::poll(TICK).map_err(|e| ConfedError::io("polling for input", e))? {
             match event::read().map_err(|e| ConfedError::io("reading input", e))? {
-                // Windows reports both press and release (ADR-0013#d267)
+                // Windows reports both press and release; only act on press.
                 Event::Key(key) if key.kind == KeyEventKind::Press => app.on_key(key),
                 _ => {}
             }
@@ -152,7 +155,7 @@ mod tests {
 
     #[test]
     fn without_a_terminal_the_tui_exits_with_the_usage_code() {
-        // The harness never has a TTY on stdin (ADR-0013#d268)
+        // The test harness never has a TTY on stdin, so this is the real path.
         let error = require_terminal("`confed tui`", "use `confed resolve` instead")
             .expect_err("no terminal in a test process");
         assert_eq!(error.exit_code(), ExitCode::Usage);

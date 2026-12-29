@@ -116,7 +116,8 @@ pub(super) fn find_page_tag(text: &str) -> Option<usize> {
     let mut offset = 0;
     loop {
         let at = offset + text[offset..].find(PAGE_TAG)?;
-        // A link inside CDATA or a comment is not a link (ADR-0013#d164)
+        // A CDATA section or comment that opens before it, and is not closed
+        // by then, hides it: skip past its end and look again.
         let hidden = OPAQUE
             .iter()
             .filter_map(|(open, close)| {
@@ -223,13 +224,16 @@ pub(super) fn rewrite_tag(tag: &str, ctx: &LinkContext<'_>) -> Option<String> {
     let (link, named_space) = resolve_tag(tag, ctx)?;
     let (target_space, target_title) = link.meant.clone();
 
-    // A link to nothing is left alone (ADR-0013#d165)
+    // Judged by what exists, when that is known: a link to nothing is left
+    // as it is — rewriting it would only move where it fails — and one that
+    // reaches its page already needs nothing.
     if let Some(exists) = ctx.exists {
         if !exists(&target_space, &target_title) || link.reaches == link.meant {
             return None;
         }
     }
 
+    // What the tag must say for the link to resolve to the target from here.
     let wanted_space: Option<String> = if target_space == ctx.space_after {
         match &named_space {
             Some(_) if ctx.relativize => None,
@@ -243,6 +247,7 @@ pub(super) fn rewrite_tag(tag: &str, ctx: &LinkContext<'_>) -> Option<String> {
         return None;
     }
 
+    // Edit from the end, so earlier spans stay valid.
     let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
     if target_title != title {
         edits.push((title_attr.value_span.clone(), escape(&target_title, title_attr.quote)));

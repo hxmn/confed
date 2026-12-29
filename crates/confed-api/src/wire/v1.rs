@@ -406,7 +406,8 @@ impl Content {
             .and_then(|r| r.status.as_deref())
             .is_some_and(|s| s.eq_ignore_ascii_case("resolved"));
         let (kind, anchor) = match ext.inline_properties {
-            // A reply in an inline thread carries no anchor of its own (SPEC-0001#s12)
+            // A reply in an inline thread is inline too, but the anchor is the
+            // thread's: its own `inlineProperties` are empty.
             Some(_) if parent_comment_id.is_some() => (CommentKind::Inline, None),
             Some(props) => {
                 let text = props.original_selection.or(props.original_text).unwrap_or_default();
@@ -600,7 +601,8 @@ async fn recent_activity(
 
     let mut pages: Vec<PageId> = Vec::new();
     for content in hits.into_iter().filter_map(|hit| hit.content) {
-        // A server that ignores the `type` clause is not believed (ADR-0013#d24)
+        // A server that ignores the `type` clause must not have its pages
+        // mistaken for what was asked about.
         if content.kind.as_deref().is_some_and(|k| k != kind) {
             continue;
         }
@@ -616,12 +618,16 @@ async fn recent_activity(
                     .await;
                 match looked_up {
                     Ok(Content { container: Some(container), .. }) => container,
+                    // It changed somewhere, and nothing says where.
                     Ok(_) => return Ok(ContentActivity::Unbounded),
+                    // Deleted since the search listed it.
                     Err(ApiError::NotFound(_)) => continue,
                     Err(e) => return Err(e),
                 }
             }
         };
+        // Comments and files on blog posts, and comments on attachments, are
+        // not a page's.
         if container.kind.as_deref().is_some_and(|k| k != "page") {
             continue;
         }
@@ -702,6 +708,7 @@ pub async fn find_page_by_title(
 
 pub fn classify_move_probe(answer: ApiResult<serde_json::Value>) -> Probe {
     match answer {
+        // Nothing could have moved, but the route answered.
         Ok(_) => Probe::Available,
         Err(ApiError::Server { status: 405, .. }) => Probe::Unavailable,
         Err(ApiError::NotFound(body)) | Err(ApiError::Server { status: 400, body }) => {
@@ -713,6 +720,7 @@ pub fn classify_move_probe(answer: ApiResult<serde_json::Value>) -> Probe {
                 Probe::Unknown
             }
         }
+        // Refused by the resource itself: the route exists.
         Err(ApiError::Conflict(_)) => Probe::Available,
         Err(_) => Probe::Unknown,
     }
@@ -833,6 +841,7 @@ mod tests {
             recent_comments_cql("DOCS", 90),
             r#"space = "DOCS" and type = comment and lastmodified >= now("-90m")"#
         );
+        // Long gaps use coarser units, always rounded towards "further back".
         assert!(recent_comments_cql("DOCS", 3 * 24 * 60 + 1).ends_with(r#"now("-73h")"#));
         assert!(recent_comments_cql("DOCS", 90 * 24 * 60 + 1).ends_with(r#"now("-91d")"#));
         assert!(recent_comments_cql("DOCS", 0).ends_with(r#"now("-1m")"#));

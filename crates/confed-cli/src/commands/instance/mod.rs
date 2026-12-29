@@ -247,6 +247,7 @@ pub fn connection(ctx: &Context, instance: &Instance) -> Result<Connection> {
         (None, Flavor::DataCenter, None) => AuthMethod::Pat,
     };
 
+    // A workspace's own credential wins over the root's, below a flag.
     let mut members = std::collections::BTreeMap::new();
     if flagged.is_none() {
         for member in instance.enabled_members()? {

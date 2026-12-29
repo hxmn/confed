@@ -93,8 +93,8 @@ impl Output {
     }
 
     /// Serialize a command result struct into the envelope's `result`.
-    pub fn from_result<T: Serialize>(result: &T, human: impl Into<String>) -> Self {
-        Self::new(serde_json::to_value(result).unwrap_or_else(|_| json!({})), human)
+    pub fn from_result<T: Serialize>(data: &T, human: impl Into<String>) -> Self {
+        Self::new(serde_json::to_value(data).unwrap_or_else(|_| json!({})), human)
     }
 }
 
@@ -241,6 +241,7 @@ pub fn terminal_safe(text: &str) -> std::borrow::Cow<'_, str> {
     let mut chars = text.char_indices().peekable();
     while let Some((i, c)) = chars.next() {
         if c == '\u{1b}' {
+            // Ours: ESC [ digits/semicolons m.
             let rest = &text[i + 1..];
             if let Some(params) = rest.strip_prefix('[') {
                 let len = params
@@ -335,6 +336,7 @@ impl Filter<'_> {
             Value::Number(number) => number.to_string() == self.value,
             Value::Array(_) | Value::Object(_) => false,
         };
+        // A list matches by any of its elements: `[operations=space:read]`.
         let equal = match found {
             Some(Value::Array(items)) => items.iter().any(is),
             Some(value) => is(value),
@@ -382,6 +384,7 @@ fn parse_segment(text: &str) -> Result<Segment<'_>, String> {
     while !rest.is_empty() {
         let unclosed = || format!("`{text}`: a filter is written [field=value]");
         let inner = rest.strip_prefix('[').ok_or_else(unclosed)?;
+        // The first `]` that is not inside a quoted value.
         let mut quote = None;
         let close = inner.char_indices().find_map(|(at, c)| {
             match (quote, c) {
@@ -514,6 +517,7 @@ mod tests {
         let shown = terminal_safe(title);
         assert!(!shown.contains('\u{1b}') && !shown.contains('\u{202e}'), "{shown}");
         assert!(shown.contains("\\u{1b}[2J") && shown.contains("\\u{202e}"), "{shown}");
+        // confed's own colours, newlines and tabs pass.
         let ours = "\u{1b}[1;32mok\u{1b}[0m\n\tnext";
         assert_eq!(terminal_safe(ours), ours);
     }
@@ -592,12 +596,15 @@ mod tests {
             json!(["anonymous"])
         );
         assert_eq!(select(&envelope, "permissions[subject.name=nobody]"), json!([]));
+        // A value with a dot, a comma or a space in it: no quotes needed for
+        // the first two, and quotes for anything.
         assert_eq!(select(&envelope, "subjects[subject=group:a.b].count"), json!([2]));
         assert_eq!(select(&envelope, "subjects[subject=user:x,y].count"), json!([1]));
         assert_eq!(
             select(&envelope, "permissions[subject.name=\"Alice Ng\"].operation"),
             json!(["space:read"])
         );
+        // A number is compared as written; a list matches by any element.
         assert_eq!(select(&envelope, "subjects[count=2].subject"), json!(["group:a.b"]));
         assert_eq!(
             select(&envelope, "subjects[operations=page:create].subject"),

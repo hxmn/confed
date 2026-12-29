@@ -52,7 +52,7 @@ fn perturb(c: &Converted, perturbed: &[usize]) -> String {
 
 /// Assert that the original storage bytes of every block *not* in `changed`
 /// appear in `patched`, in order, without overlapping.
-fn assert_untouched_identical(
+fn assert_untouched_blocks_are_byte_identical(
     fixture: &str,
     storage: &str,
     map: &BlockMap,
@@ -108,7 +108,13 @@ fn editing_one_block_leaves_every_other_block_untouched() {
             .unwrap_or_else(|e| panic!("{} block {i}: {e}", f.name));
             assert!(out.contains(MARK), "{}: the edit did not reach the output", f.name);
             assert_eq!(out.matches(MARK).count(), 1, "{}: edit leaked", f.name);
-            assert_untouched_identical(&f.name, &f.storage, &c.block_map, &[i], &out);
+            assert_untouched_blocks_are_byte_identical(
+                &f.name,
+                &f.storage,
+                &c.block_map,
+                &[i],
+                &out,
+            );
             checked += 1;
         }
     }
@@ -117,7 +123,7 @@ fn editing_one_block_leaves_every_other_block_untouched() {
 
 #[test]
 fn editing_a_random_subset_leaves_the_rest_untouched() {
-    // Fixed seed: reproducible failures beat a wider search (ADR-0013#d72)
+    // A deterministic LCG: reproducible failures beat a wider search.
     let mut seed = 0x2545_F491_4F6C_DD1Du64;
     let mut next = move || {
         seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
@@ -150,7 +156,13 @@ fn editing_a_random_subset_leaves_the_rest_untouched() {
                 "{}: edited {chosen:?} but the output carries a different count",
                 f.name
             );
-            assert_untouched_identical(&f.name, &f.storage, &c.block_map, &chosen, &out);
+            assert_untouched_blocks_are_byte_identical(
+                &f.name,
+                &f.storage,
+                &c.block_map,
+                &chosen,
+                &out,
+            );
         }
     }
 }
@@ -173,7 +185,8 @@ fn editing_every_block_still_produces_well_formed_storage() {
         )
         .unwrap_or_else(|e| panic!("{}: {e}", f.name));
         assert_eq!(out.matches(MARK).count(), all.len(), "{}", f.name);
-        assert_untouched_identical(&f.name, &f.storage, &c.block_map, &all, &out);
+        // Blocks nobody touched are still verbatim.
+        assert_untouched_blocks_are_byte_identical(&f.name, &f.storage, &c.block_map, &all, &out);
     }
 }
 
@@ -204,7 +217,11 @@ fn deleting_a_block_removes_only_that_block() {
             )
             .unwrap_or_else(|e| panic!("{} delete {victim}: {e}", f.name));
 
-            // Removing a block can fuse its neighbouring lists (ADR-0013#d73)
+            // Removing a block can make its neighbours *adjacent*, and two
+            // adjacent Markdown lists with the same bullet are one list — the
+            // text genuinely says something different now, so those neighbours
+            // count as edited. This is the one documented case where deleting
+            // a block regenerates more than itself (see README, "Fusion").
             let mut changed = vec![victim];
             if crate::mdblock::split_blocks(&new_md).len() < c.block_map.len() - 1 {
                 if victim > 0 {
@@ -214,7 +231,13 @@ fn deleting_a_block_removes_only_that_block() {
                     changed.push(victim + 1);
                 }
             }
-            assert_untouched_identical(&f.name, &f.storage, &c.block_map, &changed, &out);
+            assert_untouched_blocks_are_byte_identical(
+                &f.name,
+                &f.storage,
+                &c.block_map,
+                &changed,
+                &out,
+            );
         }
     }
 }
@@ -246,7 +269,13 @@ fn inserting_a_block_does_not_disturb_its_neighbours() {
             )
             .unwrap_or_else(|e| panic!("{} insert at {at}: {e}", f.name));
             assert!(out.contains("ZZQINSERT"), "{}: insertion missing", f.name);
-            assert_untouched_identical(&f.name, &f.storage, &c.block_map, &[], &out);
+            assert_untouched_blocks_are_byte_identical(
+                &f.name,
+                &f.storage,
+                &c.block_map,
+                &[],
+                &out,
+            );
         }
     }
 }
@@ -256,6 +285,7 @@ fn a_stale_block_map_is_reported_rather_than_guessed_at() {
     let f = &corpus::load()[0];
     let c = storage_to_markdown(&f.storage, &corpus::options()).unwrap();
 
+    // Base Markdown that the map does not describe.
     let err = markdown_to_storage_patched(
         &f.storage,
         &c.block_map,
@@ -266,6 +296,7 @@ fn a_stale_block_map_is_reported_rather_than_guessed_at() {
     .unwrap_err();
     assert!(matches!(err, ConvertError::StaleBlockMap(_)), "got {err:?}");
 
+    // A map whose hashes no longer match.
     let mut tampered = c.block_map.clone();
     tampered.blocks[0].hash = "0".repeat(64);
     let err = markdown_to_storage_patched(
@@ -286,6 +317,7 @@ fn a_corrupted_preserved_fence_fails_the_push() {
         let Some(i) = c.block_map.blocks.iter().position(|b| b.kind == BlockKind::Preserved) else {
             continue;
         };
+        // Chop the closing tag off the preserved storage.
         let mut new_md = String::new();
         for (j, b) in c.block_map.blocks.iter().enumerate() {
             let text = slice_lines(&c.markdown, b.md_span.0, b.md_span.1);
@@ -342,6 +374,7 @@ fn a_block_map_pointing_inside_a_letter_is_stale_not_a_panic() {
     let opts = corpus::options();
     let ascii = "<p>Team Handbook</p><p>Onboarding</p>";
     let c = storage_to_markdown(ascii, &opts).unwrap();
+    // The same shape in Cyrillic: the first span now ends inside "Фраза".
     let cyrillic = "<p>Фраза 1. Фраза</p><p>Фраза 2.</p>";
     let edited = c.markdown.replace("Onboarding", "Changed");
     let err = markdown_to_storage_patched(cyrillic, &c.block_map, &c.markdown, &edited, &opts)

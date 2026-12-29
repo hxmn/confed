@@ -125,7 +125,8 @@ fn build_nav(pages: &[PageRecord]) -> Vec<NavEntry> {
         siblings.sort_by(|a, b| a.position.cmp(&b.position).then_with(|| a.title.cmp(&b.title)));
     }
 
-    // A page with an unknown parent is shown at the top, not dropped (ADR-0013#d48)
+    // A page whose parent is not in the workspace is shown at the top level,
+    // rather than vanishing from the navigation.
     let known: Vec<&str> = pages.iter().map(|p| p.page_id.as_str()).collect();
     let mut roots: Vec<&PageRecord> = children
         .iter()
@@ -136,7 +137,8 @@ fn build_nav(pages: &[PageRecord]) -> Vec<NavEntry> {
 
     let mut nav: Vec<NavEntry> = roots.iter().map(|page| entry_for(page, &children, 0)).collect();
 
-    // A hierarchy cycle must not drop pages from the site (ADR-0013#d49)
+    // A cycle in the hierarchy leaves pages with no root to hang from. Showing
+    // them at the top level is better than dropping them from the site.
     let mut reachable = Vec::new();
     collect_paths(&nav, &mut reachable);
     for page in pages {
@@ -156,7 +158,7 @@ fn entry_for(
     children: &HashMap<Option<String>, Vec<&PageRecord>>,
     depth: usize,
 ) -> NavEntry {
-    // A hierarchy cycle would recurse forever (ADR-0013#d50)
+    // A cycle in the hierarchy would otherwise recurse forever.
     let kids = if depth > 32 {
         Vec::new()
     } else {
@@ -185,6 +187,8 @@ fn render_nav(entries: &[NavEntry], indent: usize) -> String {
             let _ =
                 writeln!(out, "{pad}- {}: {}", yaml_scalar(&entry.title), yaml_scalar(&entry.path));
         } else {
+            // The parent page becomes the section's own landing page, which is
+            // what `navigation.indexes` renders.
             let _ = writeln!(out, "{pad}- {}:", yaml_scalar(&entry.title));
             let _ = writeln!(out, "{pad}  - {}", yaml_scalar(&entry.path));
             out.push_str(&render_nav(&entry.children, indent + 1));
@@ -200,6 +204,7 @@ fn yaml_scalar(value: &str) -> String {
 
 fn mkdocs_yml(site_name: &str, base_url: &str, nav: &[NavEntry]) -> String {
     let nav_yaml = if nav.is_empty() {
+        // With nothing pulled yet, let MkDocs infer the tree.
         "# Nothing has been pulled yet; re-run `confed mkdocs --force` after a pull\n\
          # to generate the navigation from the page hierarchy.\n"
             .to_string()
@@ -350,7 +355,10 @@ help:
 /// needs `confed mkdocs --force` again.
 fn link_docs_dir(root: &Path) -> Result<Vec<String>> {
     let docs = root.join("docs");
-    // Only a `docs/` of symlinks is rebuilt; anything else is the user's (ADR-0013#d51)
+    // Rebuilt from scratch, so pages deleted since last time do not linger —
+    // but only a `docs/` of symlinks, which is what this command makes. One
+    // that holds anything else is a page folder (a top-level page titled
+    // "docs") or the user's own, and removing it would lose their files.
     if let Some(foreign) = foreign_entry(&docs) {
         return Err(ConfedError::state_with_hint(
             format!(

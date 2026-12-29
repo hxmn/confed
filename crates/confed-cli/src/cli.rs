@@ -292,7 +292,8 @@ pub struct CloneArgs {
     pub source: Option<String>,
 
     /// Directory to create (defaults to the space key).
-    // `directory` is already the id of -C (ADR-0013#d25)
+    // Its own id: `directory` is already -C's, and clap would let one
+    // overwrite the other.
     #[arg(id = "target", value_name = "DIRECTORY", conflicts_with = "all")]
     pub directory: Option<PathBuf>,
 
@@ -478,7 +479,7 @@ pub struct TreeArgs {
 }
 
 #[derive(Args, Debug)]
-// `--version N` is the page's version here, not confed's (ADR-0013#d26)
+// `--version N` is this command's own: the version of the page, not confed's.
 #[command(disable_version_flag = true)]
 pub struct DiffArgs {
     /// Paths or globs to diff.
@@ -732,7 +733,7 @@ pub struct LogArgs {
 }
 
 #[derive(Args, Debug)]
-// `--version N` is the page's version here, not confed's (ADR-0013#d26)
+// `--version N` is this command's own: the version of the page, not confed's.
 #[command(disable_version_flag = true)]
 pub struct RestoreArgs {
     /// Page to restore (path or id).

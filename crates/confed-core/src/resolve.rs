@@ -127,10 +127,14 @@ pub fn finish_resolution(
     if !markers.is_empty() {
         return Ok(markers);
     }
+    // Still a valid page, before anything is written.
     crate::frontmatter::parse(resolved, &record.local_path)?;
 
     let _lock = ws.lock()?;
-    // Another confed may have moved the page on before the lock (ADR-0013#d184)
+    // What the caller read came before the lock: another confed may have
+    // pulled or pushed this page since. Writing the resolution over that, or
+    // the old record back, would undo it — so both are read again here, and
+    // a page that moved on is refused rather than resolved.
     let changed = || {
         ConfedError::state_with_hint(
             format!("{} changed since it was read", record.local_path),
@@ -157,7 +161,11 @@ pub fn finish_resolution(
         write_atomic(&path, resolved)?;
     }
 
-    // Adopting the resolved text as base would strand the merge on disk (ADR-0013#d185)
+    // Only the conflicted state changes. `markdown_hash` stays pointing at
+    // what the last sync wrote: the resolved text is a local edit on top of
+    // it, so `status` says "modified" and `push` has something to send.
+    // Adopting the resolved hash here would mark the page clean and silently
+    // strand the merge on disk.
     ws.atomically(|ws| {
         ws.state().set_sync_state(&record.page_id, SyncState::Clean)?;
         ws.state().log(
@@ -168,6 +176,8 @@ pub fn finish_resolution(
             "ok",
             None,
         )?;
+        // A conflicted file carried no inline comment marks; now that the
+        // hunks are gone they can be placed again.
         crate::sync::sync_marks(ws, &record.page_id, &record.local_path)
     })?;
     Ok(Vec::new())
@@ -268,6 +278,7 @@ mod tests {
         let (dir, mut ws, record, page) = conflicted_workspace();
         let resolved = take_side(&page, true);
 
+        // Another process advances the base meanwhile.
         let mut newer = record.clone();
         newer.version = 3;
         newer.storage_hash = "sh3".into();
@@ -277,6 +288,7 @@ mod tests {
         assert_eq!(ws.state().get_page("1").unwrap().unwrap().version, 3, "the newer base stays");
         assert_eq!(std::fs::read_to_string(dir.path().join("Runbook.md")).unwrap(), page);
 
+        // Or rewrites the file.
         ws.state().upsert_page(&record).unwrap();
         std::fs::write(dir.path().join("Runbook.md"), "rewritten").unwrap();
         let err = finish_resolution(&mut ws, &record, &page, &resolved).unwrap_err();

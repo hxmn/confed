@@ -38,6 +38,7 @@ pub fn parse(reference: &str) -> Option<ParsedUrl> {
         .path_segments()
         .map(|s| s.filter(|p| !p.is_empty()).map(decode).collect())
         .unwrap_or_default();
+    // Cloud puts everything under /wiki; a Data Center may sit under a context path.
     let at = |name: &str| segments.iter().position(|s| s == name);
     let target = if let Some(id) = query("pageId").filter(|id| is_id(id)) {
         UrlRef::Page { id, space: None }
@@ -51,6 +52,7 @@ pub fn parse(reference: &str) -> Option<ParsedUrl> {
                 UrlRef::Page { id: id.clone(), space: Some(key.clone()) }
             }
             [key, pages, kind, id, ..] if pages == "pages" && !is_id(kind) && is_id(id) => {
+                // `/spaces/KEY/pages/edit-v2/ID` and the like.
                 UrlRef::Page { id: id.clone(), space: Some(key.clone()) }
             }
             [key] => UrlRef::Space { space: key.clone() },

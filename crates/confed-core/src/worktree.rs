@@ -184,6 +184,7 @@ pub fn read_working_files(ws: &Workspace) -> Result<(Vec<LocalFile>, Scan)> {
     for entry in WalkDir::new(ws.root())
         .into_iter()
         .filter_entry(|e| {
+            // Skip hidden directories: sidecars, .git, and confed's own state.
             let name = e.file_name().to_string_lossy();
             e.depth() == 0 || !name.starts_with('.')
         })
@@ -248,6 +249,7 @@ pub fn compute_status(
     let remote_by_id: HashMap<&str, &RemotePage> =
         remote.iter().map(|p| (p.page_id.as_str(), p)).collect();
 
+    // BTreeMap keeps the output ordered by path without a later sort.
     let mut out: BTreeMap<String, PageStatus> = BTreeMap::new();
     let mut seen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
 
@@ -300,7 +302,8 @@ pub fn compute_status(
 
         let local_dirty = local.content_hash != base_record.markdown_hash
             && !local.file.matches_hash(&base_record.markdown_hash);
-        // Labels change without a new version (SPEC-0001#s62)
+        // Labels change on the server without a new version: the page is
+        // behind when the server's labels are not the base's, at its version.
         let remote_ahead = remote_record.is_some_and(|r| {
             !r.deleted
                 && (r.version > base_record.version
@@ -376,11 +379,14 @@ pub fn compute_status(
         );
     }
 
+    // Base records with no working file: deleted locally.
     for record in base {
         if seen_ids.contains(&record.page_id) {
             continue;
         }
-        // An edited `page_id` is tampering, never a deletion (ADR-0013#d257)
+        // Its file is there, naming another page: the `page_id` was edited by
+        // hand. That is tampering, not a deletion — a deletion would be pushed
+        // with --allow-delete, and take the real page down.
         if let Some(found) = out.get_mut(&record.local_path) {
             let named = found.page_id.clone().unwrap_or_default();
             found.tampering.push(frontmatter::Tampering {
@@ -408,6 +414,8 @@ pub fn compute_status(
                 state,
                 base_version: Some(record.version),
                 remote_version: remote_record.map(|r| r.version),
+                // A file deleted here whose page is gone on the server too has
+                // nothing left to lose: the page is simply forgotten.
                 local_dirty: state != PageState::RemoteDeleted,
                 remote_ahead: remote_record.is_some_and(|r| r.version > record.version),
                 field_changes: FieldChanges::default(),
@@ -418,9 +426,13 @@ pub fn compute_status(
         );
     }
 
+    // Pages fetch found that were never materialized, under the path pull
+    // will give them.
     let planned = crate::paths::plan_from_records(remote, base);
     for record in remote {
-        // After a rebuild the file claims its page (ADR-0013#d258)
+        // A page a file already names — after `.state.db` was rebuilt, every
+        // file — is that file's (`?`, which the next pull adopts), not a
+        // second, new page.
         if record.deleted
             || base_by_id.contains_key(record.page_id.as_str())
             || seen_ids.contains(&record.page_id)
@@ -453,7 +465,7 @@ pub fn compute_status(
 /// Scan the workspace and compute status for everything in it.
 pub fn scan(ws: &Workspace) -> Result<Scan> {
     let (files, mut scan) = read_working_files(ws)?;
-    // Status compares hashes, so bodies stay unread (ADR-0013#d259)
+    // Hashes and versions are all a status compares: the bodies stay unread.
     scan.pages =
         compute_status(&files, &ws.state().all_pages_meta()?, &ws.state().all_remote_meta()?);
     Ok(scan)

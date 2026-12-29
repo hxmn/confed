@@ -74,7 +74,7 @@ impl PageStore {
         let path = dir.join(PAGES_DB_FILENAME);
         let new = !path.exists();
         let conn = Connection::open(&path)?;
-        // Page bodies are private to the user (ADR-0013#d176)
+        // Page bodies: the user's alone.
         if new {
             crate::session::restrict_permissions(&path)?;
         }
@@ -368,6 +368,7 @@ mod tests {
         store.put_body("1", 7, "<p>seven</p>").unwrap();
         store.put_body("1", 8, "<p>eight</p>").unwrap();
 
+        // A page reverted on the server costs nothing to pull again.
         assert_eq!(store.body("1", 7).unwrap().as_deref(), Some("<p>seven</p>"));
         assert_eq!(store.body("1", 8).unwrap().as_deref(), Some("<p>eight</p>"));
     }
@@ -408,6 +409,7 @@ mod tests {
         assert_eq!(stored.comments, "[1,2]");
         assert_eq!(stored.attachments, "[\"a\"]", "the attachments are left alone");
 
+        // Attachments seen at a new version, the comments unread: those stay.
         store.put_attachments("1", 8, "[\"a\",\"b\"]").unwrap();
         let stored = store.extras("1", 8).unwrap().unwrap();
         assert_eq!(
@@ -417,11 +419,13 @@ mod tests {
         store.put_extras("1", 7, &extras).unwrap();
         store.put_comments("1", 7, "[1,2]").unwrap();
 
+        // No snapshot at that version, or none at all: nothing to update.
         store.put_comments("1", 8, "[9]").unwrap();
         store.put_comments("2", 1, "[9]").unwrap();
         assert_eq!(store.extras("1", 7).unwrap().unwrap().comments, "[1,2]");
         assert!(store.extras("2", 1).unwrap().is_none());
 
+        // And the same the other way round, for attachments listed again.
         store.refresh_attachments("1", 7, "[\"a\",\"c\"]").unwrap();
         store.refresh_attachments("1", 8, "[]").unwrap();
         store.refresh_attachments("2", 1, "[\"z\"]").unwrap();
@@ -441,6 +445,7 @@ mod tests {
         store.set_comments_checked_at("2026-02-02T00:00:00Z").unwrap();
         assert_eq!(store.comments_checked_at().unwrap().as_deref(), Some("2026-02-02T00:00:00Z"));
 
+        // The attachments have a mark of their own.
         assert_eq!(store.attachments_checked_at().unwrap(), None);
         store.set_attachments_checked_at("2026-03-03T00:00:00Z").unwrap();
         assert_eq!(

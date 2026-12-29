@@ -52,6 +52,7 @@ impl DiffSide {
 
 /// The working file, with its frontmatter dimmed and headings highlighted.
 pub fn preview(ws: &Workspace, path: &str) -> Vec<Line> {
+    // A page fetch found but pull has not written has a path, but no file yet.
     if path.is_empty() || !ws.absolute(path).exists() {
         return vec![Line::new(
             LineKind::Warn,
@@ -68,6 +69,7 @@ pub fn preview(ws: &Workspace, path: &str) -> Vec<Line> {
 
 pub fn render_markdown(content: &str) -> Vec<Line> {
     let mut lines = Vec::new();
+    // Frontmatter runs from a leading `---` to the next one.
     let mut in_frontmatter = content.starts_with("---");
     for (number, text) in content.lines().enumerate() {
         if in_frontmatter {
@@ -106,7 +108,8 @@ fn build_diff(ws: &Workspace, page_id: &str, path: &str, side: DiffSide) -> Resu
         return Ok(vec![Line::new(LineKind::Warn, "No base version yet — run `confed fetch`.")]);
     };
 
-    // Any other context would show differences nobody made (ADR-0013#d269)
+    // The same context the file on disk was rendered with, so the diff shows
+    // real changes rather than a difference in how the two sides were rendered.
     let options = confed_core::sync::page_convert_options(ws, path)?;
 
     let storage = match side {

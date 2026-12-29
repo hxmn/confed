@@ -8,6 +8,8 @@ use confed_core::error::{ConfedError, Result};
 use serde_json::json;
 
 pub async fn run(ctx: &mut Context, args: &OpenArgs) -> Result<Output> {
+    // A URL is only formatted, never fetched: the client that formats it
+    // needs the workspace's server and flavor, not its credential.
     let ws = ctx.workspace()?;
     let space_key = ws.space_key()?;
     let base_url = ws.base_url()?.ok_or_else(|| {
@@ -30,6 +32,7 @@ pub async fn run(ctx: &mut Context, args: &OpenArgs) -> Result<Output> {
         None => format!("{}/spaces/{space_key}", client.base_url()),
     };
 
+    // Printing is the right default when nobody is watching a browser.
     let print_only = args.print || ctx.global.json || !ctx.is_interactive();
     if print_only {
         return Ok(Output::new(json!({ "url": url, "opened": false }), format!("{url}\n")));

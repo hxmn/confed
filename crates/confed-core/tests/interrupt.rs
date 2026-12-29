@@ -25,6 +25,7 @@ async fn an_interrupt_stops_between_pages_and_keeps_the_outcome() {
     );
     engine.pull(&mut ws, &PullOptions::everything()).await.unwrap();
 
+    // Both edited, then Ctrl-C before the push starts its first page.
     for file in ["Team Handbook.md", "Onboarding.md"] {
         let path = dir.path().join(file);
         let text = std::fs::read_to_string(&path).unwrap();
@@ -38,6 +39,7 @@ async fn an_interrupt_stops_between_pages_and_keeps_the_outcome() {
     let json = serde_json::to_value(&outcome).unwrap();
     assert_eq!(json["interrupted"], true, "the JSON says so");
 
+    // The same for a pull: the outcome comes back, nothing is half-written.
     mock.remote_edit("1001", "<p>Changed on the server.</p>");
     let outcome = engine.pull(&mut ws, &PullOptions::everything()).await.unwrap();
     assert!(outcome.interrupted);

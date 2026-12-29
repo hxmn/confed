@@ -329,6 +329,7 @@ impl PushOutcome {
             entry(&mut pages, &path, &blocked.page_id).skipped.push(blocked.reason.clone());
         }
         for failed in &self.failed {
+            // Comment failures name the page by id and title only.
             let path = if failed.path.is_empty() { &failed.title } else { &failed.path };
             entry(&mut pages, path, &failed.page_id).failed.push(failed.error.clone());
         }
@@ -356,6 +357,8 @@ pub(super) struct CommentWork {
     pub(super) resolved: Vec<String>,
     pub(super) failed: Vec<FailedPage>,
 }
+
+// ------------------------------------------------------------ the engine ----
 
 /// Refuse to post a body draft whose paragraph has unpushed edits: Confluence
 /// checks the selection against its own copy, which does not have them.
@@ -477,7 +480,8 @@ impl SyncEngine {
             {
                 continue;
             }
-            // `has_local_work` leaves out conflicted pages (ADR-0013#d237)
+            // Checked before `has_local_work`, which excludes conflicted pages:
+            // a conflict must be reported to the user, not silently dropped.
             if status.state == PageState::Conflicted {
                 plan.skipped.push(BlockedPage {
                     page_id: status.page_id.clone().unwrap_or_default(),
@@ -491,7 +495,9 @@ impl SyncEngine {
             if !status.state.has_local_work() {
                 continue;
             }
-            // A conflict hunk is never uploaded, whatever the state says (ADR-0013#d238)
+            // Whatever the recorded state, a body that still holds a conflict
+            // hunk is not uploaded: a hand edit after `confed resolve` that
+            // left the markers behind would otherwise publish them.
             if files
                 .iter()
                 .find(|f| f.path == status.path)
@@ -519,7 +525,7 @@ impl SyncEngine {
                 continue;
             }
 
-            // Refused when the remote moved past the base (ADR-0013#d239)
+            // Optimistic concurrency: refuse when the remote moved past our base.
             if let (Some(page_id), Some(base_version)) = (&status.page_id, status.base_version) {
                 if let Some(remote) = remote_by_id.get(page_id.as_str()) {
                     if remote.version > base_version && !remote.deleted {
@@ -571,7 +577,10 @@ impl SyncEngine {
                 }
                 _ => {
                     let mut ops = Vec::new();
-                    // Cloud's page update wants a body, a label change does not (SPEC-0001#s63)
+                    // A change of labels alone leaves the body as it was: no
+                    // body goes up for it, and no version is saved. (A title or
+                    // parent change still sends the body: Cloud's page update
+                    // wants one.)
                     let metadata_only = status.field_changes.labels
                         && !status.field_changes.title
                         && !status.field_changes.parent
@@ -608,7 +617,8 @@ impl SyncEngine {
             }
         }
 
-        // Parents are created first and children deleted first (ADR-0013#d240)
+        // Creates run parent-first (shallower paths sort first); deletes run
+        // child-first so a parent is never removed out from under its children.
         plan.ops.sort_by_key(|op| {
             let depth = op.path.matches('/').count();
             match op.kind {
@@ -620,7 +630,9 @@ impl SyncEngine {
 
         if opts.with_attachments {
             for status in &statuses {
-                // A new page's files wait for its id (ADR-0013#d241)
+                // A page this push creates has no id yet: its files are planned
+                // under an empty one, which `push` fills in once the page
+                // exists, so they go up with the push that creates it.
                 let created = status.page_id.is_none()
                     && plan
                         .ops
@@ -631,6 +643,7 @@ impl SyncEngine {
                     None if created => &String::new(),
                     None => continue,
                 };
+                // A page fetched but never written has no sidecar to scan.
                 if status.path.is_empty() {
                     continue;
                 }
@@ -652,7 +665,9 @@ impl SyncEngine {
                 for action in attachments::diff_attachments(&sidecar, &recorded)? {
                     let (kind, attachment_id) = match &action {
                         attachments::AttachmentAction::Unchanged { .. } => continue,
-                        // Uploading it would undo a deletion on the server (ADR-0013#d242)
+                        // Not a new file: the copy of an attachment deleted on
+                        // the server, which a pull has yet to take away.
+                        // Uploading it would quietly undo the deletion.
                         attachments::AttachmentAction::Upload { filename }
                             if removed.iter().any(|r| &r.filename == filename) =>
                         {
@@ -799,6 +814,8 @@ impl SyncEngine {
         };
 
         if opts.dry_run {
+            // A body that would go up regenerated whole is said in the dry run
+            // too: it is what loses formatting in blocks nobody touched.
             for op in plan
                 .ops
                 .iter()
@@ -819,6 +836,8 @@ impl SyncEngine {
                 self.warn_orphans(ws, &base, &op.path, &file, &convert_opts)?;
                 let (body, opts) = self.upload_body(ws, &base, &op.path, &file, &convert_opts)?;
                 let _ = self.build_storage(&base, &body, &opts);
+                // What the blocks this edit regenerates hold that Markdown
+                // cannot carry: said before it is lost, not found on the page.
                 if let Ok(base_md) =
                     confed_converter::storage_to_markdown(&base.storage_body, &convert_opts)
                 {
@@ -830,6 +849,7 @@ impl SyncEngine {
                         &convert_opts,
                     )
                     .unwrap_or_default();
+                    // Lines of the file before its body: the frontmatter.
                     let head = crate::frontmatter::split(&text)
                         .map(|(_, body)| text[..text.len() - body.len()].lines().count())
                         .unwrap_or(0);
@@ -847,12 +867,15 @@ impl SyncEngine {
                     path: op.path.clone(),
                     title: op.title.clone(),
                     from_version: op.base_version,
+                    // Labels alone save no version.
                     to_version: if op.ops.iter().all(|o| o == "labels") {
                         op.base_version
                     } else {
                         op.base_version.map(|v| v + 1)
                     },
                     ops: op.ops.clone(),
+                    // A page to be created has nothing else to review but
+                    // where it goes.
                     parent: (op.kind == PushKind::Create)
                         .then(|| self.planned_parent(ws, &op.path))
                         .transpose()?,
@@ -863,7 +886,8 @@ impl SyncEngine {
                     PushKind::Delete => outcome.deleted.push(change),
                 }
             }
-            // A dry run promises nothing else will happen (ADR-0013#d243)
+            // A dry run that hides attachment and comment work is worse than no
+            // dry run: it reads as a promise that nothing else will happen.
             for op in &plan.attachment_ops {
                 match op.kind {
                     AttachmentOpKind::Upload | AttachmentOpKind::Reupload => {
@@ -885,6 +909,7 @@ impl SyncEngine {
             return Ok(outcome.by_page());
         }
 
+        // New pages created during this run, so children can find their parent.
         let mut created_ids: HashMap<String, String> = HashMap::new();
         self.progress.stage("Pushing", Some(plan.ops.len()));
 
@@ -912,11 +937,14 @@ impl SyncEngine {
         }
 
         if outcome.interrupted {
+            // Pages already pushed are recorded; attachments and comments wait
+            // for the next push, which plans them afresh.
             self.progress.finish();
             return Ok(outcome.by_page());
         }
 
-        // Pages created together may link to each other (ADR-0013#d244)
+        // A page created here that links to another created after it went up
+        // with that link raw: now that the other exists, it is linked.
         self.relink_created(ws, &created_ids, opts, &mut outcome).await?;
         let done: Vec<PushOp> = plan
             .ops
@@ -926,8 +954,11 @@ impl SyncEngine {
             .collect();
         self.warn_dead_links(ws, &done)?;
 
-        // Files follow bodies, which keeps a dangling link brief (ADR-0013#d245)
+        // Attachments after page bodies: a body that references a new file is
+        // uploaded first, so the reference is never dangling for long.
         if opts.with_attachments {
+            // The files of a page created above take its new id; those of a
+            // page whose create failed wait for the push that creates it.
             let ops: Vec<AttachmentOp> = plan
                 .attachment_ops
                 .iter()
@@ -1126,7 +1157,8 @@ impl SyncEngine {
     ) -> Result<Vec<confed_api::Attachment>> {
         let mut uploaded = Vec::new();
         for op in ops {
-            // One failure must not hide what this push already sent (ADR-0013#d196)
+            // One file's failure is reported with the pages', not raised: what
+            // this push already sent must still reach the caller.
             match self.push_attachment(ws, opts, op, outcome).await {
                 Ok(Some(attachment)) => uploaded.push(attachment),
                 Ok(None) => {}
@@ -1171,7 +1203,9 @@ impl SyncEngine {
                 outcome.attachments_uploaded.push(op.file.clone());
                 Ok(Some(attachment))
             }
-            // A server delete needs the explicit opt-in (ADR-0013#d246)
+            // Deleting an attachment removes content from the server, so it
+            // follows the same explicit opt-in as deleting a page — and is
+            // reported as skipped rather than dropped on the floor.
             AttachmentOpKind::Delete => {
                 let Some(attachment_id) = &op.attachment_id else { return Ok(None) };
                 if !opts.deletes_attachments() {
@@ -1230,7 +1264,8 @@ impl SyncEngine {
                     }
                     self.refresh_attachments(ws, page_id, &listed)?;
                 }
-                // Not worth failing a push that went through (ADR-0013#d247)
+                // Not worth failing a push that went through: the list is
+                // owed, and the next fetch reads it.
                 Err(e) => {
                     tracing::debug!(
                         target: "confed::sync",
@@ -1287,7 +1322,8 @@ impl SyncEngine {
                     created_ids.insert(path.clone(), page.summary.id.0.clone());
                     page.summary.author = self.author_named(ws, page.summary.author.take()).await?;
                     self.commit_page(ws, &page, &path, &file, None)?;
-                    // The base is what was sent, not what is on disk now (ADR-0013#d248)
+                    // The base is what was sent. Should the file have changed
+                    // since, that change is still owed, and shows as one.
                     if let Some(mut record) = ws.state().get_page(&page.summary.id.0)? {
                         record.markdown_hash = sent.content_hash;
                         ws.state().upsert_page(&record)?;
@@ -1315,7 +1351,9 @@ impl SyncEngine {
                 let convert_opts = page_convert_options(ws, &path)?;
                 let storage = confed_converter::markdown_to_storage(&file.body, &convert_opts)?;
 
-                // Recorded first, so a lost answer cannot create the page twice (ADR-0013#d249)
+                // Written before the request goes out, removed once its id is
+                // in the file: whatever happens between — a lost answer, a
+                // kill — the next push knows a page may already exist.
                 let sent = SentCreate {
                     title: file.frontmatter.title.clone(),
                     parent_id: parent_id.clone(),
@@ -1340,6 +1378,8 @@ impl SyncEngine {
                     .await;
                 let created = match created {
                     Ok(created) => created,
+                    // No answer: the page may exist. The record stays for the
+                    // next push to look for it.
                     Err(
                         e @ (confed_api::ApiError::Network { .. } | confed_api::ApiError::Io(_)),
                     ) => return Err(e.into()),
@@ -1376,7 +1416,9 @@ impl SyncEngine {
             PushKind::Update => {
                 let Some(page_id) = op.page_id.clone() else { return Ok(None) };
                 let path = op.path.clone();
-                // Cloud adds comment markers without a new version (SPEC-0001#s64)
+                // Markers somebody added since the base was recorded — on
+                // Cloud with no new version to say so — are taken in first,
+                // so the blocks this push copies carry them.
                 if op.ops.iter().any(|o| o == "body") {
                     self.adopt_server_markers(ws, &page_id).await?;
                 }
@@ -1388,7 +1430,8 @@ impl SyncEngine {
                     .get_page(&page_id)?
                     .ok_or_else(|| ConfedError::state(format!("{path}: no base record")))?;
 
-                // Labels alone are no new version (SPEC-0001#s65)
+                // Labels alone are no new version: they are added and removed,
+                // and the page is left at the version it has.
                 if op.ops.iter().all(|o| o == "labels") {
                     return self.push_labels_only(ws, op, &page_id, &file, &base_record).await;
                 }
@@ -1397,6 +1440,8 @@ impl SyncEngine {
                 let mut file = file;
                 self.drop_foreign_marks(ws, &page_id, &path, &mut file)?;
                 self.warn_orphans(ws, &base_record, &path, &file, &convert_opts)?;
+                // The marked body: a regenerated block keeps its inline comment
+                // markers, so an edit next to a thread does not orphan it.
                 let body_storage = if op.ops.iter().any(|o| o == "body") {
                     let (body, opts) =
                         self.upload_body(ws, &base_record, &path, &file, &convert_opts)?;
@@ -1426,7 +1471,9 @@ impl SyncEngine {
                     )
                     .await?;
 
-                // The base follows the page even if its labels fail (ADR-0013#d250)
+                // The page is updated: from here on the base must follow it,
+                // whatever happens to the labels, or the next push would be
+                // refused as stale against a version it made itself.
                 let labels_failed = if op.ops.iter().any(|o| o == "labels") {
                     match self
                         .sync_labels(&page_id, &base_record.labels, &file.frontmatter.labels)
@@ -1447,7 +1494,9 @@ impl SyncEngine {
                     None
                 };
 
-                // An update can name a new parent, but not none (SPEC-0001#s66)
+                // `parent_id` taken out of the file: the page goes to the top
+                // of the space. An update can only name a new parent, not
+                // none, so it is moved beside a top-level page instead.
                 if op.ops.iter().any(|o| o == "parent") && file.frontmatter.parent_id.is_none() {
                     self.move_to_top(ws, &page_id).await?;
                     updated.summary.parent_id = None;
@@ -1504,7 +1553,7 @@ impl SyncEngine {
     /// Make `page_id` a top-level page, placed after the last top-level page
     /// this workspace knows of.
     async fn move_to_top(&self, ws: &Workspace, page_id: &str) -> Result<()> {
-        // A page in a folder shows no parent page (SPEC-0001#s67)
+        // A page in a folder shows no parent page either; beside it is in it.
         let contained = super::fetch::contained_pages(ws)?;
         let mut top: Vec<RemotePage> = ws
             .state()
@@ -1560,7 +1609,9 @@ impl SyncEngine {
             )
         };
         let stale = |reason: String| -> Result<String> {
-            // A full regeneration may rewrite untouched blocks, so it is said (ADR-0013#d251)
+            // Falling back means the whole document is regenerated, so blocks
+            // the user never touched may be rewritten. Say so rather than
+            // silently reformatting the page.
             tracing::warn!(
                 target: "confed::sync",
                 page = %base.page_id, %reason,
@@ -1576,7 +1627,10 @@ impl SyncEngine {
         };
         match patch(&block_map) {
             Ok(storage) => Ok(storage),
-            // A stale map is rebuilt before patching is given up (ADR-0013#d252)
+            // The map stored at pull no longer fits today's rendering of the
+            // base — a linked page renamed, a mention now resolved, a newer
+            // converter. The map of that rendering does, so patching is tried
+            // with it before giving up on it.
             Err(confed_converter::ConvertError::StaleBlockMap(reason)) => {
                 match patch(&base_md.block_map) {
                     Ok(storage) => Ok(storage),
@@ -1633,6 +1687,7 @@ impl SyncEngine {
                     end: start + anchor.text.len(),
                     note: mark.note.clone(),
                 }),
+                // Text gone altogether is `warn_orphans`'s to say.
                 None if file.body.contains(&anchor.text) => self.note(format!(
                     "{path}: inline comment {} on \"{}\" will be orphaned: the occurrence \
                      of its text it was on is gone, or can no longer be told from the others",
@@ -1772,6 +1827,7 @@ impl SyncEngine {
         if let Some(parent) = &file.frontmatter.parent_id {
             return Ok(Some(parent.clone()));
         }
+        // A page in `A/B/C.md` is a child of the page in `A/B.md`.
         let Some((dir, _)) = path.rsplit_once('/') else { return Ok(None) };
         let parent_path = format!("{dir}.md");
 
@@ -1788,7 +1844,9 @@ impl SyncEngine {
             if let Ok(parsed) = crate::frontmatter::parse(&content, &parent_path) {
                 return match parsed.frontmatter.page_id() {
                     Some(id) => Ok(Some(id.to_string())),
-                    // Without its parent the page would land at the top of the space (ADR-0013#d253)
+                    // A parent page that does not exist yet — its create
+                    // failed, or was left out of this push. Created without
+                    // it, the child would land at the top of the space.
                     None => Err(ConfedError::state_with_hint(
                         format!("{path}: its parent {parent_path} was not created"),
                         "push the parent first; the next push creates this page under it",
@@ -1916,6 +1974,7 @@ impl SyncEngine {
         };
         let found = match self.client.find_page_by_title(&self.space.key, &sent.title).await {
             Ok(found) => found,
+            // Nowhere to look: creating is all that is left, as before.
             Err(confed_api::ApiError::Unsupported { .. }) => None,
             Err(e) => return Err(e.into()),
         };
@@ -1965,7 +2024,8 @@ impl SyncEngine {
         file.frontmatter.managed = Some(Managed {
             schema: crate::frontmatter::SCHEMA_VERSION,
             page_id: summary.id.0.clone(),
-            // The server's answer names the space best (ADR-0013#d254)
+            // The server's answer names the space, when it does; else this
+            // workspace's. Not the larger of the two strings.
             space_key: if summary.space_key.is_empty() {
                 ws.space_key().unwrap_or_default()
             } else {
@@ -1981,7 +2041,13 @@ impl SyncEngine {
         });
         file.frontmatter.title = summary.title.clone();
 
-        // The id is written first: a page no file names is created twice (ADR-0013#d255)
+        // The id goes into the file first. Everything after it can fail and
+        // be redone; a page the file does not name would be created again.
+        //
+        // The file is read again first: one saved while the request was out
+        // is a newer edit, not what was sent. It keeps its text and gets only
+        // the managed block, and the base stays what was sent, so the page
+        // reads as modified and the edit goes up with the next push.
         let on_disk = std::fs::read_to_string(ws.absolute(path))
             .ok()
             .and_then(|text| crate::frontmatter::parse(&text, path).ok())
@@ -1997,9 +2063,11 @@ impl SyncEngine {
         if let Some(labels) = server_labels {
             recorded.frontmatter.labels = labels.to_vec();
         }
+        // The server's response is the new truth, including for the copy on disk.
         self.write_storage_copy(ws, path, &page.body_storage)?;
 
-        // Without a block map the next push only regenerates the body (ADR-0013#d256)
+        // Only the block map comes of this; without one, the next push of the
+        // page regenerates its body rather than patching it.
         let block_map =
             match confed_converter::storage_to_markdown(&page.body_storage, &convert_opts) {
                 Ok(converted) => serde_json::to_string(&converted.block_map).ok(),
@@ -2016,6 +2084,7 @@ impl SyncEngine {
         let slug =
             path.rsplit('/').next().and_then(|f| f.strip_suffix(".md")).unwrap_or(path).to_string();
 
+        // The base and the remote copy advance together.
         ws.state().atomically(|state| {
             state.upsert_page(&PageRecord {
                 page_id: summary.id.0.clone(),

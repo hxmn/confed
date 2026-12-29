@@ -50,6 +50,8 @@ pub const OP: &str = "mv";
 /// than read with the fields this one does not know silently dropped.
 pub const PLAN_VERSION: u32 = 1;
 
+// ------------------------------------------------------------------ plan ---
+
 /// A space taking part in a move.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpaceRef {
@@ -260,6 +262,7 @@ pub struct MovePlan {
     #[serde(default)]
     pub warnings: Vec<String>,
 
+    // Filled in as the steps run.
     /// Pages whose title change has been made on the server.
     #[serde(default)]
     pub renamed: Vec<String>,
@@ -348,6 +351,7 @@ impl MovePlan {
 
     /// Whether the server has been asked to move this root.
     fn was_requested(&self, root: &str) -> bool {
+        // A journal from before `requested` asked for its only root.
         self.requested.iter().any(|r| r == root) || (self.move_requested && self.roots.is_empty())
     }
 
@@ -531,6 +535,7 @@ pub async fn draft(
     checks.place(&mut pages)?;
 
     let warnings = std::mem::take(&mut checks.warnings);
+    // Links the move breaks, in every registered workspace.
     let mut plan = MovePlan {
         plan_version: PLAN_VERSION,
         source: req.source.clone(),
@@ -561,7 +566,8 @@ pub async fn draft(
         verified: None,
     };
     checks.find_links(&mut plan, &ids)?;
-    // Probed last, so it does not hide the plan's other problems (ADR-0013#d147)
+    // Last, so that a server that cannot move does not hide everything else
+    // that is wrong with the move.
     checks.probe_move(&mut plan, first).await;
     let mut blocking = checks.blocking;
     blocking.dedup();
@@ -671,6 +677,7 @@ impl Checks<'_> {
                     if let Some(at) =
                         subtree[..start].iter().position(|(k, d)| k == &kid.page_id && *d == 0)
                     {
+                        // An earlier root is under this one.
                         let path = src
                             .state()
                             .get_page(&kid.page_id)?
@@ -808,6 +815,7 @@ impl Checks<'_> {
             }
         }
 
+        // Attachments added, replaced or removed locally.
         let engine = SyncEngine::new(client.clone(), req.source.id(), 0);
         let attachment_work = engine.plan_push(
             src,
@@ -946,7 +954,9 @@ impl Checks<'_> {
             }
         }
 
-        // A title must be free in both spaces, since the rename comes first (ADR-0013#d148)
+        // A page that takes a new title is renamed in the source space, before
+        // it moves: the title must be free there too (but for the pages that
+        // are leaving), and no two moved pages may end up with one title.
         let moving: HashSet<&str> = pages.iter().map(|p| p.page_id.as_str()).collect();
         let source_taken: HashMap<String, String> = self
             .src
@@ -1103,6 +1113,7 @@ impl Checks<'_> {
         let index = PageIndex::of(spaces, plan)?;
         let exists = |space: &str, title: &str| index.exists(space, title);
         for (key, ws) in spaces {
+            // Read the working tree only for a space that has a page to check.
             let mut scan: Option<worktree::Scan> = None;
             for page in ws.state().all_pages()? {
                 let moved = key == &req.source.key && ids.contains(&page.page_id);
@@ -1260,6 +1271,8 @@ fn simulate_placements(
         .collect())
 }
 
+// -------------------------------------------------------------- execute ---
+
 /// Run the move's remaining steps, from the one after `done` to the end,
 /// recording each in the journal as it finishes.
 ///
@@ -1304,10 +1317,14 @@ pub async fn execute(
             _ => Ok(()),
         };
         if let Err(e) = result {
+            // The plan as it stands — a move already asked for, say — so a
+            // resume knows what was done.
             let plan_now = serde_json::to_value(&*plan).unwrap_or_default();
             if let Err(journal) =
                 instance.journal_fail_with_plan(journal_id, &e.to_string(), &plan_now)
             {
+                // Both are said: the failure, and that the record of how far
+                // the move got could not be kept.
                 return Err(ConfedError::Other(format!(
                     "{e}; and the move journal could not record it ({journal}), so `confed \
                      instance resume` may not know how far the move got"
@@ -1339,7 +1356,8 @@ pub async fn abort(
              `confed instance mv`",
         ));
     }
-    // The journal can lag the server, so the server is asked (ADR-0013#d149)
+    // The journal can lag the server: a process killed between the move and
+    // recording it. Ask where the page is before undoing anything.
     for id in plan.root_ids() {
         let root = client.get_page(&PageId::new(&id), BodyFormat::Storage).await?;
         if root.summary.space_key == plan.dest.key {
@@ -1352,7 +1370,9 @@ pub async fn abort(
                 format!("finish the move with `confed instance resume {journal_id}`"),
             ));
         }
-        // Aborting now would strand pages still on their way (ADR-0013#d150)
+        // Asked for, and not there yet: the server took the request and may
+        // still be at it. Aborting now would leave the pages to land in the
+        // destination with no journal entry left to finish the move.
         if plan.was_requested(&id) {
             return Err(ConfedError::state_with_hint(
                 format!(
@@ -1367,7 +1387,9 @@ pub async fn abort(
             ));
         }
     }
-    // A rename whose answer was lost is undone too (ADR-0013#d151)
+    // The renames recorded, and any the move asked for whose answer never
+    // came back — renamed on the server all the same. A page that carries
+    // its new title is renamed back, whatever the journal says.
     let recorded = std::mem::take(&mut plan.renamed);
     let mut renamed: Vec<String> = recorded.clone();
     for page in &plan.pages {
@@ -1381,7 +1403,8 @@ pub async fn abort(
         if current.summary.title == page.title {
             continue;
         }
-        // A title changed by somebody else is theirs to undo (ADR-0013#d152)
+        // Not recorded, and not carrying the title the move gave it: renamed
+        // by somebody else since, which is theirs, not the move's, to undo.
         if !recorded.contains(id)
             && page.new_title.as_deref() != Some(current.summary.title.as_str())
         {
@@ -1420,6 +1443,7 @@ async fn server_move(
         );
     }
 
+    // Titles first: the destination would refuse a duplicate.
     if !placed.iter().all(|p| *p) {
         let renames: Vec<(String, String)> = plan
             .pages
@@ -1455,17 +1479,21 @@ async fn server_move(
         let already = current.summary.space_key == plan.dest.key
             && current.summary.parent_id.as_ref().map(|p| p.0.clone()) == plan.new_parent_id;
 
-        // A move is asked for once; a resume waits for it (ADR-0013#d153)
+        // Asked once. A resume of a move the server is still working on waits
+        // for it rather than asking again.
         if !already && !plan.was_requested(&root) {
             if let Err(e) = client.move_page_to(&id, position, &PageId::new(&target)).await {
                 return Err(move_error(client, plan, &root, e).await);
             }
             plan.requested.push(root.clone());
-            // Unsaved, a resume would ask for the move again (ADR-0013#d154)
+            // What a resume reads to know the move was asked for. Unsaved, it
+            // would ask again; so not saving it stops the move here.
             save(plan)?;
         }
 
-        // The web move action answers before it is done, whatever it did (SPEC-0001#s50)
+        // Trust nothing but the pages themselves: the web action Data Center
+        // falls back to answers with a web page whatever it did, and finishes
+        // the move in the background, after it has answered.
         let after = wait_for_move(client, plan, &root).await?;
         if after.summary.space_key != plan.dest.key {
             return Err(ConfedError::state_with_hint(
@@ -1482,6 +1510,8 @@ async fn server_move(
         let parent = after.summary.parent_id.as_ref().map(|p| p.0.clone());
         if parent != plan.new_parent_id {
             match &plan.new_parent_id {
+                // In the right space under the wrong parent: an ordinary move
+                // within the space puts it right.
                 Some(wanted) => {
                     client
                         .move_page(&id, &PageId::new(wanted), confed_api::Position::Append)
@@ -1541,7 +1571,8 @@ async fn wait_for_move(
     let limit = std::time::Duration::from_secs(plan.wait_secs);
     let mut interval = std::time::Duration::from_millis(250);
     let mut waiting_on: Vec<String> = plan.subtree_of(root);
-    // Polled by summary: a subtree's bodies are too much per poll (ADR-0013#d155)
+    // Polled by summary: where a page is takes no body to say, and a
+    // subtree of hundreds would otherwise be read whole on every poll.
     loop {
         let root_summary = client.get_page_summary(&PageId::new(root)).await?;
         if root_summary.space_key == plan.dest.key {
@@ -1584,6 +1615,7 @@ async fn move_error(
             None,
         ),
         ApiError::NotFound(message) => {
+            // Gone pages, or a server without the endpoint?
             let root = client.get_page(&PageId::new(root), BodyFormat::Storage).await;
             let target = client.get_page(&PageId::new(&plan.target_id), BodyFormat::Storage).await;
             if root.is_ok() && target.is_ok() {
@@ -1631,6 +1663,7 @@ pub async fn transfer(
     plan: &mut MovePlan,
 ) -> Result<()> {
     let ids = plan.page_ids();
+    // Where the server has each page now.
     let listed: HashMap<String, confed_api::PageSummary> = client
         .list_pages(&plan.dest.id())
         .await?
@@ -1639,7 +1672,9 @@ pub async fn transfer(
         .map(|p| (p.id.0.clone(), p))
         .collect();
 
-    // A server still moving pages is waited out, never guessed at (ADR-0013#d156)
+    // The destination must list every moved page: a server still moving them
+    // in the background, or not yet showing them, is waited out by a resume,
+    // not guessed at.
     let unlisted: Vec<&str> =
         ids.iter().filter(|id| !listed.contains_key(*id)).map(String::as_str).collect();
     if !unlisted.is_empty() {
@@ -1653,11 +1688,18 @@ pub async fn transfer(
         ));
     }
 
-    // Nothing is written unless everything can be (ADR-0013#d157)
+    // Every row first, in memory, and where each page's file will go — so
+    // that nothing is written unless all of it can be.
     let mut base_rows: Vec<(PageRecord, bool)> = Vec::new();
     let mut remote_rows: Vec<RemotePage> = Vec::new();
+    // Pages neither workspace tracks any more — a pull of the source after
+    // the server moved them dropped them as deleted there. The server has
+    // them: they are listed in the destination, and its closing pull writes
+    // them as new pages.
     let mut unheld: Vec<RemotePage> = Vec::new();
     for page in &plan.pages {
+        // A row an interrupted run already copied stands; one from the
+        // source is carried over.
         let (mut record, from_source) = match dst.state().get_page(&page.page_id)? {
             Some(record) => (record, false),
             None => match src.state().get_page(&page.page_id)? {
@@ -1688,10 +1730,12 @@ pub async fn transfer(
             record.parent_id = plan.new_parent_id.clone();
         }
         if from_source {
+            // Rendered again by the closing pull, in the destination's context.
             record.render_key = String::new();
         }
         let summary = &listed[&page.page_id];
-        // The source may think the page deleted; the server says where it is (ADR-0013#d158)
+        // The source's copy may say the page was deleted: a fetch there after
+        // the server moved it sees it gone. The server says where it is.
         let mut remote = src
             .state()
             .get_remote(&page.page_id)?
@@ -1721,6 +1765,7 @@ pub async fn transfer(
             remote.labels = labels.clone();
         }
         if summary.version != remote.version {
+            // Changed beyond the move: the closing pull fetches it.
             remote.storage_body = None;
             remote.storage_hash = None;
         }
@@ -1749,10 +1794,12 @@ pub async fn transfer(
         )));
     }
 
+    // The cache: it is never wrong to have more of it.
     if let (Ok(from), Ok(to)) = (src.page_store(), dst.page_store()) {
         from.copy_pages_to(&to, &ids)?;
     }
 
+    // Rows, in one transaction.
     let dst_state = dst.state();
     dst_state.conn().execute_batch("BEGIN IMMEDIATE")?;
     let copied: Result<()> = (|| {
@@ -1794,11 +1841,13 @@ pub async fn transfer(
         }
     }
 
+    // Files, where the destination's rules put them.
     let mut moved = Vec::new();
     for page in &mut plan.pages {
         let placement = &placements[&page.page_id];
         page.to_path = placement.path.clone();
         if unheld.iter().any(|r| r.page_id == page.page_id) {
+            // No file to carry: the closing pull writes it.
             moved.push(MovedPage {
                 page_id: page.page_id.clone(),
                 title: page.final_title().to_string(),
@@ -1810,11 +1859,16 @@ pub async fn transfer(
         }
         move_page_files(src, dst, &page.from_path, &placement.path)?;
 
+        // The tool-managed fields the move changed; nothing else.
         let path = dst.absolute(&placement.path);
         let text = std::fs::read_to_string(&path)
             .map_err(|e| ConfedError::io(format!("reading {}", path.display()), e))?;
         let mut file = frontmatter::parse(&text, &placement.path)?;
-        // A file edited since the plan stays a local edit (ADR-0013#d159)
+        // The plan checked every page was in sync, but the file may have been
+        // edited since — at the confirmation prompt, during `--wait`, before a
+        // resume. Such an edit is local work: the page keeps its old base, so
+        // it arrives `Modified` rather than adopted as the base and then
+        // re-rendered away by the closing pull.
         let edited_since = dst
             .state()
             .get_page(&page.page_id)?
@@ -1860,6 +1914,8 @@ fn move_page_files(src: &Workspace, dst: &Workspace, from: &str, to: &str) -> Re
         let source = src.absolute(&from);
         let target = dst.absolute(&to);
         if !source.exists() {
+            // Moved already, by a run that was interrupted — or, for a
+            // sidecar, never there.
             if target.exists() || !required {
                 continue;
             }
@@ -1950,6 +2006,7 @@ fn remove_from_source(spaces: &mut BTreeMap<String, Workspace>, plan: &MovePlan)
         store.forget_pages(&ids)?;
     }
     let root = src.root().to_path_buf();
+    // Deepest first, so a parent directory is empty by the time it is tried.
     let mut dirs: Vec<String> = plan
         .pages
         .iter()
@@ -1982,7 +2039,9 @@ async fn fix_links(
     let mut known = PageIndex::of(spaces, plan)?;
     let fixes = plan.links.clone();
     for fix in fixes {
-        // Recorded only once done, or a failed update would never be retried (ADR-0013#d160)
+        // Done once rewritten, or left to the server. A dead link in the page
+        // is no reason to skip it: recorded before the update, it would keep a
+        // page whose update failed from ever being retried.
         if plan.links_rewritten.iter().any(|r| r.page_id == fix.page_id)
             || plan.links_by_server.contains(&fix.page_id)
         {
@@ -1992,6 +2051,8 @@ async fn fix_links(
         let page = client.get_page(&id, BodyFormat::Storage).await?;
         let own = page.summary.space_key.clone();
         let before = if fix.moved { plan.source.key.clone() } else { own.clone() };
+        // The page as this workspace had it before the move, for what its
+        // links reached then.
         let ours = [&plan.dest.key, &plan.source.key, &fix.space]
             .into_iter()
             .filter_map(|key| spaces.get(key.as_str()))
@@ -2013,11 +2074,15 @@ async fn fix_links(
             exists: None,
         };
         let links_before = ours.as_deref().map(|o| link_targets(o, &as_it_was)).unwrap_or_default();
+        // What the server can say about spaces this instance does not hold.
         for link in links.iter().chain(&links_before) {
             known.look_up(client, &link.meant).await;
             known.look_up(client, &link.reaches).await;
         }
-        // A link the server broke is pointed back at its page (ADR-0013#d161)
+        // A link the server rewrote during the move to reach nothing, though
+        // it reached a page before: it is pointed back at that page, wherever
+        // the move left it. Taken as a move of its own, from what it names
+        // now to where that page is.
         let mut repairs = moves.clone();
         let mut repaired_titles: Vec<String> = Vec::new();
         for link in &links {
@@ -2042,7 +2107,9 @@ async fn fix_links(
         let ctx = LinkContext { exists: Some(&exists), moves: &repairs, ..unjudged };
         let (rewritten, count) = rewrite_links(&page.body_storage, &ctx);
 
+        // Links the move concerns that reach nothing, before or after.
         for link in &links {
+            // Every link of a moved page; another page's links to moved pages.
             let concerns_the_move = fix.moved
                 || link.named != link.meant
                 || moves.values().any(|to| to == &link.reaches);
@@ -2058,6 +2125,7 @@ async fn fix_links(
                     title: link.reaches.1.clone(),
                     reaches: link.reaches.0.clone(),
                 };
+                // Reached a page before the move: lost to it.
                 let lost = links_before
                     .iter()
                     .any(|b| b.reaches.1 == link.reaches.1 && exists(&b.reaches.0, &b.reaches.1));
@@ -2071,6 +2139,7 @@ async fn fix_links(
         }
 
         if count == 0 {
+            // Fixed by the server only if the server's copy is not ours.
             let ours = spaces
                 .get(if fix.moved { &plan.dest.key } else { &fix.space })
                 .and_then(|ws| ws.state().get_page(&fix.page_id).ok().flatten())
@@ -2148,7 +2217,8 @@ impl PageIndex {
         if self.registered.contains(&page.0) || self.asked.contains_key(page) {
             return;
         }
-        // A link is never called broken on a guess (ADR-0013#d162)
+        // An answer that is not "no" is taken for "yes": a link is not
+        // called broken on a guess.
         let found = !matches!(client.find_page_by_title(&page.0, &page.1).await, Ok(None));
         self.asked.insert(page.clone(), found);
     }
@@ -2178,6 +2248,7 @@ async fn settle(
         scopes.entry(space).or_default().push(fix.page_id.clone());
     }
     for (key, mut scope) in scopes {
+        // A moved page that links to others is in the scope twice.
         scope.sort();
         scope.dedup();
         let Some(ws) = spaces.get_mut(&key) else { continue };
@@ -2212,6 +2283,7 @@ async fn settle(
         }
     }
 
+    // Afterwards: each moved page is tracked once, in the destination, clean.
     let src = spaces.get(&plan.source.key).ok_or_else(|| missing_space(&plan.source.key))?;
     let dst = spaces.get(&plan.dest.key).ok_or_else(|| missing_space(&plan.dest.key))?;
     let dscan = worktree::scan(dst)?;
@@ -2249,6 +2321,7 @@ async fn settle(
         }
     }
 
+    // What a person would check by hand afterwards, so no one has to.
     let mut remaining: Vec<String> =
         src.state().all_pages()?.into_iter().map(|p| p.local_path).collect();
     remaining.sort();
@@ -2297,16 +2370,19 @@ pub async fn take_in_silent_changes(
             remote.storage_body = Some(server.body_storage.clone());
             ws.state().upsert_remote(&remote)?;
         }
-        // The cache keys bodies by version, and the version did not change (ADR-0013#d163)
+        // The cache keys bodies by version: same version, so it must be told.
         if let Ok(store) = ws.page_store() {
             store.put_body(id, server.summary.version, &server.body_storage)?;
         }
+        // Rendered again from the server's body by the pull that follows.
         base.render_key = String::new();
         ws.state().upsert_page(&base)?;
         changed.push(id.clone());
     }
     Ok(changed)
 }
+
+// ----------------------------------------------------------------- doctor ---
 
 /// A page tracked by more than one registered workspace.
 #[derive(Clone, Debug, Serialize)]
@@ -2387,6 +2463,7 @@ mod tests {
         let comment = r#"<!-- <ri:page ri:content-title="Onboarding" /> --><p>x</p>"#;
         assert_eq!(rewrite(comment, "DOCS", "DOCS", &moved), (comment.to_string(), 0));
 
+        // A real link after them is still fixed.
         let both = format!(
             r#"{sample}<p><ac:link><ri:page ri:content-title="Onboarding" /></ac:link></p>"#
         );
@@ -2457,6 +2534,7 @@ mod tests {
         assert_eq!(n, 1);
         assert_eq!(dropped, r#"<ri:page ri:content-title="Onboarding"/>"#);
 
+        // From a third space, the key is all that changes.
         let (out, _) = rewrite(src, "OPS", "OPS", &[("DOCS", "Onboarding", "ENG", "Onboarding")]);
         assert_eq!(out, r#"<ri:page ri:space-key="ENG" ri:content-title="Onboarding"/>"#);
     }
@@ -2482,6 +2560,7 @@ mod tests {
         assert_eq!(n, 0);
         assert_eq!(out, src);
 
+        // A link inside a macro changes; the macro and its id do not.
         let inside = src.replace("Other", "Onboarding");
         let (out, n) =
             rewrite(&inside, "DOCS", "DOCS", &[("DOCS", "Onboarding", "ENG", "Onboarding")]);

@@ -16,7 +16,9 @@
 /// waiting for each page to change on the server.
 pub const CONVERTER_VERSION: u32 = 20;
 
-// Every public item is a semver commitment, so the rest is private (ADR-0013#d79)
+// What confed-core needs and nothing else is public: each public item is a
+// semver commitment once the crate is on crates.io. The modules below the
+// three public ones are how conversion works, not what it offers.
 mod blockmap;
 mod dom;
 mod error;

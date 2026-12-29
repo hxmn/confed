@@ -15,7 +15,8 @@ fn remove_locally(ctx: &mut Context, args: &RmArgs) -> Result<(Vec<Value>, Strin
     if args.paths.is_empty() {
         return Err(ConfedError::usage("name at least one page to remove"));
     }
-    // Every page is checked before any is removed (ADR-0013#d54)
+    // Every name resolved and every page checked before anything is removed:
+    // one that cannot go stops the lot.
     let mut page_ids = Vec::with_capacity(args.paths.len());
     for reference in &args.paths {
         let id = ctx.resolve_page(reference)?;
@@ -76,7 +77,9 @@ pub async fn run_and_push(ctx: &mut Context, args: &RmArgs) -> Result<Output> {
     if args.dry_run {
         return run(ctx, args);
     }
-    // A server delete cannot be undone, so it is confirmed first (ADR-0013#d55)
+    // Deleting on the server is not undoable from confed's side: asked
+    // before anything is removed, here or there. Unattended, only `--yes`
+    // says yes — as for every destructive command.
     if !ctx.global.yes {
         let pages = crate::output::plural(args.paths.len(), "page", "pages");
         if !ctx.is_interactive() {
@@ -98,7 +101,8 @@ pub async fn run_and_push(ctx: &mut Context, args: &RmArgs) -> Result<Output> {
     let engine = ctx.engine(client)?;
     let ws = ctx.workspace_mut()?;
     let _lock = ws.lock()?;
-    // An unscoped push would upload and delete unrelated pages (ADR-0013#d56)
+    // Only the pages named: an unscoped push would also upload every other
+    // edit and delete any other page whose file is missing.
     let scope: Vec<String> =
         removed.iter().filter_map(|r| r["page_id"].as_str().map(str::to_string)).collect();
     let outcome =

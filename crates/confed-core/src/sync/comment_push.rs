@@ -285,7 +285,10 @@ impl SyncEngine {
                 &draft.body,
                 &comment_convert_options(ws, &record.local_path)?,
             )?;
-            // A post whose answer was lost is looked for before posting again (ADR-0013#d194)
+            // A post whose answer was lost may have reached the server: the
+            // attempt is journaled first, and a draft whose attempt is on record
+            // is looked for on the page before it is posted again — as a page
+            // create is.
             let journal = format!(
                 "pending_comment:{}:{}",
                 record.page_id,
@@ -336,7 +339,8 @@ impl SyncEngine {
                         })
                     });
                     let posted = match &parent {
-                        // Inline threads are one level deep (SPEC-0001#s52)
+                        // Inline threads are one level deep: a reply to a
+                        // reply goes to the thread, as the web UI does it.
                         Some(parent) if parent_is_inline => {
                             let root = thread_root(ws, &record.page_id, parent)?;
                             self.client.add_inline_reply(page_id, &root, &storage).await?
@@ -357,7 +361,8 @@ impl SyncEngine {
             } else {
                 work.added.push(posted.id.0);
             }
-            // Removed at once, so a later failure cannot post it twice (ADR-0013#d195)
+            // Posted: out of the sidecar now, so a failure later in this
+            // push cannot post it twice on the retry.
             ws.state().delete_meta(&journal)?;
             sidecar.comments.remove(index);
             self.rewrite_sidecar(ws, record, path, sidecar)?;
@@ -381,6 +386,7 @@ impl SyncEngine {
             sidecar.resolve_requests.remove(0);
             self.rewrite_sidecar(ws, record, path, sidecar)?;
         }
+        // The resolved threads' marks leave the body.
         sync_marks(ws, &record.page_id, &record.local_path)?;
         Ok(())
     }
@@ -409,7 +415,8 @@ impl SyncEngine {
                 continue;
             }
 
-            // One failure must not hide what this push already sent (ADR-0013#d196)
+            // One page's failure is reported with the others', not raised:
+            // what this push already sent must still reach the caller.
             if let Err(e) =
                 self.push_page_comments(ws, &record, &page_id, &path, &mut sidecar, &mut work).await
             {
@@ -422,6 +429,9 @@ impl SyncEngine {
             }
         }
 
+        // Page files confed does not track (a page removed with `confed rm`
+        // and the file put back, say) are not posted to — but their comment
+        // work is reported, not dropped: the dry run lists it too.
         let (files, _) = worktree::read_working_files(ws)?;
         for local in &files {
             let Some(page_id) = local.file.frontmatter.page_id() else { continue };
@@ -465,6 +475,7 @@ impl SyncEngine {
             });
         }
 
+        // Drafts written into page bodies as `new` marks.
         for record in ws.state().all_pages()? {
             if work.failed.iter().any(|f| f.page_id == record.page_id)
                 || !opts.covers(&record.page_id, &record.local_path)
@@ -621,6 +632,7 @@ impl SyncEngine {
         self.client
             .delete_comment(&confed_api::CommentId::new(comment_id), comment_kind(&record))
             .await?;
+        // The whole thread below it, replies to replies included.
         let all = ws.state().page_comments(&page.page_id)?;
         let mut gone = vec![comment_id.to_string()];
         let mut replies = Vec::new();
@@ -709,7 +721,8 @@ impl SyncEngine {
 
         let mut added = Vec::new();
         loop {
-            // Taking in a new version can move every later draft (ADR-0013#d197)
+            // Re-read each round: adopting a new page version may re-render
+            // the file, which moves every later draft.
             let content = std::fs::read_to_string(&abs)
                 .map_err(|e| ConfedError::io(format!("reading {path}"), e))?;
             let mut file = crate::frontmatter::parse(&content, &path)?;
@@ -722,7 +735,9 @@ impl SyncEngine {
             let body = draft.draft_body().unwrap_or_default();
             let storage =
                 confed_converter::markdown_to_storage(body, &comment_convert_options(ws, &path)?)?;
-            // A post whose answer was lost is looked for before posting again (ADR-0013#d194)
+            // As for sidecar drafts: the attempt is journaled before the post,
+            // and a draft whose attempt is on record is looked for on the page
+            // first — its answer may have been lost after the server took it.
             let journal = format!(
                 "pending_comment:{}:{}",
                 record.page_id,
@@ -786,7 +801,9 @@ impl SyncEngine {
                 .await
             {
                 Ok(posted) => posted,
-                // A refused draft fails its page, not the push (ADR-0013#d198)
+                // Refused by the server: this page's drafts stop here, as a
+                // failure of the push, not its end — the rest of the push is
+                // still done and reported. The draft stays in the file.
                 Err(
                     e @ (confed_api::ApiError::Rejected(_) | confed_api::ApiError::Server { .. }),
                 ) => {
@@ -955,6 +972,8 @@ impl SyncEngine {
             unmarked = confed_converter::selection::strip_marker(&unmarked, marker)?;
         }
         if unmarked != base.storage_body {
+            // Something besides the markers differs: not a change this can
+            // take in quietly.
             tracing::debug!(
                 target: "confed::sync",
                 page = %page_id, version = base.version,
@@ -1004,6 +1023,9 @@ impl SyncEngine {
         updated.block_map = serde_json::to_string(&converted.block_map).ok();
         updated.render_key = render_key(&page.body_storage, &opts.users);
 
+        // The file follows: its frontmatter names the new version, and when it
+        // carries no local edits its body is re-rendered from the new storage
+        // so it and the base agree exactly.
         let abs = ws.absolute(&path);
         if let Ok(content) = std::fs::read_to_string(&abs) {
             if let Ok(mut file) = crate::frontmatter::parse(&content, &path) {
@@ -1013,6 +1035,8 @@ impl SyncEngine {
                     managed.updated = page.summary.updated_at.clone().or(managed.updated.take());
                 }
                 if untouched {
+                    // Comment marks come from the render; drafts still
+                    // waiting to be posted are carried over.
                     file.marks.retain(|m| m.id.is_new());
                     file.set_body(converted.markdown);
                     updated.markdown_hash = file.content_hash();

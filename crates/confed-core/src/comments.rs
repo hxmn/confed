@@ -78,6 +78,7 @@ impl Sidecar {
 /// a reader sees, not bytes: anchor context and layout are confed's own, and
 /// drafts and resolve requests are local work, not the server's.
 pub fn is_current(sidecar: &Sidecar, records: &[CommentRecord]) -> bool {
+    // Indentation is the thread's depth and is not kept on the way back in.
     let text = |body: &str| body.lines().map(str::trim).collect::<Vec<_>>().join("\n");
     let mut shown: Vec<_> = sidecar
         .comments
@@ -124,6 +125,7 @@ pub fn render(
         return out;
     }
 
+    // Roots first, each followed by its replies, so threads read top to bottom.
     let roots: Vec<&CommentRecord> =
         comments.iter().filter(|c| c.parent_comment_id.is_none()).collect();
     for root in roots {
@@ -132,6 +134,7 @@ pub fn render(
         write_replies(&mut out, comments, &root.comment_id, 1);
     }
 
+    // Records whose parent is missing from this snapshot still need to appear.
     for record in comments {
         let orphaned_reply = record
             .parent_comment_id
@@ -221,6 +224,7 @@ fn write_draft(out: &mut String, draft: &SidecarComment) {
     }
     if let Some(anchor) = &draft.anchor {
         attrs.push(format!("anchor={}", quote(&anchor.text)));
+        // Which of several occurrences, 1-based as `--occurrence` takes it.
         if let Some(index) = anchor.match_index {
             attrs.push(format!("occurrence={}", index + 1));
         }
@@ -284,6 +288,7 @@ pub fn parse(text: &str) -> Result<Sidecar> {
         sidecar.comments.push(comment);
     }
 
+    // A body-less draft marker is noise, not a comment to post.
     sidecar.comments.retain(|c| !(c.is_draft() && c.body.is_empty()));
     Ok(sidecar)
 }
@@ -356,7 +361,7 @@ fn parse_attrs(input: &str) -> std::collections::HashMap<String, String> {
             out.insert(key, String::new());
             continue;
         }
-        i += 1;
+        i += 1; // skip '='
 
         let value = if i < chars.len() && chars[i] == '"' {
             i += 1;
@@ -373,7 +378,7 @@ fn parse_attrs(input: &str) -> std::collections::HashMap<String, String> {
                 });
                 i += 1;
             }
-            i += 1;
+            i += 1; // closing quote
             value
         } else {
             let start = i;
@@ -571,12 +576,14 @@ mod tests {
     fn a_sidecar_is_current_while_it_shows_what_the_server_has() {
         let comments = vec![
             record("98211", None, "Question?", "footer"),
+            // A reply is indented in the file; a code block inside it more so.
             record("98230", Some("98211"), "Answer:\n\n    indented code\n\nDone.", "footer"),
             record("77120", None, "Inline note.", "inline"),
         ];
         let sidecar = parse(&render("163842", "Onboarding", &comments, &[])).unwrap();
         assert!(is_current(&sidecar, &comments));
 
+        // An edit, a resolved thread, a new comment and a deleted one all show.
         let mut edited = comments.clone();
         edited[0].body_markdown = "Another question?".into();
         assert!(!is_current(&sidecar, &edited));
@@ -590,18 +597,21 @@ mod tests {
         assert!(!is_current(&sidecar, &added));
         assert!(!is_current(&sidecar, &comments[..2]));
 
+        // Local work is not the server's: a draft and a resolve request change nothing.
         let text = format!(
             "{}\n<!-- confed:new -->\nMine.\n\n<!-- confed:resolve id=77120 -->\n",
             render("163842", "Onboarding", &comments, &[])
         );
         assert!(is_current(&parse(&text).unwrap(), &comments));
 
+        // No file and no comments agree with each other.
         assert!(is_current(&Sidecar::default(), &[]));
         assert!(!is_current(&Sidecar::default(), &comments));
     }
 
     #[test]
     fn a_reply_whose_parent_is_missing_still_brings_its_own_replies() {
+        // What is left of a thread when its first comments are not listed.
         let comments = vec![
             record("3", Some("2"), "Left without a parent.", "footer"),
             record("4", Some("3"), "A reply to it.", "footer"),

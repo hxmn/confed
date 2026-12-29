@@ -18,6 +18,7 @@ fn parser_survives_the_corpus_and_spans_reproduce_the_source() {
             assert!(s <= e, "{}: inverted span", f.name);
             assert!(e <= f.storage.len(), "{}: span past the end", f.name);
             assert!(s >= prev_end, "{}: overlapping spans", f.name);
+            // The invariant the whole patcher rests on.
             assert_eq!(&f.storage[s..e].len(), &(e - s), "{}: span is not a byte range", f.name);
             assert!(!f.storage[s..e].trim().is_empty(), "{}: a block cannot be blank", f.name);
             prev_end = e;

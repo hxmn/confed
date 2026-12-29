@@ -17,6 +17,8 @@ fn opts() -> ConvertOptions {
     ConvertOptions { attachment_dir: ".page".into(), ..Default::default() }
 }
 
+// ------------------------------------------------------------ storage ---
+
 /// Character data as storage carries it: escaped, with entities.
 fn storage_text() -> impl Strategy<Value = String> {
     prop::collection::vec(
@@ -33,6 +35,7 @@ fn storage_text() -> impl Strategy<Value = String> {
             1 => Just("`tick`".to_string()),
             1 => Just("# hash".to_string()),
             1 => Just("[a](b)".to_string()),
+            // Punctuation at the edge of an emphasis, touching a letter.
             1 => Just("Note:".to_string()),
             1 => Just("(bar)".to_string()),
             1 => Just("注意：".to_string()),
@@ -101,6 +104,8 @@ fn storage_doc() -> impl Strategy<Value = String> {
     prop::collection::vec(block(), 1..6).prop_map(|b| b.concat())
 }
 
+// ----------------------------------------------------------- markdown ---
+
 /// A line of prose with everything CommonMark might read as syntax.
 fn md_line() -> impl Strategy<Value = String> {
     prop::collection::vec(
@@ -124,16 +129,20 @@ fn md_line() -> impl Strategy<Value = String> {
         ],
         1..6,
     )
-    // Glued emphasis is covered from the storage side (ADR-0013#d138)
+    // Words apart, as people type them. Glued together, emphasis tokens make
+    // delimiter runs (`**a***b**c***`) that no one writes and CommonMark
+    // resolves by rules no renderer can invert; elements side by side are
+    // covered from the storage side, where Confluence does produce them.
     .prop_map(|parts| parts.join(" ").trim().to_string())
-    // A line that is only a break shows nothing (ADR-0013#d139)
+    // A line that is nothing but a break shows nothing, and comes back as
+    // nothing: an empty item, not one holding an invisible break.
     .prop_filter("a line has text", |l| !l.is_empty() && l != "<br>")
 }
 
 fn md_block() -> impl Strategy<Value = String> {
     prop_oneof![
         5 => md_line(),
-        // A break inside a heading is dropped by design (ADR-0013#d140)
+        // A heading is one line, so a break in one is dropped by design.
         2 => (1usize..=6, md_line().prop_filter("no break", |l| !l.contains("<br>")))
             .prop_map(|(l, t)| format!("{} {t}", "#".repeat(l))),
         2 => prop::collection::vec(md_line(), 1..4)
@@ -217,6 +226,8 @@ proptest! {
 /// in the storage it patches; regenerating from Markdown, as this test does,
 /// cannot.
 fn invisible_removed(storage: &str) -> String {
+    // Each removal can expose another (a space gone puts a break before a
+    // closing tag), so they run until nothing changes.
     let mut text = collapse_spaces(storage);
     loop {
         let before = text.clone();
@@ -249,6 +260,16 @@ fn collapse_spaces(text: &str) -> String {
     }
     out
 }
+
+// ------------------------------------------------- from storage, edited ---
+//
+// The round trips above start from Markdown, which only produces what the
+// generator writes. These start from storage as Confluence writes it, with
+// the shapes that once went wrong on an edit: emphasis against punctuation,
+// a panel whose body is one bold paragraph, a bullet that starts with `[x]`,
+// a heading that ends in `#`. An edit regenerates a block from its Markdown,
+// so each block's Markdown must convert back to the same text in the same
+// elements.
 
 /// Text as Confluence stores it, with the edges that matter.
 fn edge_text() -> impl Strategy<Value = String> {
@@ -342,7 +363,7 @@ fn shape(storage: &str) -> String {
         rest = &rest[open + close + 1..];
     }
     out.push_str(rest);
-    // Adjacent runs of one emphasis are merged (ADR-0013#d141)
+    // Two runs of the same emphasis side by side read as one, and are merged.
     let mut out = collapse_spaces(&out).replace("> ", ">").replace(" <", "<");
     for tag in ["strong", "em", "code"] {
         out = out.replace(&format!("</{tag}><{tag}>"), "");
@@ -375,6 +396,7 @@ proptest! {
         let edit = which.index(c.block_map.blocks.len());
         let (start, end) = c.block_map.blocks[edit].md_span;
         let lines: Vec<&str> = c.markdown.split_inclusive('\n').collect();
+        // The edit adds a word at the end of the block's first line.
         let mut edited = String::new();
         for (i, line) in lines.iter().enumerate() {
             if i == start && start < end && !line.trim().is_empty() && !line.starts_with("```") {

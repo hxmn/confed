@@ -107,6 +107,8 @@ async fn get_space_captures_the_numeric_id_alongside_the_key() {
     assert_eq!(space.name, "Documentation");
     assert_eq!(space.homepage_id.unwrap(), PageId::new("1000"));
 
+    // The lookup is cached: listing pages by key alone must not re-request the space
+    // (the `expect(1)` above would fail if it did).
     Mock::given(method("GET"))
         .and(path("/wiki/api/v2/spaces/500/pages"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "results": [] })))
@@ -118,6 +120,7 @@ async fn get_space_captures_the_numeric_id_alongside_the_key() {
 #[tokio::test]
 async fn list_pages_follows_the_cursor_and_returns_every_item_once() {
     let server = MockServer::start().await;
+    // Page 1: has `_links.next`, which is site-rooted and already carries `/wiki`.
     Mock::given(method("GET"))
         .and(path("/wiki/api/v2/spaces/500/pages"))
         .and(query_param("status", "current"))
@@ -132,6 +135,7 @@ async fn list_pages_follows_the_cursor_and_returns_every_item_once() {
         })))
         .mount(&server)
         .await;
+    // Page 2: the cursor request, with no `next` — the walk stops here.
     Mock::given(method("GET"))
         .and(path("/wiki/api/v2/spaces/500/pages"))
         .and(query_param("cursor", "PAGE2"))
@@ -338,6 +342,7 @@ async fn a_page_without_a_parent_is_created_at_the_root_level() {
         .and(path("/wiki/api/v2/pages"))
         .respond_with(|req: &Request| {
             let root = req.url.query_pairs().any(|(k, v)| k == "root-level" && v == "true");
+            // Without it, the home page (100) becomes the parent.
             let parent = if root { serde_json::Value::Null } else { json!("100") };
             ResponseTemplate::new(200).set_body_json(json!({
                 "id": "2003", "title": "Top", "status": "current", "spaceId": "500",
@@ -891,6 +896,7 @@ async fn a_persistent_429_ends_as_rate_limited() {
                 .insert_header("retry-after", "0")
                 .set_body_string("slow down"),
         )
+        // `RetryPolicy::immediate` allows three attempts in total.
         .expect(3)
         .mount(&server)
         .await;
@@ -911,6 +917,7 @@ async fn attachments_list_upload_and_download() {
             "results": [{
                 "id": "att-1", "title": "diagram.png", "pageId": "1001",
                 "mediaType": "image/png", "fileSize": 21, "version": { "number": 2 },
+                // Cloud hands back a link that omits the `/wiki` context path.
                 "downloadLink": "/download/attachments/1001/diagram.png?version=2"
             }],
             "_links": {}
@@ -923,6 +930,7 @@ async fn attachments_list_upload_and_download() {
         .expect(1)
         .mount(&server)
         .await;
+    // v1 multipart upload: assert the body really is multipart with a `file` part.
     Mock::given(method("POST"))
         .and(path("/wiki/rest/api/content/1001/child/attachment"))
         .and(header_exists("x-atlassian-token"))
@@ -1135,6 +1143,8 @@ async fn recent_attachment_activity_searches_the_space_by_key() {
     }
 }
 
+// ------------------------------------------------------- administration ---
+
 /// Groups are written by id: the picker turns a name into one.
 async fn mount_group_picker(server: &MockServer) {
     Mock::given(method("GET"))
@@ -1259,6 +1269,7 @@ async fn a_revoke_deletes_only_what_it_names_and_nothing_when_one_is_missing() {
     )
     .await
     .unwrap();
+    // `comment:create` is not granted: nothing at all is deleted.
     let err = c
         .revoke_space_permissions(
             "DOCS",
@@ -1323,6 +1334,8 @@ async fn cloud_users_are_the_organizations_to_create() {
     assert!(matches!(err, ApiError::Unsupported { .. }), "{err}");
     assert!(err.to_string().contains("admin.atlassian.com"), "{err}");
 }
+
+// -------------------------------------------------------- creating spaces ---
 
 #[tokio::test]
 async fn a_space_is_created_through_v2_and_a_404_is_a_missing_permission() {

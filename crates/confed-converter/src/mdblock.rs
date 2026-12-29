@@ -17,7 +17,9 @@ pub fn options() -> Options<'static> {
     o.extension.table = true;
     o.extension.strikethrough = true;
     o.extension.tasklist = true;
-    // Confluence stores a bare address as text, so autolinks are off (SPEC-0001#s45)
+    // Off: a bare `www.example.com` or `bob@example.com` is text, as
+    // Confluence stores it. Only `<…>` autolinks and `[…](…)` are links, and
+    // links come down from Confluence written as those.
     o.extension.autolink = false;
     o.extension.alerts = true;
     o
@@ -42,6 +44,7 @@ pub fn split_blocks(markdown: &str) -> Vec<(usize, usize)> {
     if starts.is_empty() {
         return Vec::new();
     }
+    // Leading blank lines belong to the first block rather than to nothing.
     starts[0] = 0;
     starts.dedup();
     (0..starts.len()).map(|i| (starts[i], starts.get(i + 1).copied().unwrap_or(total))).collect()
@@ -128,6 +131,8 @@ mod tests {
     #[test]
     fn alternating_bullets_keep_adjacent_lists_apart() {
         assert_eq!(split_blocks("- a\n\n* b\n"), vec![(0, 2), (2, 3)]);
+        // …and the same marker really does fuse them, which is why the renderer
+        // alternates.
         assert_eq!(split_blocks("- a\n\n- b\n"), vec![(0, 3)]);
     }
 

@@ -138,6 +138,7 @@ pub async fn run(
     for reference in named {
         sources.push(locate(ctx, &instance, Some(&client), reference, false).await?);
     }
+    // The parent whose children move: a page, or a space's home page.
     let children_of = match &args.children_of {
         Some(reference) => {
             Some(match locate(ctx, &instance, Some(&client), reference, true).await? {
@@ -211,7 +212,8 @@ pub async fn run(
             "a new path names one page; to move several, name the parent they go under",
         ));
     }
-    // A dry run must not write, and `--push-first` does (ADR-0013#d41)
+    // `--push-first` writes to the server before the plan is made, which a
+    // dry run promises not to do.
     if args.push_first && args.dry_run {
         return Err(ConfedError::usage_with_hint(
             "--push-first pushes before the move, so it cannot be part of a dry run",
@@ -234,6 +236,7 @@ pub async fn run(
     let src_ref = space_ref(&src_member, &spaces[&src_member.space_key])?;
     let dst_ref = space_ref(&dest_member, &spaces[&dest_member.space_key])?;
 
+    // Both sides locked and fetched before the plan.
     let mut locks = lock_all(&spaces, &[src_ref.key.clone(), dst_ref.key.clone()])?;
     if args.push_first {
         let ws = spaces.get_mut(&src_ref.key).expect("opened");
@@ -245,6 +248,8 @@ pub async fn run(
         for root in &roots {
             if let Some(page) = ws.state().get_page(root)? {
                 scope.push(page.local_path.clone());
+                // Its children, when it has a folder of them: a scope entry
+                // that matches nothing is refused (exit 6).
                 let children = paths::children_dir(&page.local_path);
                 if ws.absolute(&children).is_dir() {
                     scope.push(format!("{children}/**"));
@@ -291,6 +296,8 @@ pub async fn run(
         }
     }
 
+    // What the move names but the workspaces do not have yet: the pages to
+    // move, the destination and the pages beside it. Pulled, and only them.
     let mut pulled = Vec::new();
     {
         let ws = spaces.get_mut(&src_ref.key).expect("opened");
@@ -368,6 +375,7 @@ pub async fn run(
     };
 
     if let Some(refusal) = plan.refusal() {
+        // Everything is in the plan to read; what stops it, too.
         let mut output = describe(ctx, &plan, None, true);
         output.exit = refusal.exit_code();
         return Ok(with_pulled(
@@ -375,6 +383,7 @@ pub async fn run(
         ));
     }
     if let Some(reason) = plan.blocked.clone() {
+        // Everything else checked out: show the plan, and why it cannot run.
         let mut output = describe(ctx, &plan, None, true);
         output.result["blocked"] = json!(reason);
         output.exit = confed_core::ExitCode::Unsupported;
@@ -415,6 +424,7 @@ pub async fn run(
         }
     }
 
+    // Spaces whose links are rewritten are written to as well.
     let others: Vec<String> = plan
         .spaces_written()
         .into_iter()
@@ -540,6 +550,7 @@ fn with_resume_hint(e: ConfedError, id: &str) -> ConfedError {
          `confed instance abort {id}` undoes it if the server has not moved anything yet"
     );
     match e {
+        // A hint of its own says what this situation needs; only name the move.
         ConfedError::State { message, hint: Some(hint) } => ConfedError::State {
             message,
             hint: Some(
@@ -550,6 +561,7 @@ fn with_resume_hint(e: ConfedError, id: &str) -> ConfedError {
             ConfedError::State { message, hint: Some(next) }
         }
         ConfedError::Usage { message, .. } => ConfedError::Usage { message, hint: Some(next) },
+        // A named refusal keeps its name and exit code.
         ConfedError::Refused { kind, exit, message, .. } => {
             ConfedError::Refused { kind, exit, message, hint: Some(next) }
         }
@@ -620,6 +632,7 @@ async fn placement(
         return Ok((position, id.clone(), parent_of(&id)?));
     }
 
+    // The parent the page goes under, or `None` for the top of the space.
     let parent: Option<String> = match dest {
         Found::Page { page_id, .. } => Some(page_id.clone()),
         Found::NewPath { parent: Some(parent), .. } => Some(parent.clone()),
@@ -629,6 +642,7 @@ async fn placement(
             match (home, args.root) {
                 (Some(home), false) => Some(home),
                 (home, _) => {
+                    // A top-level page: beside the home page, or the last root page.
                     let roots: Vec<_> = dst
                         .state()
                         .all_remote()?
@@ -728,6 +742,8 @@ fn move_local_file(
             format!("Would move {what} (a new page, only on disk). Nothing was changed.\n"),
         ));
     }
+    // Asked like any other move: the file, its children's folder and its
+    // sidecar change workspace.
     if !ctx.global.yes {
         if !ctx.is_interactive() {
             return Err(ConfedError::usage_with_hint(
@@ -756,6 +772,7 @@ fn move_local_file(
         std::fs::rename(&from_abs, &to_abs)
             .map_err(|e| ConfedError::io(format!("moving {from}"), e))?;
     }
+    // A parent named by id belonged to the other space.
     let text = std::fs::read_to_string(dst.absolute(&target))
         .map_err(|e| ConfedError::io(format!("reading {target}"), e))?;
     let mut file = confed_core::frontmatter::parse(&text, &target)?;
@@ -806,6 +823,7 @@ fn describe(ctx: &Context, plan: &MovePlan, journal_id: Option<&str>, dry_run: b
             .unwrap_or_else(|| page.to_path.clone())
     };
     if plan.pages.len() > LISTED_PAGES && ctx.global.verbose == 0 {
+        // Each root, and how many pages go with it.
         for root in &roots {
             let under = plan.subtree_of(&root.page_id).len() - 1;
             let with = if under > 0 {
@@ -986,6 +1004,8 @@ fn describe(ctx: &Context, plan: &MovePlan, journal_id: Option<&str>, dry_run: b
         human,
     )
     .warn_all(plan.warnings.clone());
+    // A link that reached a page before the move and reaches nothing now,
+    // which confed could not repair: the move is done, but not well.
     if !plan.links_lost.is_empty() {
         output = output.warn(format!(
             "{} that reached a page before the move reach nothing now, and could not be \

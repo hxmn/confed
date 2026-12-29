@@ -112,7 +112,7 @@ impl DcClient {
         }
         let created: ApiResult<serde_json::Value> =
             self.http.post_json_sensitive("rest/api/admin/user", &body).await;
-        // The password's copy is wiped once sent (ADR-0013#d260)
+        // The password's copy in the request body goes as soon as it is sent.
         if let Some(serde_json::Value::String(password)) = body.get_mut("password") {
             zeroize::Zeroize::zeroize(password);
         }
@@ -196,7 +196,7 @@ impl DcClient {
 
     pub(crate) async fn admin_create_group(&self, name: &str) -> ApiResult<Group> {
         self.require_version(ADMIN_USERS_SINCE, "create a group").await?;
-        // Data Center refuses a group without `type` (SPEC-0001#s71)
+        // The server reads the body as a typed entity and refuses it without `type`.
         let body = json!({ "type": "group", "name": name });
         let created: Option<GroupDto> = self.http.post_json("rest/api/admin/group", &body).await?;
         Ok(Group { name: created.map(|g| g.name).unwrap_or_else(|| name.to_string()), id: None })
@@ -220,7 +220,8 @@ impl DcClient {
             limit,
         )
         .await?;
-        // An unknown group is listed with no members (SPEC-0001#s72)
+        // The member listing answers a group that does not exist with no
+        // members; only the group itself tells the two apart.
         if raw.is_empty() {
             let path = format!("rest/api/group/{}", encode_path(group));
             match self.http.get_json::<GroupDto>(&path, &[]).await {
@@ -259,7 +260,8 @@ impl DcClient {
             .http
             .get_json(&format!("rest/api/space/{}/permissions", encode_path(space_key)), &[])
             .await?;
-        // Data Center 9.1 names a user only by userkey (SPEC-0001#s73)
+        // A 9.1 server names a user only by userkey: look each one up once,
+        // for the name to show and the username to name them by.
         let mut people: HashMap<String, Option<User>> = HashMap::new();
         let mut out = Vec::with_capacity(raw.len());
         for permission in raw {

@@ -97,7 +97,9 @@ pub fn write_atomic(path: &Path, content: &str) -> Result<()> {
         "{}.confed-tmp",
         path.extension().and_then(|e| e.to_str()).unwrap_or("")
     ));
-    // Synced before the rename, so a crash cannot leave an empty file (ADR-0013#d17)
+    // Written and synced before it takes the file's place: a crash after the
+    // rename must find the new content, not an empty file the rename made
+    // visible before its data reached the disk.
     let written = (|| {
         use std::io::Write;
         let mut file = std::fs::File::create(&tmp)?;

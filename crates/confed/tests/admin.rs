@@ -184,6 +184,7 @@ async fn a_new_user_needs_a_password_or_notify_and_the_password_is_never_logged(
     let create =
         ["user", "create", "alice.ng", "--full-name", "Alice Ng", "--email", "alice@example.com"];
 
+    // No terminal to ask on, and nothing on stdin.
     let out = run(admin(dir.path(), &server, &create));
     assert_eq!(exit_code(&out), 2);
     assert!(String::from_utf8_lossy(&out.stderr).contains("--password-stdin"));
@@ -243,6 +244,7 @@ async fn the_members_read_back_show_the_change() {
     let server = MockServer::start().await;
     let bob = ("bob.lee", "ff80b2", "Bob Lee");
     let alice = ("alice.ng", "ff80a1", "Alice Ng");
+    // Before the change, and the first read after it: the listing lags.
     Mock::given(method("GET"))
         .and(path("/rest/api/group/writers/member"))
         .respond_with(members(&[bob]))

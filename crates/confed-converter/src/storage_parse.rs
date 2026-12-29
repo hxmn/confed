@@ -27,13 +27,16 @@ pub fn parse(storage: &str) -> ConvertResult<StorageDoc> {
     let nodes = dom::parse_fragment(storage)?;
     let mut blocks = Vec::new();
     for node in block_nodes(&nodes) {
-        // Whitespace between blocks is the patcher's gap, never lost (ADR-0013#d93)
+        // Whitespace between blocks belongs to no block. It is recovered by the
+        // patcher as the gap between consecutive spans, so it is never lost.
         if node.is_blank() {
             continue;
         }
         let kind = match node {
             Node::Element(el) => classify(el),
             Node::Text(_) | Node::CData(_) => BlockKind::Paragraph,
+            // Comments and processing instructions are meaningful to somebody;
+            // keep the bytes.
             Node::Comment(_) | Node::Raw(_) | Node::Deep(_) => BlockKind::Preserved,
         };
         blocks.push(StorageBlock { span: node.span(), kind });
@@ -84,7 +87,7 @@ pub fn block_nodes(nodes: &[Node]) -> Vec<&Node> {
 /// losing anything? A shape we recognise but cannot render losslessly still
 /// becomes `Preserved` — the fence is always the safe answer.
 pub fn classify(el: &Element) -> BlockKind {
-    // Nothing recursive may enter a block nested too deep (ADR-0013#d94)
+    // Nothing that recurses may look inside a block nested too deep to parse.
     if dom::contains_deep(el) {
         return BlockKind::Preserved;
     }

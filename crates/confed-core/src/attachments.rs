@@ -165,7 +165,9 @@ pub fn diff_attachments(
                 continue;
             }
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
-            // confed's own files and partial downloads are never attachments (ADR-0013#d145)
+            // confed's own sidecar files are never attachments. Partial
+            // downloads are filtered here rather than in the uploader so that
+            // `push --dry-run` does not offer them either.
             if name == crate::comments::COMMENTS_FILENAME
                 || name == crate::paths::STORAGE_FILENAME
                 || name.starts_with('.')
@@ -196,7 +198,8 @@ pub fn diff_attachments(
     }
 
     for record in recorded {
-        // Asked of the disk: the scan leaves out dot-files (ADR-0013#d146)
+        // Asked of the disk, not of the scan above: a file the scan leaves out
+        // — a dot-file — is there all the same.
         if record.downloaded && !sidecar_dir.join(&record.filename).is_file() {
             actions.push(AttachmentAction::Delete {
                 attachment_id: record.attachment_id.clone(),
@@ -343,9 +346,11 @@ mod tests {
     #[test]
     fn an_attachment_that_never_came_down_is_not_one_somebody_deleted() {
         let dir = tempfile::tempdir().unwrap();
+        // Listed by a fetch, not downloaded yet: nothing here to have removed.
         let mut unseen = record("att1", "new.png", "h");
         unseen.sha256 = None;
         unseen.downloaded = false;
+        // Downloaded once, replaced on the server since, and gone locally.
         let mut replaced = record("att2", "replaced.png", "h");
         replaced.downloaded = false;
 
@@ -395,8 +400,10 @@ mod tests {
     #[test]
     fn a_partial_download_is_never_a_push_candidate() {
         let dir = tempfile::tempdir().unwrap();
+        // A pull that died mid-stream, next to the file it was a partial copy of.
         std::fs::write(dir.path().join("video.webm"), b"the whole thing").unwrap();
         std::fs::write(dir.path().join(".video.webm.confed-part"), b"the whole").unwrap();
+        // The pre-fix naming, which older workspaces still have on disk.
         std::fs::write(dir.path().join("video.webm.confed-part"), b"the whole").unwrap();
 
         let actions = diff_attachments(dir.path(), &[]).unwrap();
@@ -419,6 +426,7 @@ mod tests {
         assert!(!dir.path().join(".video.webm.confed-part").exists());
         assert!(!dir.path().join("video.webm.confed-part").exists());
 
+        // Sweeping a directory that is not there is a no-op, not an error.
         assert_eq!(remove_stale_partials(&dir.path().join("nope")), 0);
     }
 
@@ -428,6 +436,7 @@ mod tests {
         let missing = dir.path().join("nope");
         assert!(diff_attachments(&missing, &[]).unwrap().is_empty());
 
+        // But recorded attachments still count as deletions.
         let actions = diff_attachments(&missing, &[record("att1", "gone.png", "h")]).unwrap();
         assert_eq!(actions.len(), 1);
         assert!(matches!(actions[0], AttachmentAction::Delete { .. }));

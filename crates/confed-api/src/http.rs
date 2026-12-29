@@ -23,7 +23,9 @@ use url::Url;
 /// authority is reachable once that authority is installed — or named with
 /// SSL_CERT_FILE or SSL_CERT_DIR, on every platform. A store that cannot be
 /// read leaves the bundled roots.
-// ring stays until the move to aws-lc-rs is made on its own (ADR-0013#d4)
+// rustls 0.23.48 deprecates its ring provider, which has no post-quantum key
+// exchange. ring stays until the move to aws-lc-rs, a backend that changes the
+// release builds and the licences shipped, is made as a change of its own.
 #[allow(deprecated)]
 pub fn tls_config() -> rustls::ClientConfig {
     let mut roots = rustls::RootCertStore::empty();
@@ -54,7 +56,8 @@ pub enum Auth {
 impl Auth {
     fn apply(&self, rb: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
         match self {
-            // The header strings are wiped once reqwest has its copy (ADR-0013#d5)
+            // The header is built in strings that are wiped once reqwest has
+            // its copy, which it marks sensitive and keeps out of its logs.
             Auth::Basic { user, secret } => {
                 let raw = zeroize::Zeroizing::new(format!("{}:{}", user, secret.expose()));
                 let encoded = zeroize::Zeroizing::new(
@@ -119,7 +122,7 @@ impl RetryPolicy {
         if !self.jitter {
             return capped;
         }
-        // Full jitter without a rand dependency (ADR-0013#d6)
+        // Full jitter: uniform in [0, capped]. Cheap xorshift, no rand dependency.
         let nanos = capped.as_nanos().max(1) as u64;
         Duration::from_nanos(next_random() % nanos)
     }
@@ -189,7 +192,7 @@ impl Pacer {
 
     fn on_success(&mut self) {
         if self.min_interval > self.floor {
-            // Recover slowly after a 429 (ADR-0013#d7)
+            // Recover slowly: 10% back toward the floor per successful call.
             let delta = self.min_interval.saturating_sub(self.floor) / 10;
             self.min_interval =
                 self.min_interval.saturating_sub(delta.max(Duration::from_millis(1)));
@@ -325,7 +328,11 @@ impl Http {
         let normalized =
             if base_url.ends_with('/') { base_url.to_string() } else { format!("{base_url}/") };
         let base = Url::parse(&normalized)?;
-        // Cloud's https redirect drops the credential, and its API is only at /wiki (SPEC-0001#s4)
+        // Cloud redirects http to https, and the redirect drops the
+        // credential: every request would then fail as if it had no
+        // permission. And Confluence on a Cloud site is always at /wiki: the
+        // site's root answers every API call with a 404 that names no cause.
+        // Both are said here instead, with the address to use.
         let cloud = base.host_str().is_some_and(|h| {
             let h = h.to_ascii_lowercase();
             h.ends_with(".atlassian.net") || h.ends_with(".jira.com")
@@ -351,7 +358,9 @@ impl Http {
                 fixed.as_str().trim_end_matches('/')
             )));
         }
-        // No client-wide deadline: it would cut off large attachments (ADR-0013#d8)
+        // No client-wide deadline: it would cover a whole attachment transfer,
+        // and a large file on a slow line would always run out of it. Each
+        // request is bounded by what it waits for instead — see [`Wait`].
         let client = reqwest::Client::builder()
             .tls_backend_preconfigured(tls_config())
             .user_agent(concat!("confed/", env!("CARGO_PKG_VERSION")))
@@ -409,9 +418,12 @@ impl Http {
     /// is taken only when it is on the base's own origin: the API calls built
     /// from it carry the credential.
     pub fn url(&self, path: &str) -> ApiResult<Url> {
-        // An id holding `..` would reach another endpoint with the credential (ADR-0013#d9)
+        // Ids go into paths as they are; one that is `..`, or holds it, would
+        // name another endpoint of the same server, with the credential.
         let route = path.split(['?', '#']).next().unwrap_or("");
-        // `Url::join` also accepts `\` and drops tabs, so such paths are refused (ADR-0013#d10)
+        // `Url::join` also takes `\` for a separator and drops tabs and line
+        // breaks, so `1001\..\..` or `.\t.` would climb all the same: such a
+        // path is refused outright.
         if route.contains(|c: char| c == '\\' || c.is_control()) {
             return Err(ApiError::Url(format!(
                 "{path:?}: a path with a backslash or a control character"
@@ -494,7 +506,9 @@ impl Http {
         let mut attempt = 0u32;
         let mut gateway_failed = false;
         loop {
-            // A MutexGuard held across an await would make the future !Send (ADR-0013#d11)
+            // Bind first: an `if let` keeps its scrutinee's temporaries alive for the
+            // whole block, and a `MutexGuard` held across an await makes the returned
+            // future `!Send` — which `ConfluenceClient` requires.
             let pace = self.pacer.lock().expect("pacer poisoned").take();
             if let Some(wait) = pace {
                 tokio::time::sleep(wait).await;
@@ -523,12 +537,17 @@ impl Http {
                             pacer.hold(pause);
                         }
                     }
-                    // After a gateway error only a request safe to repeat is sent again (ADR-0013#d12)
+                    // A 429 is a refusal: nothing was done, so anything may be
+                    // sent again. A gateway's 502–504 says nothing of the sort —
+                    // the gateway may have given up while Confluence went on to
+                    // do the work — so only a request safe to repeat is.
                     let retriable = code == 429 || (idempotent && matches!(code, 502..=504));
                     if matches!(code, 502..=504) {
                         gateway_failed = true;
                     }
-                    // A retried DELETE that finds nothing has succeeded (ADR-0013#d13)
+                    // A DELETE sent again after a gateway gave up on the first
+                    // may find what it deletes already gone: the first did
+                    // reach Confluence. That is the delete done, not a 404.
                     if code == 404 && gateway_failed && context.starts_with("DELETE ") {
                         debug!(target: "confed::http", context, "already deleted by the earlier attempt");
                         return Ok(resp);
@@ -544,11 +563,15 @@ impl Http {
                         }
                         return Err(ApiError::from_status(code, body, context));
                     }
+                    // A 429's pause is already in the pacer, which the next
+                    // attempt waits for along with every other request.
                     let delay = match (code, retry_after) {
                         (429, Some(_)) => Duration::ZERO,
                         (_, Some(pause)) => pause,
                         _ => self.policy.delay_for(attempt),
                     };
+                    // The log says how long the retry really waits: for a 429,
+                    // the pause the pacer holds every request for.
                     let waits = match (code, retry_after) {
                         (429, Some(pause)) => pause,
                         _ => delay,
@@ -577,7 +600,8 @@ impl Http {
                     attempt += 1;
                 }
                 Err(Unanswered::Http(e)) => {
-                    // A non-idempotent request is retried only if it never reached the server (ADR-0013#d14)
+                    // Retrying a non-idempotent request is only safe when the request
+                    // never reached the server.
                     retriable_transport =
                         e.is_connect() || (idempotent && (e.is_timeout() || e.is_request()));
                     if !retriable_transport || attempt + 1 >= self.policy.max_attempts {
@@ -744,12 +768,13 @@ impl Http {
     ) -> ApiResult<T> {
         let url = self.url(path)?;
         let ctx = format!("{method} {path}");
-        // A body carrying a password is wiped once sent (ADR-0013#d15)
+        // A body carrying a password is wiped once sent; this copy at least.
         let payload = zeroize::Zeroizing::new(
             serde_json::to_vec(body)
                 .map_err(|e| ApiError::Decode { context: ctx.clone(), source: e })?,
         );
-        // Bodies are safe to trace, except those carrying a password (ADR-0013#d16)
+        // Credentials travel in headers, so a body is safe to show when tracing
+        // what was sent — except the few that carry a password themselves.
         let shown = if traced {
             String::from_utf8_lossy(&payload).into_owned()
         } else {
@@ -760,7 +785,8 @@ impl Http {
             .send_with_retry(&ctx, false, || {
                 self.request(method.clone(), url.clone())
                     .header(reqwest::header::CONTENT_TYPE, "application/json")
-                    // Plugin endpoints run the XSRF check on JSON writes unless told not to (SPEC-0001#s5)
+                    // Plugin REST endpoints (Data Center's inline comments) run
+                    // Confluence's XSRF check on JSON writes unless told not to.
                     .header("X-Atlassian-Token", "no-check")
                     .body(payload.to_vec())
             })
@@ -781,6 +807,7 @@ impl Http {
         cookie: Option<&str>,
     ) -> ApiResult<WebAnswer> {
         let url = self.url(path)?;
+        // What was sent, for `--log confed::http=debug`; never the token.
         let fields: Vec<String> = form
             .iter()
             .map(|(name, value)| match *name {
@@ -790,7 +817,7 @@ impl Http {
             .collect();
         debug!(target: "confed::http", path, form = %fields.join("&"), session = cookie.is_some(), "web form");
         self.send_web(|| {
-            // The web action answers in JSON only to an XHR (SPEC-0001#s6)
+            // As the browser sends it: an XHR, which the action answers in JSON.
             let rb = self
                 .request(reqwest::Method::POST, url.clone())
                 .header("X-Atlassian-Token", "no-check")
@@ -868,7 +895,8 @@ impl Http {
         let tmp = partial_path(dest);
         let mut file = tokio::fs::File::create(&tmp).await?;
         let mut written = stream_to_file(resp, &mut file, self.timeouts.stall, &ctx).await;
-        // Synced before the rename, so a crash cannot leave an empty file (ADR-0013#d17)
+        // On disk before it takes the attachment's name, so a crash cannot
+        // leave a file of that name with nothing in it.
         if written.is_ok() {
             if let Err(e) = file.sync_all().await {
                 written = Err(e.into());
@@ -876,7 +904,8 @@ impl Http {
         }
         drop(file);
 
-        // A partial download left behind would be offered to the next push (ADR-0013#d18)
+        // A half-written download is confed's mess to clean up: leaving it in a
+        // page's sidecar directory would offer it to the next push as content.
         let written = match written {
             Ok(written) => written,
             Err(e) => {
@@ -902,7 +931,8 @@ impl Http {
     ) -> ApiResult<T> {
         let url = self.url(path)?;
         let ctx = format!("POST {path}");
-        // Streamed: an attachment can be larger than memory (ADR-0013#d19)
+        // Streamed from disk, never read into memory whole: an attachment
+        // can be larger than the memory confed may use.
         let len = tokio::fs::metadata(file).await?.len();
         let filename =
             file.file_name().and_then(|n| n.to_str()).unwrap_or("attachment").to_string();
@@ -912,11 +942,14 @@ impl Http {
             .send_waiting(&ctx, false, Wait::Upload(progress.clone()), || {
                 progress.restart();
                 let body = file_body(file, progress.clone());
-                // Cloud refuses a new attachment version whose part has no type (SPEC-0001#s7)
+                // Cloud refuses a new version of an attachment whose part has
+                // no type (415), and stores a first upload without one as
+                // `application/octet-stream`, with no preview.
                 let part = reqwest::multipart::Part::stream_with_length(body, len)
                     .file_name(filename.clone());
                 let part = match part.mime_str(media_type_for(&filename)) {
                     Ok(typed) => typed,
+                    // Every type in the table parses; this is never taken.
                     Err(_) => reqwest::multipart::Part::stream_with_length(
                         file_body(file, progress.clone()),
                         len,
@@ -928,7 +961,7 @@ impl Http {
                     form = form.text(k.to_string(), v.clone());
                 }
                 self.request(reqwest::Method::POST, url.clone())
-                    // Both flavors require this header on non-GET REST calls (SPEC-0001#s8)
+                    // Required by both flavors for any non-GET REST call.
                     .header("X-Atlassian-Token", "no-check")
                     .multipart(form)
             })
@@ -1057,6 +1090,8 @@ fn file_body(path: &Path, progress: Arc<UploadProgress>) -> reqwest::Body {
             );
             reqwest::Body::wrap_stream(stream)
         }
+        // Gone between the size check and the send: the request fails with
+        // the reason rather than sending an empty file.
         Err(e) => {
             reqwest::Body::wrap_stream(futures::stream::once(async move { Err::<Vec<u8>, _>(e) }))
         }
@@ -1106,11 +1141,13 @@ async fn decode<T: DeserializeOwned>(resp: reqwest::Response, context: &str) -> 
         .is_some_and(|v| v.to_ascii_lowercase().contains("text/html"));
     let text = resp.text().await?;
     if text.trim().is_empty() {
+        // Some endpoints answer 204; let unit-ish targets succeed.
         return serde_json::from_str("null")
             .map_err(|e| ApiError::Decode { context: context.to_string(), source: e });
     }
     serde_json::from_str(&text).map_err(|e| {
-        // A web page here is almost always a sign-on proxy's login page (ADR-0013#d20)
+        // A web page where the API was asked: almost always a single sign-on
+        // proxy's sign-in page, which a JSON parse error would only hide.
         if html || text.trim_start().starts_with('<') {
             ApiError::Auth(format!(
                 "{context}: a web page came back instead of the API's answer — usually a \
@@ -1127,6 +1164,7 @@ fn parse_retry_after(resp: &reqwest::Response) -> Option<Duration> {
     if let Ok(secs) = value.trim().parse::<u64>() {
         return Some(Duration::from_secs(secs.min(300)));
     }
+    // HTTP-date form: compute the remaining wait.
     let when = chrono::DateTime::parse_from_rfc2822(value.trim()).ok()?;
     let delta = when.timestamp() - chrono::Utc::now().timestamp();
     (delta > 0).then(|| Duration::from_secs((delta as u64).min(300)))
@@ -1183,6 +1221,8 @@ mod tests {
         assert!(name.starts_with('.'), "hidden, so a dotfile rule skips it");
         assert!(name.ends_with(PARTIAL_SUFFIX), "suffixed, so a suffix rule skips it");
 
+        // Extension-less names work too: the old naming produced "notes.confed-part"
+        // for "notes", which collides with a real attachment of that name.
         assert_eq!(
             partial_path(Path::new("/space/.Page/notes")),
             Path::new("/space/.Page/.notes.confed-part")
@@ -1256,6 +1296,7 @@ mod tests {
         let started = Instant::now();
         let limited = http.get_json::<serde_json::Value>("limited", &[]);
         let other = async {
+            // Sent once the 429 has come back, while its pause is still on.
             tokio::time::sleep(Duration::from_millis(200)).await;
             http.get_json::<serde_json::Value>("other", &[]).await.unwrap();
             started.elapsed()

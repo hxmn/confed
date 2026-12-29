@@ -91,6 +91,8 @@ impl<'a> Picker<'a> {
         self.current.is_some() && self.tree.nodes[node].page_id == self.current
     }
 
+    // ---- keys -------------------------------------------------------------
+
     /// Every printable key goes into the search box, so the list is moved with
     /// the arrow keys alone.
     pub fn on_key(&mut self, key: KeyEvent) {
@@ -128,6 +130,8 @@ impl<'a> Picker<'a> {
         let selected = self.selected().map(|row| row.node);
         self.query = query;
 
+        // Typing goes to the first answer; taking it back stays on the page the
+        // cursor was on, now shown where it sits in the tree.
         let rows = self.rows();
         self.cursor = match selected {
             Some(node) if !narrowing => rows.iter().position(|row| row.node == node).unwrap_or(0),
@@ -161,6 +165,8 @@ impl<'a> Picker<'a> {
     }
 
     fn refresh_preview(&mut self) {
+        // Without a workspace there is nothing to read: a render test supplies
+        // the content itself.
         let Some(ws) = self.ws else { return };
         let Some(row) = self.selected() else {
             self.content = Vec::new();
@@ -174,6 +180,8 @@ impl<'a> Picker<'a> {
             )];
             return;
         }
+        // The body alone: it is what the page says that is being chosen, and
+        // the frontmatter would fill the pane before it.
         self.content = match std::fs::read_to_string(ws.absolute(path)) {
             Ok(content) => {
                 let body = frontmatter::split(&content).map_or(content.as_str(), |(_, body)| body);
@@ -202,6 +210,8 @@ impl Picker<'static> {
         }
     }
 }
+
+// ---- drawing ----------------------------------------------------------------
 
 pub fn draw(frame: &mut Frame<'_>, picker: &mut Picker<'_>) {
     let chunks = Layout::default()
@@ -248,6 +258,7 @@ pub fn draw(frame: &mut Frame<'_>, picker: &mut Picker<'_>) {
 
 fn draw_search(frame: &mut Frame<'_>, picker: &Picker<'_>, area: Rect) {
     let query = Line::from(picker.query.as_str());
+    // The terminal's own cursor marks where the next character goes.
     let column = area.x.saturating_add(1).saturating_add(query.width() as u16);
     frame.set_cursor_position(Position::new(
         column.min(area.right().saturating_sub(2)),
@@ -270,6 +281,7 @@ fn draw_list(frame: &mut Frame<'_>, picker: &mut Picker<'_>, area: Rect) {
         .iter()
         .map(|row| {
             let node = &picker.tree.nodes[row.node];
+            // A page with no id cannot be named by a setting.
             let style = if node.page_id.is_some() { Style::default() } else { dim };
             let mut spans = vec![
                 Span::raw("  ".repeat(row.depth)),
@@ -278,6 +290,7 @@ fn draw_list(frame: &mut Frame<'_>, picker: &mut Picker<'_>, area: Rect) {
             if picker.is_current(row.node) {
                 spans.push(Span::styled("  current", Style::default().fg(Color::Cyan)));
             }
+            // A match has lost its place in the tree, so say where it lives.
             if let (true, Some((parent, _))) = (searching, node.path.rsplit_once('/')) {
                 spans.push(Span::styled(format!("  {parent}"), dim));
             }

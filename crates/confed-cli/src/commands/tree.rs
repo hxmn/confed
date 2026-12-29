@@ -71,7 +71,8 @@ pub fn walk<'a>(
     let known: std::collections::HashSet<&str> = nodes.iter().map(|n| n.page_id.as_str()).collect();
     let mut children: HashMap<Option<&str>, Vec<&Node>> = HashMap::new();
     for node in nodes {
-        // A child of an unlisted parent is shown at the top (ADR-0013#d59)
+        // A parent the listing does not have (a restricted page) puts its
+        // children at the top, where they can still be seen.
         let parent = node.parent_id.as_deref().filter(|p| known.contains(p));
         children.entry(parent).or_default().push(node);
     }

@@ -113,7 +113,9 @@ impl Page {
             id: PageId::new(self.id.as_string()),
             title: self.title.clone().unwrap_or_default(),
             space_key: space_key.to_string(),
-            // A parent that is not a page is never pushed back (ADR-0013#d68)
+            // Under something that is not a page, the page is top-level as
+            // far as confed can tell: its parent is never listed, and a push
+            // must not try to put it back under that id.
             parent_id: self
                 .parent_id
                 .as_ref()
@@ -132,7 +134,8 @@ impl Page {
                 .labels
                 .as_ref()
                 .map(|l| l.results.iter().map(|x| x.name.clone()).collect()),
-            // v2 pages name their author only by account id (SPEC-0001#s42)
+            // v2 only exposes account ids on pages; the display name would cost an
+            // extra user lookup per page, so callers resolve it lazily if they care.
             author: version.and_then(|v| v.author_id.clone()).or_else(|| self.author_id.clone()),
             created_at: self.created_at.clone(),
             updated_at: version.and_then(|v| v.created_at.clone()),

@@ -99,7 +99,10 @@ impl ConvertContext {
             .filter(|r| !r.deleted)
             .map(|r| (r.page_id, r.title))
             .collect();
-        // Storage links name a page by its current title on the server (ADR-0013#d199)
+        // The server's title, where the server has the page: links in storage
+        // name a page by the title it has there now — a page renamed on the
+        // server, or by a move, before its base caught up. The base's title
+        // only for a page the server listing does not have.
         for page in state.page_index()? {
             titles.entry(page.page_id).or_insert(page.title);
         }
@@ -112,6 +115,8 @@ impl ConvertContext {
                     confed_converter::UserLink {
                         display_name: u.display_name,
                         profile_url: u.profile_url,
+                        // Stored as the server wrote it; one confed does not
+                        // know reads as a userkey, as an unnamed one would.
                         id_attr: confed_converter::UserIdAttr::parse(&u.id_attr)
                             .unwrap_or_default(),
                         id_value: u.id,
@@ -192,6 +197,8 @@ impl Rendering {
         self.ctx.options(path, &self.links)
     }
 }
+
+// --------------------------------------------------------- inline marks ----
 
 /// Fingerprint of everything a page's Markdown was rendered from.
 ///

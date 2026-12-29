@@ -231,6 +231,8 @@ impl Instance {
         Ok(self.get_meta("flavor")?.and_then(|f| f.parse().ok()))
     }
 
+    // ---------------------------------------------------------- members ---
+
     /// Every registered space, by key.
     pub fn members(&self) -> Result<Vec<Member>> {
         let mut stmt = self.conn.prepare(
@@ -330,6 +332,8 @@ impl Instance {
             .filter(|m| relative == m.dir || relative.starts_with(&format!("{}/", m.dir)))
             .max_by_key(|m| m.dir.len()))
     }
+
+    // ---------------------------------------------------------- journal ---
 
     /// Record a new operation at [`Step::Planned`]. Returns its id.
     pub fn journal_begin(&self, op: &str, plan: &serde_json::Value) -> Result<String> {
@@ -614,6 +618,7 @@ mod tests {
         let (dir, instance) = root();
         instance.add_member("DOCS", Some("500"), "DOCS").unwrap();
         instance.add_member("ENG", None, "ENG").unwrap();
+        // Registering again moves it, and keeps the id it already had.
         let docs = instance.add_member("DOCS", None, "Docs").unwrap();
         assert_eq!(docs.space_id.as_deref(), Some("500"));
         assert_eq!(docs.dir, "Docs");

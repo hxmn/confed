@@ -63,12 +63,16 @@ pub fn merge_bodies(base: &str, ours: &str, theirs: &str, remote: &RemoteLabel) 
         return MergeOutcome::Clean(ours.to_string());
     }
     if base == ours {
+        // Only the remote changed: fast-forward.
         return MergeOutcome::Clean(theirs.to_string());
     }
     if base == theirs {
+        // Only we changed.
         return MergeOutcome::Clean(ours.to_string());
     }
 
+    // Diff3 keeps the base section between the markers, so a human resolving the
+    // conflict can see what the text said before either side touched it.
     let mut options = diffy::MergeOptions::new();
     options.set_conflict_style(diffy::ConflictStyle::Diff3);
     match options.merge(base, ours, theirs) {
@@ -224,6 +228,7 @@ mod tests {
         let base = "a\n";
         assert_eq!(merge_bodies(base, base, "b\n", &label()), MergeOutcome::Clean("b\n".into()));
         assert_eq!(merge_bodies(base, "c\n", base, &label()), MergeOutcome::Clean("c\n".into()));
+        // Both sides made the same edit.
         assert_eq!(merge_bodies(base, "d\n", "d\n", &label()), MergeOutcome::Clean("d\n".into()));
     }
 
@@ -236,14 +241,15 @@ mod tests {
         assert!(!has_conflict_hunk("<<<<<<< local\nonly the start\n"));
         assert!(!has_conflict_hunk(">>>>>>> remote\n=======\n<<<<<<< local\n"));
         assert!(conflict_marker_lines("normal\n").is_empty());
+        // A line that merely mentions arrows is not a marker.
         assert!(!has_conflict_markers("a --> b\n"));
     }
 
     #[test]
     fn labels_merge_as_a_three_way_set() {
         let base = vec!["hr".to_string(), "draft".to_string()];
-        let ours = vec!["hr".to_string(), "onboarding".to_string()];
-        let theirs = vec!["hr".to_string(), "draft".to_string(), "reviewed".to_string()];
+        let ours = vec!["hr".to_string(), "onboarding".to_string()]; // -draft +onboarding
+        let theirs = vec!["hr".to_string(), "draft".to_string(), "reviewed".to_string()]; // +reviewed
 
         let merged = merge_labels(&base, &ours, &theirs);
         assert_eq!(merged, vec!["hr", "onboarding", "reviewed"]);
@@ -254,6 +260,7 @@ mod tests {
         let base = vec!["a".to_string(), "b".to_string()];
         assert_eq!(merge_labels(&base, &["a".to_string()], &base), vec!["a"]);
         assert_eq!(merge_labels(&base, &base, &["b".to_string()]), vec!["b"]);
+        // Both removed the same label.
         assert_eq!(merge_labels(&base, &["a".into()], &["a".into()]), vec!["a"]);
     }
 

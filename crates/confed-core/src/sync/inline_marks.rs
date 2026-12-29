@@ -219,6 +219,8 @@ pub fn sync_marks(ws: &mut Workspace, page_id: &str, page_path: &str) -> Result<
     let records = ws.state().page_comments(page_id)?;
     let body = file.body.clone();
     let mut placed: Vec<PlacedMark> = Vec::new();
+    // The page as last synced: a comment whose marker it no longer has is
+    // not on the page, wherever its text is found.
     let stored = ws.state().get_page(page_id)?.map(|p| p.storage_body);
 
     for (record, anchor) in live_inline(&records) {
@@ -238,7 +240,9 @@ pub fn sync_marks(ws: &mut Workspace, page_id: &str, page_path: &str) -> Result<
                     });
                 }
             }
-            // The file decides where a comment sits (ADR-0013#d214)
+            // The file is authoritative for where the comment sits. A mark
+            // may start a character or two late (it cannot open a line), so
+            // the stored text is kept when it still fits around the mark.
             let end = first.end.unwrap_or(first.start);
             let start = (0..=2)
                 .map(|k| first.start.saturating_sub(k))
@@ -264,7 +268,10 @@ pub fn sync_marks(ws: &mut Workspace, page_id: &str, page_path: &str) -> Result<
         if marker_gone(stored.as_deref(), &anchor) || anchor.orphaned {
             continue;
         }
-        // A mark is written only where its text sits verbatim (ADR-0013#d215)
+        // A mark is written only where the anchor text sits verbatim. A fuzzy
+        // hit gives a start but no trustworthy end, and the text it found may
+        // be markup in a preserved storage block; such a comment stays in the
+        // sidecar. `apply` additionally refuses spans inside code and tags.
         let found = crate::reanchor::reanchor(&anchor, &body);
         if let Some(offset) =
             found.offset.filter(|_| found.kind != crate::reanchor::MatchKind::Fuzzy)

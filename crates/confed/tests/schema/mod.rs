@@ -54,6 +54,7 @@ pub fn check_result(command: &str, result: &Value) {
 pub fn validate(root: &Value, schema: &Value, instance: &Value, path: &str) -> Vec<String> {
     let mut errors = Vec::new();
 
+    // `$ref` replaces the schema entirely, as in draft 2020-12 for these documents.
     if let Some(reference) = schema.get("$ref").and_then(Value::as_str) {
         let Some(target) = resolve(root, reference) else {
             return vec![format!("{path}: unresolvable $ref `{reference}`")];
@@ -61,6 +62,8 @@ pub fn validate(root: &Value, schema: &Value, instance: &Value, path: &str) -> V
         return validate(root, target, instance, path);
     }
 
+    // A command whose `result` has more than one shape (`push --interactive`,
+    // `log --local`) lists them under `anyOf`; one match is enough.
     for keyword in ["anyOf", "oneOf"] {
         if let Some(branches) = schema.get(keyword).and_then(Value::as_array) {
             let matched =

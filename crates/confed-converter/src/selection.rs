@@ -81,11 +81,13 @@ fn walk(nodes: &[Node], hidden: bool, out: &mut PageText) {
     for node in nodes {
         match node {
             Node::Text(c) => {
-                // The server matches selections with U+00A0 kept (SPEC-0001#s46)
+                // The converter reads `&nbsp;` as a plain space; the server's text
+                // keeps U+00A0, and the selection has to match it.
                 let text = dom::unescape(&c.raw.replace("&nbsp;", "\u{a0}"));
                 if hidden {
                     out.hidden.push_str(&text);
                 } else {
+                    // Newlines in storage are source formatting, not text.
                     out.text.extend(text.chars().map(|ch| if ch == '\n' { ' ' } else { ch }));
                 }
             }
@@ -188,7 +190,7 @@ pub(crate) fn select_in(
     };
     let (start, end) = found[pick];
     let text = page.text[start..end].to_string();
-    // The server counts occurrences in its own text (SPEC-0001#s47)
+    // The server counts its own string, so count exactly what is sent.
     let exact: Vec<usize> = page.text.match_indices(&text).map(|(i, _)| i).collect();
     let match_index = exact.iter().position(|&i| i == start).unwrap_or(0);
     Ok(Selection { text, match_index, match_count: exact.len() })
@@ -321,6 +323,8 @@ mod tests {
 
     #[test]
     fn the_count_is_over_the_exact_text_sent() {
+        // One plain-space and two nbsp occurrences: picking an nbsp one counts
+        // only nbsp ones, as the server would.
         let storage = "<p>a b</p><p>a&nbsp;b</p><p>a&nbsp;b</p>";
         let s = sel(storage, "a b", Some(3)).unwrap();
         assert_eq!(s, Selection { text: "a\u{a0}b".into(), match_index: 1, match_count: 2 });

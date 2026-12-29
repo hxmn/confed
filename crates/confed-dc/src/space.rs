@@ -21,7 +21,7 @@ impl DcClient {
     /// `GET rest/api/space/{key}`, which — unlike the listing — answers for an
     /// archived space as for a current one.
     pub(crate) async fn dc_find_space(&self, key: &str) -> ApiResult<Option<Space>> {
-        // `~` is unreserved in a URL (ADR-0013#d262)
+        // `~` is unreserved in a URL, and a personal key starts with it.
         let path = format!("rest/api/space/{}", encode_path(key).replace("%7E", "~"));
         match self.http.get_json::<v1::Space>(&path, &[("expand", "homepage".to_string())]).await {
             Ok(space) => Ok(Some(space.into_domain())),
@@ -43,7 +43,8 @@ impl DcClient {
         let created: v1::Space = serde_json::from_str(&answer.body)
             .map_err(|e| ApiError::Decode { context: format!("POST {path}"), source: e })?;
         let mut space = created.into_domain();
-        // A create does not name the home page (SPEC-0001#s86)
+        // The answer names the home page only when asked to expand it, which
+        // a create does not take: read the space back for it.
         if space.homepage_id.is_none() {
             if let Some(read) = self.dc_find_space(&new.key).await? {
                 space = read;

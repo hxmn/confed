@@ -76,6 +76,7 @@ fn parse(source: &str) -> Vec<Release> {
             if let Some((version, date, body)) = current.take() {
                 releases.push(finish(version, date, &body));
             }
+            // Prose sections such as "## Versioning policy" are not releases.
             if let Some((version, date)) = parse_heading(heading) {
                 current = Some((version, date, Vec::new()));
             }
@@ -93,6 +94,8 @@ fn parse(source: &str) -> Vec<Release> {
 }
 
 fn finish(version: String, date: Option<String>, body: &[&str]) -> Release {
+    // The comparison links Keep a Changelog collects at the bottom of the file
+    // land inside the last section; they are markup, not release notes.
     let notes: Vec<&str> = body.iter().copied().filter(|l| !is_link_definition(l)).collect();
     Release { version, date, notes: notes.join("\n").trim().to_string() }
 }
@@ -215,6 +218,7 @@ Not a release.
     fn since_returns_what_an_upgrade_brought() {
         let newer: Vec<String> =
             newer_than(parse(SAMPLE), "0.1.0").into_iter().map(|r| r.version).collect();
+        // The empty Unreleased section is not news.
         assert_eq!(newer, ["0.2.0"]);
 
         assert!(newer_than(parse(SAMPLE), "0.2.0").is_empty(), "nothing follows the newest entry");
@@ -229,6 +233,8 @@ Not a release.
 
     #[test]
     fn the_embedded_changelog_documents_this_build() {
+        // Releasing means bumping the version *and* writing its notes; this
+        // test is what makes forgetting either one a build failure.
         let release = for_version(VERSION).unwrap_or_else(|| {
             panic!("CHANGELOG.md has no `## [{VERSION}]` section for this build")
         });

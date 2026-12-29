@@ -148,6 +148,8 @@ impl Blocked {
     }
 }
 
+// ----------------------------------------------------------------- push ----
+
 /// What to say about comment work whose page is gone from the server.
 pub(super) fn deleted_page_message(path: &str) -> String {
     format!(
@@ -277,6 +279,7 @@ pub(super) fn decide_pull(
     stale_rendering: bool,
 ) -> PullAction {
     if remote.deleted {
+        // Never pulled: there is no file to delete, and nothing to report.
         if base.is_none() && status.is_none() {
             return PullAction::Nothing;
         }
@@ -293,12 +296,26 @@ pub(super) fn decide_pull(
         return if base.is_none() { PullAction::Create } else { PullAction::Overwrite };
     };
 
-    // Re-rendered only when there is nothing local to lose (ADR-0013#d216)
+    // What the file was rendered from has changed — better conversion rules, or
+    // a mention that can now be resolved — so the Markdown is out of date even
+    // though neither side moved. Re-render it, but only when there is nothing
+    // local to lose: otherwise it would show up as a change the user did not
+    // make. The body is required, since re-rendering from a metadata-only
+    // record would write an empty page over a perfectly good file.
     if stale_rendering && status.state == PageState::Unchanged && remote.storage_body.is_some() {
         return PullAction::Overwrite;
     }
 
-    // A server move need not raise the version (SPEC-0001#s61)
+    // A move or a rename on the server need not raise the version, so the
+    // page is neither behind nor diverged — but where it sits is remote work
+    // all the same. A clean page follows it: the file moves and `parent_id`
+    // with it. Left alone, the file would keep the old parent, and the next
+    // push of the page would move it back.
+    //
+    // A page with local edits follows it too, through a merge: the body is
+    // the base's on the server's side, so the edit is kept whole, and the
+    // place is the server's. Left `modified`, the push that sends the edit
+    // would move the page back.
     if matches!(status.state, PageState::Unchanged | PageState::Modified) {
         if let Some(base) = base {
             let placed_elsewhere = remote.parent_id != base.parent_id
@@ -318,13 +335,20 @@ pub(super) fn decide_pull(
         }
     }
 
+    // `--reset` answers one question for every tracked page: what does the
+    // server have? Local edits, merges and conflicts are all discarded.
     if opts.reset && remote.storage_body.is_some() {
         return PullAction::Overwrite;
     }
 
     match status.state {
+        // No local file exists, so there is nothing to lose.
         PageState::RemoteNew => PullAction::Create,
-        // Without a base record, local work cannot be told apart, so refuse (ADR-0013#d217)
+        // A file exists but confed has no base record for it — a rebuilt or
+        // deleted `.state.db`, which is exactly what a fresh git clone looks
+        // like, since `.state.db` is git-ignored. There is no base to compare
+        // against, so confed cannot tell whether the file holds unpushed work.
+        // Refuse rather than overwrite it.
         PageState::Untracked => {
             if opts.force || opts.reset {
                 PullAction::Overwrite
@@ -337,7 +361,11 @@ pub(super) fn decide_pull(
             }
         }
         PageState::Behind => PullAction::Overwrite,
-        // Merging over conflict markers would let push upload them (ADR-0013#d218)
+        // A conflicted file holds the markers of the last merge. Merging over
+        // it again would take the markers for local text — a "clean" merge that
+        // marks the page unchanged and lets push upload them — so it waits for
+        // `confed resolve`, whatever the server did meanwhile (`plan_pull`
+        // warns when it did).
         PageState::Conflicted if !(opts.force || opts.reset) => PullAction::Nothing,
         PageState::Diverged | PageState::Conflicted => {
             if opts.force || opts.reset {
@@ -356,6 +384,7 @@ pub(super) fn decide_pull(
                 PullAction::Nothing
             }
         }
+        // Unchanged, RemoteDeleted (handled above), and LocalNew: nothing to write.
         _ => PullAction::Nothing,
     }
 }
@@ -381,12 +410,15 @@ pub(super) fn move_sidecar(old: &Path, new: &Path) {
     for entry in entries.filter_map(std::result::Result::ok) {
         let destination = new.join(entry.file_name());
         if destination.exists() {
-            // Pull makes the new copy, so the old one is redundant (ADR-0013#d219)
+            // The destination copy is the fresh one — pull regenerates the
+            // comment sidecar and re-downloads attachments under the new name —
+            // so the old copy is redundant rather than lost.
             let _ = std::fs::remove_file(entry.path());
         } else {
             let _ = std::fs::rename(entry.path(), &destination);
         }
     }
+    // Only removes the directory if it is now empty, so nothing is lost.
     let _ = std::fs::remove_dir(old);
 }
 
@@ -408,6 +440,9 @@ impl SyncEngine {
         let base = ws.state().all_pages()?;
         let mut remote = ws.state().all_remote()?;
         let placements = self.plan_placements(&remote, &base);
+        // A page is in scope by the path its file has now as well as by the
+        // one the server's changes give it: `pull <old path>` after a rename
+        // on the server pulls the page, and the file moves.
         let followed;
         let opts = match by_current_paths(&opts.scope, &base, &placements) {
             Some(scope) => {
@@ -416,7 +451,9 @@ impl SyncEngine {
             }
             None => opts,
         };
-        // Labels change without a new version (SPEC-0001#s62)
+        // Labels change on the server without a new version, so no listing
+        // shows it: a page named in the scope, and every page under `--force`
+        // or `--reset`, has its labels read again.
         if (!opts.scope.is_empty() || opts.force || opts.reset) && !opts.no_fetch {
             let ids: Vec<String> = remote
                 .iter()
@@ -428,6 +465,9 @@ impl SyncEngine {
             remote = ws.state().all_remote()?;
         }
         let statuses = worktree::compute_status(&files, &base, &remote);
+        // Page ids are left out of the check: `--label` and `--cql` add the
+        // ids of their hits, and a CQL hit in another space is not this
+        // space's to pull.
         let paths: Vec<String> =
             opts.scope.iter().filter(|s| !s.chars().all(|c| c.is_ascii_digit())).cloned().collect();
         let unmatched = unmatched_scope(
@@ -452,18 +492,28 @@ impl SyncEngine {
                 .filter_map(|f| f.file.frontmatter.page_id().map(|id| (id, f)))
                 .collect(),
             base_by_id: base.iter().map(|p| (p.page_id.as_str(), p)).collect(),
+            // The first status for an id wins, as a scan of the list found it:
+            // one file can claim a page another file already has.
             status_by_id: statuses
                 .iter()
                 .rev()
                 .filter_map(|s| Some((s.page_id.as_deref()?, s)))
                 .collect(),
-            // A path another page is taking over is never removed (ADR-0013#d220)
+            // What every page in the space lays claim to. A rename leaves a
+            // file and a sidecar behind, and they are removed — but never one
+            // that another page is taking over: when two pages swap titles,
+            // one page's old path is the other's new one.
             claimed: placements.values().map(|p| p.path.as_str()).collect(),
             claimed_sidecars: placements.values().map(|p| p.sidecar.as_str()).collect(),
+            // A page named in the scope, and every page under `--force` or
+            // `--reset`, has its attachments and comments read whatever its
+            // version says.
             insist: !opts.scope.is_empty() || opts.force || opts.reset,
         };
 
-        // One blocked page must not hold up the space (ADR-0013#d221)
+        // Pass one: decide. A page whose local work would be clobbered is
+        // left as it is — named, with why — and everything else is pulled:
+        // one such page must not hold up the rest of the space.
         let plan = self.plan_pull(ws, opts, &view, &mut outcome)?;
 
         if view.insist {
@@ -474,6 +524,7 @@ impl SyncEngine {
             }
         }
 
+        // Pass two: apply.
         self.progress.stage(if opts.dry_run { "Checking" } else { "Writing" }, Some(plan.len()));
         let mut handled: Vec<String> = Vec::new();
         for (remote_page, action) in plan {
@@ -485,12 +536,15 @@ impl SyncEngine {
             self.pull_one(ws, opts, &view, remote_page, action, &mut outcome).await?;
         }
 
+        // Each page written is whole; the ones after it wait for the next pull.
         if !outcome.interrupted {
             self.tend_unpulled_sidecars(ws, opts, &view, &handled, &mut outcome).await?;
         }
         if !outcome.interrupted {
             self.warn_missing_comment_attachments(ws, opts, &view, &mut outcome)?;
         }
+        // A page an earlier pull left conflicted is still conflicted: listed,
+        // so this pull does not read as up to date (exit 4).
         if !opts.reset {
             for status in view.status_by_id.values().filter(|s| s.state == PageState::Conflicted) {
                 let Some(page_id) = status.page_id.as_deref() else { continue };
@@ -534,6 +588,7 @@ impl SyncEngine {
         opts: &PullOptions,
     ) -> Result<(Vec<String>, ExtrasRead, bool)> {
         let mut warnings: Vec<String> = Vec::new();
+        // What this run has already read from the server, beside page bodies.
         let mut read = ExtrasRead::default();
         let mut interrupted = false;
         if !opts.no_fetch {
@@ -542,6 +597,8 @@ impl SyncEngine {
             let (fetch, fetched) = self.fetch_tracking(ws, &fetch_opts).await?;
             read = fetched;
             interrupted = fetch.interrupted;
+            // A page that could not be fetched is pulled as it was last seen;
+            // say which, rather than only that there were some.
             warnings.extend(fetch.failed.iter().map(|f| {
                 let name = if f.title.is_empty() { &f.page_id } else { &f.title };
                 format!("{name} ({}): {}", f.page_id, f.error)
@@ -561,7 +618,10 @@ impl SyncEngine {
         outcome: &mut PullOutcome,
     ) -> Result<Vec<(RemotePage, PullAction)>> {
         let known_users = &view.render.ctx.users;
-        // Old text must never be stamped with a new version (ADR-0013#d222)
+        // Pages the listing has moved on whose body could not be fetched yet.
+        // What is stored for them is the previous text, or none: writing it
+        // would stamp old content with the new version, and nothing would ever
+        // notice. They stay as they are until a fetch brings the body.
         let owed: Vec<String> = ws
             .state()
             .pending_fetches()?
@@ -575,6 +635,7 @@ impl SyncEngine {
                 continue;
             }
             if owed.contains(&remote_page.page_id) && !remote_page.deleted {
+                // With a fetch in this run, its failure has been reported.
                 if opts.no_fetch {
                     outcome.warnings.push(format!(
                         "{} ({}): its content has not been fetched yet, so it is left as it \
@@ -586,11 +647,15 @@ impl SyncEngine {
             }
             let status = view.status_by_id.get(remote_page.page_id.as_str()).copied();
             let base_record = view.base_by_id.get(remote_page.page_id.as_str()).copied();
+            // Was this file rendered from the same inputs confed would use now?
             let stale_rendering = match (base_record, &remote_page.storage_body) {
                 (Some(base), Some(body)) => base.render_key != render_key(body, known_users),
                 _ => false,
             };
             let mut action = decide_pull(remote_page, status, base_record, opts, stale_rendering);
+            // A clean page whose file belongs elsewhere now — under a parent
+            // renamed or moved on the server — follows it, though nothing
+            // about the page itself changed.
             if action == PullAction::Nothing
                 && remote_page.storage_body.is_some()
                 && status.is_some_and(|s| s.state == PageState::Unchanged)
@@ -609,7 +674,8 @@ impl SyncEngine {
                     status.path
                 ));
             }
-            // Unsent comments are local work too (ADR-0013#d223)
+            // Unsent comment work is local work too: a page deleted on the server
+            // is not removed with its drafts unless told to.
             if action == PullAction::Delete && !opts.force && !opts.reset {
                 let pending = base_record.map_or(0, |b| pending_comment_work(ws, &b.local_path));
                 if pending > 0 {
@@ -690,8 +756,11 @@ impl SyncEngine {
         let local = view.files_by_id.get(remote_page.page_id.as_str()).copied();
         let base_record = view.base_by_id.get(remote_page.page_id.as_str()).copied();
 
+        // Deletions are handled first: a page that is gone on the server has
+        // no placement, because placements only cover pages that still exist.
         if action == PullAction::Delete {
             let path = base_record.map(|b| b.local_path.clone()).unwrap_or_default();
+            // Say what --force threw away with it.
             let dirty =
                 view.status_by_id.get(remote_page.page_id.as_str()).is_some_and(|s| s.local_dirty);
             if (opts.force || opts.reset) && (dirty || pending_comment_work(ws, &path) > 0) {
@@ -738,7 +807,12 @@ impl SyncEngine {
             return Ok(());
         }
 
-        // A file saved during the pull is local work (ADR-0013#d224)
+        // The statuses were scanned before this pull fetched and downloaded
+        // what it needed, which can take minutes. A file saved meanwhile is
+        // local work the plan never saw: it is left as it is, and the next
+        // pull treats it as the local change it is.
+        // A page that moves is left to the rename logic below: its old and new
+        // paths may be other pages' in this same pull.
         let stays = base_record.is_none_or(|b| b.local_path == placement.path)
             && local.is_none_or(|l| l.path == placement.path);
         if stays && !(opts.force || opts.reset || opts.dry_run) {
@@ -760,7 +834,9 @@ impl SyncEngine {
             }
         }
 
-        // A guard: no page lands on another page's file (ADR-0013#d225)
+        // A page that moves never lands on another tracked page's file that
+        // holds local work or that stays where it is: the planner gives every
+        // page a name of its own, and this is the guard should it not.
         if !stays && !(opts.force || opts.reset || opts.dry_run) {
             let path = placement.path.as_str();
             let other = std::fs::read_to_string(ws.absolute(path))
@@ -786,7 +862,14 @@ impl SyncEngine {
             }
         }
 
-        // The sidecar moves first, so an interrupted pull can finish (ADR-0013#d226)
+        // A page renamed on the server moves its file, and its sidecar goes
+        // ahead of it: the attachments and unsent comment work in it are
+        // then where everything below looks for them, and a pull cut short
+        // right here is finished by the next one. Unless the sidecar cannot
+        // simply follow — pages that swap titles, or take over one
+        // another's, each want a directory another still has. Whatever such
+        // a page finds at its new path is not its own, so nothing there is
+        // taken for its attachments: they are all fetched again.
         let moved_from = base_record
             .map(|b| b.local_path.as_str())
             .filter(|old| *old != placement.path && !opts.dry_run);
@@ -839,7 +922,9 @@ impl SyncEngine {
             }
         }
 
-        // Two files must never name one page (ADR-0013#d227)
+        // The page is at its new path, so the file at the old one goes
+        // now: two files naming one page is not a state to leave behind,
+        // should the rest of this pull not happen.
         if let Some(old) = moved_from {
             outcome.moved.push(MovedPage {
                 page_id: remote_page.page_id.clone(),
@@ -850,12 +935,15 @@ impl SyncEngine {
             if !view.claimed.contains(&old) && left.exists() {
                 let _ = std::fs::remove_file(&left);
             }
+            // The folder it leaves — its old parent's, after a rename there —
+            // goes with its last page.
             if let Some(parent) = left.parent() {
                 prune_empty_dirs(ws.root(), parent);
             }
         }
 
-        // A destructive flag still says what it discarded (ADR-0013#d228)
+        // Say what was thrown away. A destructive flag is not a licence to
+        // be quiet about it.
         if (opts.reset || opts.force)
             && view.status_by_id.get(remote_page.page_id.as_str()).is_some_and(|s| s.local_dirty)
         {
@@ -890,6 +978,9 @@ impl SyncEngine {
             )?;
         }
 
+        // A sidecar that could not go ahead of its page is folded into the
+        // new one now, where nobody else is taking it over: what the page
+        // just wrote and downloaded stays, the rest comes along.
         if let (Some(old), true) = (moved_from, displaced) {
             let old_sidecar = paths::sidecar_for(old);
             if !view.claimed_sidecars.contains(&old_sidecar.as_str()) {
@@ -911,7 +1002,12 @@ impl SyncEngine {
         handled: &[String],
         outcome: &mut PullOutcome,
     ) -> Result<()> {
-        // Sidecars change without the page changing (ADR-0013#d229)
+        // Pages pull had nothing to write still need their sidecar looked after:
+        // the markup copy may be missing (a workspace pulled by an older confed,
+        // or a deleted file), a page edited only locally is exactly when an
+        // inline comment anchor moves — and files are attached and removed, and
+        // comments added, edited and deleted, on the server without the page
+        // itself changing.
         for record in ws.state().all_pages()? {
             if crate::interrupt::requested() {
                 outcome.interrupted = true;
@@ -924,6 +1020,8 @@ impl SyncEngine {
             }
             let path = record.local_path.clone();
             let mut ops: Vec<String> = Vec::new();
+            // A page whose file was deleted here keeps what it has until the
+            // deletion is pushed or undone.
             if opts.with_attachments && ws.absolute(&path).is_file() {
                 let changed = if opts.dry_run {
                     self.attachments_differ(ws, &record.page_id, &path, opts)?
@@ -978,6 +1076,9 @@ impl SyncEngine {
         view: &PullView<'_>,
         outcome: &mut PullOutcome,
     ) -> Result<()> {
+        // A comment that shows or links a file the page does not have cannot
+        // be read in full here. Said for the pages this pull touched or was
+        // pointed at, not for the whole space on every run.
         let touched: Vec<&str> = [&outcome.created, &outcome.updated, &outcome.merged]
             .into_iter()
             .flatten()
@@ -1076,6 +1177,7 @@ impl SyncEngine {
         let body = body_override.unwrap_or(converted.markdown);
         let file = self.build_file(ws, remote, placement, local, body)?;
         let rendered = file.render()?;
+        // Read before the base moves: afterwards it is the new version.
         let from_version = ws.state().get_page(&remote.page_id)?.map(|p| p.version);
 
         if !opts.dry_run {
@@ -1126,6 +1228,8 @@ impl SyncEngine {
             let Some(remote) = ws.state().get_remote(page_id)?.filter(|r| !r.deleted) else {
                 continue;
             };
+            // That version, as the server keeps it: the fetched copy when it
+            // is the current one, else the cache, else the server's history.
             let at = if remote.version == version && remote.storage_body.is_some() {
                 Some(remote.clone())
             } else if let Some(body) =
@@ -1222,6 +1326,7 @@ impl SyncEngine {
                 labels: remote.labels.clone(),
                 parent_id: remote.parent_id.clone(),
                 managed: Some(managed),
+                // Keep any user-added frontmatter keys the file already had.
                 extra: local.map(|l| l.file.frontmatter.extra.clone()).unwrap_or_default(),
             },
             body,
@@ -1326,6 +1431,7 @@ impl SyncEngine {
             merge::merge_bodies(&base_md.markdown, &local.file.body, &remote_md.markdown, &label);
         let conflicted = merged.is_conflicted();
 
+        // Frontmatter merges field by field.
         let labels = merge::merge_labels(
             &base_record.labels,
             &local.file.frontmatter.labels,
@@ -1353,6 +1459,7 @@ impl SyncEngine {
 
         let mut file =
             self.build_file(ws, remote, placement, Some(local), merged.text().to_string())?;
+        // The parent too: a page re-parented on one side keeps that move.
         let parent_id = match merge::merge_scalar(
             &base_record.parent_id,
             &local.file.frontmatter.parent_id,
@@ -1375,7 +1482,9 @@ impl SyncEngine {
         file.frontmatter.title = title;
         file.frontmatter.labels = labels;
         file.frontmatter.parent_id = parent_id;
-        // In a conflicted file, placing a comment would be a guess (ADR-0013#d230)
+        // The layer is re-placed after the merge. A conflicted file keeps only
+        // the user's drafts: with two candidate texts for a span, placing a
+        // comment would be a guess.
         file.marks = if conflicted {
             local.file.drafts().cloned().collect()
         } else {
@@ -1383,7 +1492,11 @@ impl SyncEngine {
         };
         let rendered = file.render()?;
 
-        // The base is the remote's text, so the local half gets pushed (ADR-0013#d231)
+        // The base is the remote rendering, not the merged file: the local half
+        // of the merge is an edit on top of it, so the page is `Modified` and
+        // the next push sends it. Recording the merged text would mark the page
+        // unchanged and leave that half on disk only, for a later pull to
+        // overwrite.
         let base_file =
             self.build_file(ws, remote, placement, Some(local), remote_md.markdown.clone())?;
 
@@ -1510,6 +1623,8 @@ impl SyncEngine {
         let restore = opts.reset;
         let sidecar = paths::sidecar_for(page_path);
         let dir = ws.absolute(&sidecar);
+        // Scratch from a download this or an earlier pull gave up on. Sweeping
+        // it here keeps the sidecar directory nothing but page content.
         let swept = attachments::remove_stale_partials(&dir);
         if swept > 0 {
             tracing::debug!(
@@ -1519,7 +1634,10 @@ impl SyncEngine {
             );
         }
 
-        // Download links are not stored, so they are asked for when needed (ADR-0013#d232)
+        // The state does not keep download links, so the page is asked for
+        // them — only when there is something to download. What it answers is
+        // the newest word on its attachments, and the state follows it first:
+        // a file deleted since the fetch is then not waited for forever.
         let wants = |ws: &Workspace| -> Result<bool> {
             Ok(ws
                 .state()
@@ -1543,7 +1661,9 @@ impl SyncEngine {
 
         for gone in ws.state().removed_attachments(page_id)? {
             let dest = dir.join(&gone.filename);
-            // Only a copy confed wrote is confed's to remove (ADR-0013#d233)
+            // Only a copy confed wrote is confed's to remove: untouched, or —
+            // when told to discard local changes — edited since. A file it
+            // never wrote merely shares the name, and stays without a word.
             let ours = gone.sha256.as_deref().filter(|_| attachments::is_storable(&gone.filename));
             if let (Some(written), true) = (ours, dest.is_file()) {
                 let untouched = attachments::file_sha256(&dest).ok().as_deref() == Some(written);
@@ -1583,7 +1703,8 @@ impl SyncEngine {
             };
             std::fs::create_dir_all(&dir)
                 .map_err(|e| ConfedError::io(format!("creating {}", dir.display()), e))?;
-            // One failed download must not stop the pull (ADR-0013#d234)
+            // One file that will not come down is no reason to stop: the rest
+            // of the pull stands, and the next one asks for this file again.
             if let Err(e) = self.client.download_attachment(attachment, &dest).await {
                 sync.warnings.push(format!(
                     "{sidecar}/{}: could not be downloaded: {}",
@@ -1651,7 +1772,9 @@ impl SyncEngine {
             on_disk.as_deref().and_then(|text| comments::parse(text).ok()).unwrap_or_default();
         let changed = !comments::is_current(&existing, &records);
 
-        // Unsent work survives a refresh, except under `--reset` (ADR-0013#d235)
+        // Unsent work survives a refresh — except under `--reset`, where it is
+        // a local modification like any other. A resolve request for a thread
+        // that is resolved by now, or gone, has nothing left to do.
         let unsent = existing.drafts().count() + existing.resolve_requests.len();
         let (drafts, requests): (Vec<comments::SidecarComment>, Vec<String>) = if keep_drafts {
             let open = |id: &String| records.iter().any(|r| &r.comment_id == id && !r.resolved);
@@ -1663,6 +1786,7 @@ impl SyncEngine {
             (Vec::new(), Vec::new())
         };
 
+        // No comments, nothing unsent, and no file that says otherwise.
         let nothing_to_show = records.is_empty() && drafts.is_empty() && requests.is_empty();
         if nothing_to_show && !changed && unsent == 0 {
             return Ok(false);
@@ -1704,7 +1828,7 @@ impl SyncEngine {
                 continue;
             };
 
-            // A comment off the page is not found again by text (ADR-0013#d236)
+            // Off the page as last synced: orphaned, not found again by text.
             if super::inline_marks::marker_gone(synced.as_deref(), &anchor) {
                 orphaned += 1;
                 if !anchor.orphaned {
@@ -1732,4 +1856,6 @@ impl SyncEngine {
         }
         Ok(orphaned)
     }
+
+    // ------------------------------------------------------------- push ----
 }

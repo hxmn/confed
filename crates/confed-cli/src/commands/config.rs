@@ -92,6 +92,7 @@ pub fn run(ctx: &mut Context, args: &ConfigArgs, pick_page: PagePicker) -> Resul
             json!({
                 "key": key,
                 "value": value,
+                // As in `--list`: an unset setting has no value, from `unset`.
                 "source": resolved.map_or("unset", |r| r.source.as_str()),
             }),
             human,
@@ -189,6 +190,7 @@ fn set_rules_page(ctx: &Context, reference: Option<&str>, pick_page: PagePicker)
                 String::new(),
             )
         }
+        // Fetched but not written to disk: there is no content to copy yet.
         None => {
             let _ = writeln!(human, "Set {key} = {page_id}");
             Output::new(
@@ -218,6 +220,7 @@ fn switch_credential_store(ctx: &Context, target: SecretBackend) -> Result<Outpu
             "run `confed init` first",
         )
     };
+    // A member of an instance root without its own keeps the root's.
     let (store, session) = ctx.session_store()?.ok_or_else(none_stored)?;
     let session = session.ok_or_else(none_stored)?;
 
@@ -229,6 +232,8 @@ fn switch_credential_store(ctx: &Context, target: SecretBackend) -> Result<Outpu
         ));
     }
 
+    // If the current backend cannot be read, an explicitly supplied token is
+    // enough to complete the move.
     let supplied = ctx
         .resolver
         .lookup(&config::TOKEN, ctx.global.token.as_deref())
@@ -332,7 +337,8 @@ fn validate(ctx: &Context, meta: &str, value: &str, force: bool) -> Result<()> {
                     "give the address the site is read at, such as https://wiki.example.test",
                 ));
             }
-            // Another server is another instance: its pages are not these pages (ADR-0013#d33)
+            // Another server than the one this workspace's session is for is a
+            // different instance: its pages are not this workspace's pages.
             if let Some(session) = ctx.session()? {
                 if !force && !crate::context::same_origin(value, &session.base_url) {
                     return Err(ConfedError::usage_with_hint(

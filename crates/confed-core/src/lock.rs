@@ -30,7 +30,10 @@ impl WorkspaceLock {
             OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path);
         let mut file =
             opened.map_err(|e| ConfedError::io(format!("opening {}", path.display()), e))?;
-        // A process being spawned briefly holds a copy of the lock (ADR-0013#d172)
+        // A process another thread is spawning holds a copy of the descriptor
+        // until it execs, and with it the lock this process just let go.
+        // That lasts an instant, so a lock that is taken is tried a few more
+        // times before another confed is blamed for it.
         let mut attempt = file.try_lock();
         for _ in 0..10 {
             if !matches!(attempt, Err(TryLockError::WouldBlock)) {
@@ -41,7 +44,8 @@ impl WorkspaceLock {
         }
         match attempt {
             Ok(()) => {
-                // The pid is a courtesy; the lock is what counts (ADR-0013#d173)
+                // Who holds it, for the message another run prints. Only a
+                // courtesy: the lock is what counts, not this number.
                 let _ = file.set_len(0);
                 let _ = file.rewind();
                 let _ = writeln!(file, "{}", std::process::id());
@@ -119,17 +123,20 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(LOCK_FILENAME);
         std::fs::write(&path, "").unwrap();
+        // flock(1) holds the lock until it exits; `-o` keeps the descriptor
+        // from its child, so killing flock is enough to release it.
         let Ok(mut holder) = std::process::Command::new("flock")
             .arg("-o")
             .arg(&path)
             .args(["sleep", "10"])
-            // The harness reads output to the end, and `sleep` outlives `flock` (ADR-0013#d174)
+            // Detached from the test's output, which the harness reads to
+            // the end: the `sleep` outlives the `flock` killed below.
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
         else {
-            return;
+            return; // no flock(1) on this machine
         };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while WorkspaceLock::acquire(dir.path()).is_ok() {
@@ -141,7 +148,8 @@ mod tests {
 
         holder.kill().unwrap();
         holder.wait().unwrap();
-        // A child holds the descriptor until it execs (ADR-0013#d175)
+        // flock(1) hands its child the descriptor until the child closes it
+        // to exec; killed before then, the lock lives a moment longer.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while WorkspaceLock::acquire(dir.path()).is_err() {
             assert!(std::time::Instant::now() < deadline, "released when the holder died");

@@ -264,6 +264,7 @@ mod tests {
         assert!(content.contains("target/"), "existing entries must survive");
         assert!(content.contains(STATE_DB_FILENAME));
 
+        // Running again adds nothing.
         assert!(ensure_gitignore(dir.path()).unwrap().is_empty());
         assert_eq!(std::fs::read_to_string(dir.path().join(".gitignore")).unwrap(), content);
     }

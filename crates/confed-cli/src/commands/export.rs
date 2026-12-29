@@ -17,6 +17,7 @@ pub async fn run(ctx: &mut Context, args: &ExportArgs) -> Result<Output> {
     let mut human = String::new();
 
     let scope = ctx.workspace_paths(&args.paths);
+    // A path that names no page is a mistake, as for pull, push and diff.
     let unmatched = confed_core::sync::unmatched_scope(
         &scope,
         pages.iter().map(|p| (p.page_id.as_str(), p.local_path.as_str())),
@@ -50,6 +51,8 @@ pub async fn run(ctx: &mut Context, args: &ExportArgs) -> Result<Output> {
         }
         std::fs::write(&dest, &content)
             .map_err(|e| ConfedError::io(format!("writing {}", dest.display()), e))?;
+        // The page's images and files, beside it as its Markdown has them, so
+        // the HTML's relative links reach them.
         if extension == "html" {
             copy_sidecar_files(ws, &page.local_path, &out_dir)?;
         }

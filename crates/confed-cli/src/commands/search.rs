@@ -18,6 +18,7 @@ pub async fn run(ctx: &mut Context, args: &SearchArgs) -> Result<Output> {
     let client = ctx.build_client()?;
     let results = match client.search_cql(&cql, args.limit).await {
         Ok(results) => results,
+        // The server could not read the query: the user's to fix (exit 2).
         Err(confed_api::ApiError::Server { status: 400, body }) => {
             return Err(ConfedError::usage_with_hint(
                 format!("Confluence could not read the search {cql}: {body}"),
@@ -28,6 +29,7 @@ pub async fn run(ctx: &mut Context, args: &SearchArgs) -> Result<Output> {
         Err(e) => return Err(e.into()),
     };
 
+    // Mark results that already exist locally, so people know where to edit.
     let local: std::collections::HashMap<String, String> = ctx
         .workspace()
         .ok()
@@ -72,7 +74,8 @@ pub async fn run(ctx: &mut Context, args: &SearchArgs) -> Result<Output> {
 /// Anything containing a CQL operator is passed through untouched; plain words
 /// become a text search, scoped to the bound space unless --all-spaces.
 fn build_cql(raw: &str, space: Option<&str>, all_spaces: bool) -> String {
-    // `and`/`or` between plain words is text, not CQL (ADR-0013#d57)
+    // An operator makes it CQL; `and`/`or` between plain words do not — "a AND
+    // b" is words to look for, not a query (CQL wants a field on each side).
     let looks_like_cql = ["=", "~", "<", ">", "(", "currentUser()"]
         .iter()
         .any(|token| raw.to_lowercase().contains(token));
@@ -99,6 +102,7 @@ mod tests {
         );
         assert_eq!(build_cql("failover", Some("DOCS"), true), "text ~ \"failover\"");
         assert_eq!(build_cql("failover", None, false), "text ~ \"failover\"");
+        // `and` between words is words, not CQL.
         assert_eq!(build_cql("a AND b", None, true), "text ~ \"a AND b\"");
     }
 

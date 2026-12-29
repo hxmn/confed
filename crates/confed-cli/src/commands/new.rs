@@ -12,6 +12,8 @@ use serde_json::json;
 pub fn run(ctx: &mut Context, args: &NewArgs) -> Result<Output> {
     let (path, file) = scaffold(ctx, args)?;
     let ws = ctx.workspace()?;
+    // One writer at a time, as every command that writes the workspace: a
+    // pull running now must not find a page file half there.
     let _lock = ws.lock()?;
     let absolute = ws.absolute(&path);
 
@@ -62,6 +64,7 @@ pub async fn run_and_push(ctx: &mut Context, args: &NewArgs) -> Result<Output> {
             .map(|c| format!("Created on the server as page {}\n", c.page_id))
             .unwrap_or_default()
     );
+    // The fields `new` reports, and the push beside them.
     let mut result = created.result;
     result["push"] = serde_json::to_value(&outcome)?;
     Ok(Output::new(result, human).with_push_outcome(&outcome))
@@ -88,6 +91,7 @@ fn scaffold(ctx: &Context, args: &NewArgs) -> Result<(String, MarkdownFile)> {
         None => format!("{slug}.md"),
     };
 
+    // A page inside `A/B/` is a child of the page at `A/B.md`.
     let parent_id = match &dir {
         Some(dir) => ws.state().get_page_by_path(&format!("{dir}.md"))?.map(|p| p.page_id),
         None => None,
@@ -96,7 +100,8 @@ fn scaffold(ctx: &Context, args: &NewArgs) -> Result<(String, MarkdownFile)> {
     let body = match &args.template {
         Some(template) => std::fs::read_to_string(template)
             .map_err(|e| ConfedError::io(format!("reading {}", template.display()), e))?,
-        // Confluence shows the title above the body, so no heading repeats it (SPEC-0001#s19)
+        // Empty: Confluence shows the title above the body, so a heading
+        // repeating it would show it twice.
         None => String::new(),
     };
 
@@ -107,7 +112,7 @@ fn scaffold(ctx: &Context, args: &NewArgs) -> Result<(String, MarkdownFile)> {
                 title,
                 labels: args.labels.clone(),
                 parent_id,
-                // A missing `confed:` block marks the page as new (ADR-0013#d52)
+                // No `confed:` block: that is what marks the page as new.
                 managed: None,
                 extra: Default::default(),
             },

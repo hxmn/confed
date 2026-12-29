@@ -43,7 +43,12 @@ pub fn plan_from_records(
             position: r.position,
         })
         .collect();
-    // A tracked page's file name is reserved before any other (ADR-0013#d177)
+    // Every tracked page keeps the name it has on disk, and those names are
+    // reserved before any other is given out: a sibling renamed on the server,
+    // or a new page, never takes a file that is there. The one exception is a
+    // page renamed on the server whose slug is still the one confed derived
+    // from the title it last synced — its file follows the new title (a name
+    // the user chose for it wins, and only the title changes).
     let titles: HashMap<&str, &str> =
         remote.iter().map(|r| (r.page_id.as_str(), r.title.as_str())).collect();
     let existing: HashMap<String, String> = base
@@ -64,7 +69,10 @@ pub fn plan_paths(
     let by_id: HashMap<&str, &PagePlacement> =
         pages.iter().map(|p| (p.page_id.as_str(), p)).collect();
 
-    // A page with an unlisted parent is a sibling of the top pages (ADR-0013#d178)
+    // Group siblings so collisions are resolved per directory, not globally.
+    // A page whose parent is not in the listing (a folder, a restricted or
+    // trashed page) is placed at the top, so it is a sibling of the top-level
+    // pages there, not of the other children of its unseen parent.
     let mut children: HashMap<Option<String>, Vec<&PagePlacement>> = HashMap::new();
     for page in pages {
         let parent = page.parent_id.clone().filter(|id| by_id.contains_key(id.as_str()));
@@ -82,6 +90,7 @@ pub fn plan_paths(
     let mut slugs: HashMap<String, String> = HashMap::new();
     for siblings in children.values() {
         let mut allocator = SlugAllocator::new();
+        // Names already on disk win, so a re-pull never renames a stable file.
         for page in siblings {
             if let Some(slug) = existing.get(&page.page_id) {
                 allocator.reserve(slug, &page.page_id);
@@ -270,6 +279,8 @@ mod tests {
 
     #[test]
     fn a_page_whose_parent_is_not_listed_does_not_share_a_top_level_file() {
+        // Its parent (a folder, or a restricted page) is not in the listing,
+        // so it lands at the top, beside a page with the same slug.
         let pages = vec![page("1002", "Notes?", None), page("1003", "Notes:", Some("9999"))];
         let placed = plan_paths(&pages, &HashMap::new());
         assert_ne!(placed["1002"].path, placed["1003"].path);
@@ -381,6 +392,7 @@ mod tests {
             ("Caf\u{e9}", "Cafe\u{301}"),
         ] {
             let sibling_slug = slugify(sibling);
+            // The renamed page sorts first, so it would win the plain name.
             let mut first = remote("1001", renamed_to);
             first.position = Some(1);
             let mut second = remote("1002", sibling);

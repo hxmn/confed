@@ -141,7 +141,8 @@ impl SessionStore {
         let conn = Connection::open(&path)
             .map_err(|e| ConfedError::Other(format!("could not open {}: {e}", path.display())))?;
         conn.execute_batch(SCHEMA)?;
-        // A token without a user has its own keyring entry (ADR-0013#d186)
+        // Where in the keyring the secret is, when it is not the default for
+        // its server and user (a token with no user: see `account_for_new`).
         let has_account = conn
             .prepare("SELECT 1 FROM pragma_table_info('session') WHERE name = 'keyring_account'")?
             .exists([])?;
@@ -296,6 +297,7 @@ impl SessionStore {
         let actual = self.save(&moved, &secret, Some(target))?;
         moved.secret_backend = actual;
 
+        // Leave nothing behind in the backend we moved away from.
         match (session.secret_backend, actual) {
             (SecretBackend::Keyring, SecretBackend::Sqlite) => {
                 let account = self.account_of(session)?;
@@ -416,6 +418,7 @@ where
 }
 
 fn keyring_set(account: &str, secret: &Secret) -> std::result::Result<(), keyring::Error> {
+    // The copy the keyring thread takes is a Secret too, wiped when dropped.
     let (account, secret) = (account.to_string(), Secret::new(secret.expose()));
     off_runtime(move || {
         keyring::Entry::new(KEYRING_SERVICE, &account)?.set_password(secret.expose())
@@ -441,6 +444,7 @@ pub fn keyring_available() -> bool {
         off_runtime(move || keyring::Entry::new(KEYRING_SERVICE, &probe)?.get_password()),
         Err(keyring::Error::PlatformFailure(_))
             | Err(keyring::Error::Invalid(_, _))
+            // The store could not start at all, e.g. no Secret Service to talk to.
             | Err(keyring::Error::NoDefaultStore)
     )
 }
@@ -461,7 +465,7 @@ fn create_private(path: &Path) -> Result<()> {
     }
     match options.open(path) {
         Ok(_) => Ok(()),
-        // Another confed created it meanwhile, privately too (ADR-0013#d187)
+        // Created meanwhile by another confed: it made it private too.
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => check_permissions(path),
         Err(e) => Err(ConfedError::io(format!("creating {}", path.display()), e)),
     }
@@ -531,6 +535,7 @@ mod tests {
         drop(conn);
         let store = SessionStore::open_file(&path).unwrap();
         let session = sample(SecretBackend::Keyring);
+        // No recorded entry: the default for the server and user, as before.
         assert_eq!(
             store.account_of(&session).unwrap(),
             keyring_account(&session.base_url, session.username.as_deref())
@@ -543,6 +548,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(SESSION_DB_FILENAME);
+        // What SQLite would leave behind first, under the usual umask 022.
         super::create_private(&path).unwrap();
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "{mode:o}");
@@ -676,6 +682,7 @@ mod backend_switch_tests {
     fn a_credential_that_cannot_be_read_can_still_be_supplied() {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::open(dir.path()).unwrap();
+        // A session claiming the keyring holds it, with nothing actually there.
         let session = Session {
             base_url: "https://wiki.example.com".into(),
             flavor: Flavor::DataCenter,
@@ -703,6 +710,8 @@ mod backend_switch_tests {
         let (store, mut session) = store(dir.path());
         session.secret_backend = SecretBackend::Keyring;
 
+        // Whether or not this machine has a keyring, the fallback path lands the
+        // credential in the database, where reading it never prompts.
         let moved = store
             .switch_backend(&session, SecretBackend::Sqlite, Some(Secret::new("pat-123")))
             .unwrap();
@@ -721,6 +730,7 @@ mod runtime_safety_tests {
     /// from inside async code, so this must hold wherever a keyring exists.
     #[tokio::test]
     async fn keyring_calls_are_safe_from_inside_the_async_runtime() {
+        // Any outcome is fine; a panic is not.
         let _ = keyring_available();
 
         let dir = tempfile::tempdir().unwrap();
@@ -735,6 +745,8 @@ mod runtime_safety_tests {
             last_verified_at: None,
         };
 
+        // The keyring path is the one that used to panic; the fallback to
+        // SQLite is what happens on a machine without one.
         let backend = store.save(&session, &Secret::new("token"), None).unwrap();
         let mut stored = session;
         stored.secret_backend = backend;

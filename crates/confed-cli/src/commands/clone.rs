@@ -27,6 +27,7 @@ pub fn prepare(ctx: &mut Context, args: &CloneArgs) -> Result<InitInput> {
     let mut known = Known::default();
     if !args.all {
         let source = args.source.clone().unwrap_or_default();
+        // A space URL carries both the base URL and the key.
         match parse_space_url(&source) {
             Some((base_url, key)) => {
                 known.base_url = Some(base_url);
@@ -217,6 +218,7 @@ impl Status {
 async fn run_all(ctx: &mut Context, args: &CloneArgs, mut input: InitInput) -> Result<Output> {
     let root = all_root(ctx, args);
 
+    // One check up front: a rejected credential fails here, before any folder exists.
     let connected = init::connect(ctx, &input).await?;
     input.flavor_hint = Some(connected.flavor);
     let (chosen, unknown) = choose(connected.client.list_spaces(None).await?, args);
@@ -398,6 +400,7 @@ async fn clone_one(
         let mut input = input.clone();
         input.space = Some(key.to_string());
         let init_output = init::initialize(ctx, &args.init, input, dir).await?;
+        // Said once, not once per space.
         for warning in init_output.warnings {
             if !warnings.contains(&warning) {
                 warnings.push(warning);
