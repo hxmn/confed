@@ -6,6 +6,14 @@ use confed_core::error::Result;
 use serde_json::json;
 use std::fmt::Write;
 
+/// Show whose credential this is and what the server supports, and record that the
+/// credential works.
+///
+/// # Errors
+///
+/// `ConfedError::Auth` when the server rejects the credential,
+/// `ConfedError::Network` when it cannot be reached, and as
+/// [`Context::build_client`].
 pub async fn run(ctx: &mut Context, args: &crate::cli::WhoamiArgs) -> Result<Output> {
     let client = ctx.build_client()?;
     let user = client.whoami().await?;
@@ -16,8 +24,7 @@ pub async fn run(ctx: &mut Context, args: &crate::cli::WhoamiArgs) -> Result<Out
     if let Some(email) = &user.email {
         let _ = writeln!(human, "  email       {email}");
     }
-    // Only Data Center says (anonymously, from its applinks manifest); its
-    // inline comments rely on an API that may change between releases.
+    // Only Data Center says, and its inline comments depend on it (SPEC-0003#s29)
     let server_version = client.server_version().await.ok().flatten();
     let _ = writeln!(
         human,
@@ -39,8 +46,7 @@ pub async fn run(ctx: &mut Context, args: &crate::cli::WhoamiArgs) -> Result<Out
         }
     );
 
-    // Only when asked: it is a move request against a real page, under a
-    // target that cannot exist, so nothing moves — but it is a write request.
+    // Nothing moves, but it is a write request, so only when asked (ADR-0021#d134)
     let moves = if args.probe_move {
         let moves = match crate::commands::doctor::probe_page(ctx) {
             Some(page) => client
@@ -55,7 +61,6 @@ pub async fn run(ctx: &mut Context, args: &crate::cli::WhoamiArgs) -> Result<Out
         None
     };
 
-    // Record that these credentials worked, for `doctor`.
     if let Ok(Some((store, _))) = ctx.session_store() {
         let _ = store.mark_verified();
     }

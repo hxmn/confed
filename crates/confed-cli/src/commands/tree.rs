@@ -1,6 +1,6 @@
-//! `confed tree` — the space's pages as the server nests them: only real
-//! pages, each with its id and title, and its file when it has been pulled.
-//! `confed instance tree` shows the same for any space of an instance.
+//! `confed tree` — the space's pages as the server nests them, each with its id
+//! and title, and its file when it has been pulled. `confed instance tree` shows
+//! the same for any space of an instance.
 
 use crate::cli::TreeArgs;
 use crate::context::Context;
@@ -12,19 +12,29 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::fmt::Write;
 
-/// One page of the tree.
+/// One page of the tree, from [`from_state`] or [`from_listing`].
 #[derive(Clone, Debug)]
 pub struct Node {
+    /// The page's id on the server.
     pub page_id: String,
+    /// The page's title on the server.
     pub title: String,
+    /// The page it is under; `None` at the top of the space.
     pub parent_id: Option<String>,
+    /// Its place among its siblings, lowest first; `None` when the server does not
+    /// say, and then siblings go by title.
     pub position: Option<i64>,
+    /// The page's current version on the server.
     pub version: u32,
-    /// Its file, when the workspace has it.
+    /// Its file, relative to the workspace root; `None` when it was never pulled.
     pub path: Option<String>,
 }
 
-/// The tree as the workspace's last fetch listed it.
+/// The pages of the space as the last fetch listed them.
+///
+/// # Errors
+///
+/// When the state database cannot be read.
 pub fn from_state(ws: &Workspace) -> Result<Vec<Node>> {
     let paths: HashMap<String, String> = ws
         .state()
@@ -48,7 +58,11 @@ pub fn from_state(ws: &Workspace) -> Result<Vec<Node>> {
         .collect())
 }
 
-/// The tree as the server lists it now, with the workspace's files beside it.
+/// The pages of a listing the server just gave, with the workspace's files.
+///
+/// # Errors
+///
+/// When the state database cannot be read.
 pub fn from_listing(ws: &Workspace, listed: &[PageSummary]) -> Result<Vec<Node>> {
     let paths: HashMap<String, String> = ws
         .state()
@@ -71,6 +85,8 @@ pub fn from_listing(ws: &Workspace, listed: &[PageSummary]) -> Result<Vec<Node>>
 
 /// The pages under `root` (the space's top-level pages when `None`), in
 /// sibling order, parent first, with their depth: 0 for `root`'s children.
+/// `max_depth` is how many levels to show.
+#[must_use]
 pub fn walk<'a>(
     nodes: &'a [Node],
     root: Option<&str>,
@@ -79,8 +95,7 @@ pub fn walk<'a>(
     let known: std::collections::HashSet<&str> = nodes.iter().map(|n| n.page_id.as_str()).collect();
     let mut children: HashMap<Option<&str>, Vec<&Node>> = HashMap::new();
     for node in nodes {
-        // A parent the listing does not have (a restricted page) puts its
-        // children at the top, where they can still be seen.
+        // A page under one the listing lacks is shown at the top, not lost (ADR-0021#d140)
         let parent = node.parent_id.as_deref().filter(|p| known.contains(p));
         children.entry(parent).or_default().push(node);
     }
@@ -108,7 +123,12 @@ pub fn walk<'a>(
     out
 }
 
-/// The tree under `root`, as a result and as text.
+/// The tree under `root`, or of the whole space, to `depth` levels, for `confed
+/// tree` and `confed instance tree`.
+///
+/// # Errors
+///
+/// `ConfedError::NotFound` when `root` is not among `nodes`.
 pub fn render(
     ctx: &Context,
     nodes: &[Node],
@@ -161,6 +181,12 @@ pub fn render(
     ))
 }
 
+/// Show the tree as last fetched: `confed tree` without `--remote`. Needs no
+/// credential.
+///
+/// # Errors
+///
+/// `ConfedError::NotFound` when no such page is here, and as [`Context::workspace`].
 pub fn run(ctx: &mut Context, args: &TreeArgs) -> Result<Output> {
     let root = args
         .page
@@ -172,6 +198,11 @@ pub fn run(ctx: &mut Context, args: &TreeArgs) -> Result<Output> {
     render(ctx, &nodes, root.as_deref(), args.depth, &ws.space_key()?)
 }
 
+/// Show the tree as the server has it now: `confed tree --remote`.
+///
+/// # Errors
+///
+/// As [`run`], and whatever the server answers.
 pub async fn run_remote(ctx: &mut Context, args: &TreeArgs) -> Result<Output> {
     let root = args
         .page

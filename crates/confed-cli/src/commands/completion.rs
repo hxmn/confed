@@ -6,6 +6,11 @@ use clap::CommandFactory;
 use confed_core::error::{ConfedError, Result};
 use serde_json::json;
 
+/// The completion script for the shell named, to be sourced or installed.
+///
+/// # Errors
+///
+/// `ConfedError::Usage` for a shell confed has no script for.
 pub fn run(args: &CompletionArgs) -> Result<Output> {
     let shell: clap_complete::Shell = args
         .shell

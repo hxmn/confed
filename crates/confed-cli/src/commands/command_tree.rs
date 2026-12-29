@@ -1,8 +1,7 @@
 //! `confed commands` — every command, with its arguments and flags.
 //!
-//! `--help` is written for a reader and one command at a time. This is the
-//! same information for a program: the whole tree in one `--json` result, read
-//! off the command-line definition itself, so it cannot fall behind it.
+//! What `--help` tells a reader one command at a time, this tells a program in one
+//! `--json` result.
 
 use crate::cli::{Cli, CommandsArgs};
 use crate::output::Output;
@@ -11,47 +10,52 @@ use confed_core::error::{ConfedError, Result};
 use serde_json::{json, Value};
 use std::fmt::Write;
 
+/// Describe every command, or the one `args` name with those below it.
+///
+/// # Errors
+///
+/// `ConfedError::Usage` when no command has that name.
 pub fn run(args: &CommandsArgs) -> Result<Output> {
     let mut root = Cli::command();
-    // Building it resolves what the definition leaves implied: how many
-    // values a flag takes, and which flags every command inherits.
+    // Building resolves inherited flags and how many values each takes (SPEC-0005#s18)
     root.build();
 
-    // The subtree asked for, or all of it.
     let mut at = &root;
     let mut path = vec![root.get_name().to_string()];
     for name in &args.path {
-        let found = at.get_subcommands().filter(|c| listed(c)).find(|c| {
+        let found = at.get_subcommands().filter(|c| is_listed(c)).find(|c| {
             c.get_name() == name.as_str() || c.get_visible_aliases().any(|alias| alias == name)
         });
         at = found.ok_or_else(|| {
             let known: Vec<&str> = at
                 .get_subcommands()
-                .filter(|c| listed(c))
+                .filter(|c| is_listed(c))
                 .map(Command::get_name)
                 .collect();
             ConfedError::usage_with_hint(
                 format!("`{}` has no command `{name}`", path.join(" ")),
-                match known.is_empty() {
-                    true => format!("`{}` has no subcommands", path.join(" ")),
-                    false => format!("its commands are: {}", known.join(", ")),
+                if known.is_empty() {
+                    format!("`{}` has no subcommands", path.join(" "))
+                } else {
+                    format!("its commands are: {}", known.join(", "))
                 },
             )
         })?;
         path.push(at.get_name().to_string());
     }
 
-    let commands: Vec<Value> = match args.path.is_empty() {
-        true => root
-            .get_subcommands()
-            .filter(|c| listed(c))
+    let commands: Vec<Value> = if args.path.is_empty() {
+        root.get_subcommands()
+            .filter(|c| is_listed(c))
             .map(|c| describe(c, &path))
-            .collect(),
-        false => vec![describe(at, &path[..path.len() - 1])],
+            .collect()
+    } else {
+        path.pop();
+        vec![describe(at, &path)]
     };
     let global_flags: Vec<Value> = root
         .get_arguments()
-        .filter(|a| a.is_global_set() && shown(a))
+        .filter(|a| a.is_global_set() && is_given(a))
         .map(flag)
         .collect();
 
@@ -78,13 +82,11 @@ pub fn run(args: &CommandsArgs) -> Result<Output> {
     ))
 }
 
-/// Whether a subcommand is one of confed's own: clap adds `help` to each.
-fn listed(command: &Command) -> bool {
+fn is_listed(command: &Command) -> bool {
     command.get_name() != "help" && !command.is_hide_set()
 }
 
-/// Whether an argument is one a caller gives: clap adds --help and --version.
-fn shown(arg: &Arg) -> bool {
+fn is_given(arg: &Arg) -> bool {
     !arg.is_hide_set() && !matches!(arg.get_id().as_str(), "help" | "version")
 }
 
@@ -96,14 +98,13 @@ fn text(styled: Option<&clap::builder::StyledStr>) -> Value {
         .join(" ")))
 }
 
-/// One command, with the commands under it.
 fn describe(command: &Command, parents: &[String]) -> Value {
     let mut path = parents.to_vec();
     path.push(command.get_name().to_string());
     let own = || {
         command
             .get_arguments()
-            .filter(|a| !a.is_global_set() && shown(a))
+            .filter(|a| !a.is_global_set() && is_given(a))
     };
     json!({
         "name": command.get_name(),
@@ -114,13 +115,12 @@ fn describe(command: &Command, parents: &[String]) -> Value {
         "flags": own().filter(|a| !a.is_positional()).map(flag).collect::<Vec<_>>(),
         "commands": command
             .get_subcommands()
-            .filter(|c| listed(c))
+            .filter(|c| is_listed(c))
             .map(|c| describe(c, &path))
             .collect::<Vec<_>>(),
     })
 }
 
-/// The name a value is shown under: `<KEY>` in `--space <KEY>`.
 fn value_name(arg: &Arg) -> String {
     match arg.get_value_names() {
         Some(names) if !names.is_empty() => names
@@ -132,7 +132,6 @@ fn value_name(arg: &Arg) -> String {
     }
 }
 
-/// Whether an argument can be given more than one value.
 fn multiple(arg: &Arg) -> bool {
     matches!(arg.get_action(), ArgAction::Append | ArgAction::Count)
         || arg.get_num_args().is_some_and(|n| n.max_values() > 1)
@@ -140,7 +139,6 @@ fn multiple(arg: &Arg) -> bool {
 
 fn values(arg: &Arg) -> Vec<String> {
     match arg.get_action() {
-        // A switch: clap lists true and false, which nobody types.
         ArgAction::SetTrue | ArgAction::SetFalse | ArgAction::Count => Vec::new(),
         _ => arg
             .get_possible_values()
@@ -165,7 +163,6 @@ fn positional(arg: &Arg) -> Value {
 }
 
 fn flag(arg: &Arg) -> Value {
-    // A switch takes no value; anything else names the one it takes.
     let takes_value = arg.get_action().takes_values();
     let mut out = json!({
         "long": arg.get_long().map(|long| format!("--{long}")),
@@ -193,7 +190,6 @@ fn flag(arg: &Arg) -> Value {
     out
 }
 
-/// A usage line for every command that runs something, the tree flattened.
 fn usage_lines(command: &Value, out: &mut String) {
     let children = command["commands"]
         .as_array()
@@ -209,9 +205,10 @@ fn usage_lines(command: &Value, out: &mut String) {
             } else {
                 ""
             };
-            let _ = match arg["required"] == json!(true) {
-                true => write!(line, " <{name}>{more}"),
-                false => write!(line, " [{name}]{more}"),
+            let _ = if arg["required"] == json!(true) {
+                write!(line, " <{name}>{more}")
+            } else {
+                write!(line, " [{name}]{more}")
             };
         }
         for flag in list("flags") {
@@ -223,9 +220,10 @@ fn usage_lines(command: &Value, out: &mut String) {
                 Some(value) => format!("{name} <{value}>"),
                 None => name.to_string(),
             };
-            let _ = match flag["required"] == json!(true) {
-                true => write!(line, " {shown}"),
-                false => write!(line, " [{shown}]"),
+            let _ = if flag["required"] == json!(true) {
+                write!(line, " {shown}")
+            } else {
+                write!(line, " [{shown}]")
             };
         }
         let _ = writeln!(out, "{line}");
@@ -241,7 +239,7 @@ mod tests {
 
     fn tree(path: &[&str]) -> Value {
         let args = CommandsArgs {
-            path: path.iter().map(|p| p.to_string()).collect(),
+            path: path.iter().copied().map(str::to_string).collect(),
         };
         run(&args).unwrap().result
     }
@@ -307,7 +305,6 @@ mod tests {
         );
         assert!(op["help"].as_str().unwrap().contains("space:read"));
 
-        // Every command is there, and none that clap added.
         let names: Vec<&str> = all["commands"]
             .as_array()
             .unwrap()
@@ -336,7 +333,6 @@ mod tests {
             named(&create["flags"], "long", "--members-from")["value"],
             "GROUP"
         );
-        // An alias names its command.
         assert_eq!(
             tree(&["i", "create"])["commands"][0]["path"],
             "confed instance create"

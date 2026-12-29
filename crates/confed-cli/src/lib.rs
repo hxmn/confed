@@ -412,7 +412,7 @@ async fn dispatch(mut ctx: Context, command: Command, prepared: Prepared) -> Res
         Command::Comment(args) => commands::comment::run(&mut ctx, &args).await,
         Command::Log(args) => commands::log::run(&mut ctx, &args).await,
         Command::Restore(args) => commands::restore::run(&mut ctx, &args).await,
-        Command::Open(args) => commands::open::run(&mut ctx, &args).await,
+        Command::Open(args) => commands::open::run(&mut ctx, &args),
         Command::Search(args) => commands::search::run(&mut ctx, &args).await,
         Command::Spaces(args) => commands::spaces::run(&mut ctx, &args).await,
         Command::Space(args) => commands::space::run(&mut ctx, &args).await,

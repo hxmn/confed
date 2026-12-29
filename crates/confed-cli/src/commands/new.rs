@@ -9,11 +9,17 @@ use confed_core::slug::slugify;
 use confed_core::sync::write_atomic;
 use serde_json::json;
 
+/// Write a new page file for the next push to create: `confed new` without `--push`.
+///
+/// # Errors
+///
+/// `ConfedError::State` when the file exists, `ConfedError::Usage` for a path that
+/// has no name or leaves the workspace, `ConfedError::Io` when the template cannot
+/// be read or the file written.
 pub fn run(ctx: &mut Context, args: &NewArgs) -> Result<Output> {
     let (path, file) = scaffold(ctx, args)?;
     let ws = ctx.workspace()?;
-    // One writer at a time, as every command that writes the workspace: a
-    // pull running now must not find a page file half there.
+    // A pull running now must not find a page file half there (ADR-0021#d137)
     let _lock = ws.lock()?;
     let absolute = ws.absolute(&path);
 
@@ -41,6 +47,11 @@ pub fn run(ctx: &mut Context, args: &NewArgs) -> Result<Output> {
     ))
 }
 
+/// Write a new page file and create the page on the server: `confed new --push`.
+///
+/// # Errors
+///
+/// As [`run`], and whatever the server answers.
 pub async fn run_and_push(ctx: &mut Context, args: &NewArgs) -> Result<Output> {
     let created = run(ctx, args)?;
     if !args.push {
@@ -74,13 +85,11 @@ pub async fn run_and_push(ctx: &mut Context, args: &NewArgs) -> Result<Output> {
             .map(|c| format!("Created on the server as page {}\n", c.page_id))
             .unwrap_or_default()
     );
-    // The fields `new` reports, and the push beside them.
     let mut result = created.result;
     result["push"] = serde_json::to_value(&outcome)?;
     Ok(Output::new(result, human).with_push_outcome(&outcome))
 }
 
-/// Build the file without writing it, so tests can inspect the scaffold.
 fn scaffold(ctx: &Context, args: &NewArgs) -> Result<(String, MarkdownFile)> {
     let ws = ctx.workspace()?;
 
@@ -101,7 +110,6 @@ fn scaffold(ctx: &Context, args: &NewArgs) -> Result<(String, MarkdownFile)> {
         None => format!("{slug}.md"),
     };
 
-    // A page inside `A/B/` is a child of the page at `A/B.md`.
     let parent_id = match &dir {
         Some(dir) => ws
             .state()
@@ -113,8 +121,7 @@ fn scaffold(ctx: &Context, args: &NewArgs) -> Result<(String, MarkdownFile)> {
     let body = match &args.template {
         Some(template) => std::fs::read_to_string(template)
             .map_err(|e| ConfedError::io(format!("reading {}", template.display()), e))?,
-        // Empty: Confluence shows the title above the body, so a heading
-        // repeating it would show it twice.
+        // Confluence shows the title above the body, so no heading repeats it (SPEC-0004#s14)
         None => String::new(),
     };
 
@@ -125,9 +132,8 @@ fn scaffold(ctx: &Context, args: &NewArgs) -> Result<(String, MarkdownFile)> {
                 title,
                 labels: args.labels.clone(),
                 parent_id,
-                // No `confed:` block: that is what marks the page as new.
                 managed: None,
-                extra: Default::default(),
+                ..Default::default()
             },
             body,
         ),

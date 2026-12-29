@@ -1,8 +1,7 @@
 //! `confed log` — version history, or confed's own sync log.
 //!
-//! With a page it answers for that page; without one it widens to the whole
-//! space this directory is bound to, which is the view you want when someone
-//! else has been editing and you do not yet know which page moved.
+//! With a page it answers for that page; without one, for the whole space this
+//! directory is bound to.
 
 use crate::cli::LogArgs;
 use crate::context::Context;
@@ -13,6 +12,13 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::fmt::Write;
 
+/// Show a page's versions, one version's text, or what changed lately in the space,
+/// from the server; or with `--local`, confed's own sync log.
+///
+/// # Errors
+///
+/// `ConfedError::NotFound` when there is no such page or version, and whatever else
+/// the server answers.
 pub async fn run(ctx: &mut Context, args: &LogArgs) -> Result<Output> {
     if args.local {
         return run_local(ctx, args);
@@ -30,7 +36,12 @@ pub async fn run(ctx: &mut Context, args: &LogArgs) -> Result<Output> {
     }
 }
 
-/// The offline half, so `--local` never wakes the OS keyring.
+/// Show confed's own log of what it fetched, pulled and pushed: `confed log
+/// --local`. Needs no credential.
+///
+/// # Errors
+///
+/// `ConfedError::NotFound` when no such page is here, and as [`Context::workspace`].
 pub fn run_local(ctx: &mut Context, args: &LogArgs) -> Result<Output> {
     let page_id = args
         .page
@@ -51,7 +62,6 @@ pub fn run_local(ctx: &mut Context, args: &LogArgs) -> Result<Output> {
             entry.result,
             entry.detail.clone().unwrap_or_default()
         );
-        // Which page an entry is about only matters when the log spans the space.
         if page_id.is_none() {
             if let Some(page) = page.or(entry.page_id.as_ref()) {
                 line = format!("{line}  {}", ctx.style.dim(page));
@@ -76,7 +86,6 @@ pub fn run_local(ctx: &mut Context, args: &LogArgs) -> Result<Output> {
     Ok(Output::new(result, human))
 }
 
-/// The server's version history for one page.
 async fn page_history(ctx: &mut Context, args: &LogArgs, page_id: &str) -> Result<Output> {
     let base_version = ctx
         .workspace()?
@@ -97,7 +106,6 @@ async fn page_history(ctx: &mut Context, args: &LogArgs, page_id: &str) -> Resul
         Err(e) => return Err(e.into()),
     };
 
-    // Cloud names an author by account id: shown by name, kept as the id.
     let names = confed_core::people::author_names(
         client.as_ref(),
         ctx.workspace().ok(),
@@ -145,16 +153,13 @@ async fn page_history(ctx: &mut Context, args: &LogArgs, page_id: &str) -> Resul
     ))
 }
 
-/// What has changed lately anywhere in the space this directory is bound to.
-///
-/// CQL, not a full page listing: the server does the ordering and sends back
-/// only the pages asked for, so this stays one request on a space of any size.
 async fn space_history(ctx: &mut Context, args: &LogArgs) -> Result<Output> {
     let space = ctx.workspace()?.space_key()?;
     let cql = space_cql(&space);
     let paths = local_paths(ctx)?;
 
     let client = ctx.build_client()?;
+    // The server sorts and limits, so this is one request on any space (ADR-0021#d138)
     let results = client.search_cql(&cql, args.limit).await?;
 
     let names = confed_core::people::author_names(
@@ -207,13 +212,11 @@ async fn space_history(ctx: &mut Context, args: &LogArgs) -> Result<Output> {
     ))
 }
 
-/// Newest first — the server sorts, so `--limit` really is the N most recent.
 fn space_cql(space: &str) -> String {
     let escaped = space.replace('"', "\\\"");
     format!("space = \"{escaped}\" and type = page order by lastmodified desc")
 }
 
-/// page id → workspace-relative path, for the pages that have been pulled.
 fn local_paths(ctx: &Context) -> Result<HashMap<String, String>> {
     Ok(ctx
         .workspace()?
@@ -224,14 +227,11 @@ fn local_paths(ctx: &Context) -> Result<HashMap<String, String>> {
         .collect())
 }
 
-/// One version of a page as the server keeps it, and as Markdown rendered the
-/// way the page's file is.
 pub(crate) struct Version {
     pub page: confed_api::Page,
     pub markdown: String,
 }
 
-/// Read version `number` of `page_id` from the server.
 pub(crate) async fn fetch_version(
     ctx: &mut Context,
     page_id: &str,
@@ -250,8 +250,7 @@ pub(crate) async fn fetch_version(
         }
         Err(e) => return Err(e.into()),
     };
-    // Rendered as the file is, from where it is, so its links and images
-    // read the same; a page with no file renders from the workspace root.
+    // Rendered as the page's own file is, so links and images read the same (ADR-0021#d139)
     let ws = ctx.workspace()?;
     let path = ws
         .state()
@@ -263,7 +262,6 @@ pub(crate) async fn fetch_version(
     Ok(Version { page, markdown })
 }
 
-/// `log <page> --show N`: that version, as Markdown.
 async fn show_version(ctx: &mut Context, page_id: &str, number: u32) -> Result<Output> {
     let Version { page, markdown } = fetch_version(ctx, page_id, number).await?;
     let human = format!(

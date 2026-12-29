@@ -1,20 +1,8 @@
-//! `confed mkdocs` — scaffold an MkDocs site over the pulled Markdown.
+//! `confed mkdocs` — scaffold an `MkDocs` site over the pulled Markdown.
 //!
-//! The workspace is already a documentation tree, so nothing is copied: `docs/`
-//! is a directory of symlinks pointing back at the pages confed syncs, which
-//! MkDocs follows. Editing a page or running `confed pull` updates the site with
-//! no intermediate build step.
-//!
-//! The symlinks exist because MkDocs refuses a `docs_dir` that is not a child of
-//! its config file, so pointing it straight at the workspace is not allowed.
-//!
-//! Two more details make the result read properly. Confluence's hierarchy puts a
-//! page's children in a directory beside it (`Handbook.md` next to `Handbook/`),
-//! which MkDocs would otherwise show as two unrelated entries, so the navigation
-//! is generated from confed's own page tree with each parent as its section's
-//! index. And attachments live in dot-directories, which MkDocs excludes by
-//! default; since that default is a gitignore-style pattern, the generated
-//! config negates it rather than reaching for a plugin.
+//! The site's `docs/` holds symlinks to the pages confed syncs, so it is up to date
+//! after an edit or a `confed pull` with nothing to rebuild. After pages are added
+//! or moved, run the command again with `--force` to refresh the navigation.
 
 use crate::cli::MkdocsArgs;
 use crate::context::Context;
@@ -27,6 +15,14 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
+/// Generate the site's `docs/`, configuration, project file and Makefile, leaving
+/// files that exist alone unless `--force`.
+///
+/// # Errors
+///
+/// `ConfedError::State` when `docs/` holds anything confed did not make,
+/// `ConfedError::Io` when a file or symlink cannot be written, and as
+/// [`Context::workspace`].
 pub fn run(ctx: &mut Context, args: &MkdocsArgs) -> Result<Output> {
     let ws = ctx.workspace()?;
     let root = ws.root().to_path_buf();
@@ -113,17 +109,14 @@ pub fn run(ctx: &mut Context, args: &MkdocsArgs) -> Result<Output> {
     ))
 }
 
-/// One entry in the generated navigation.
+const MAX_DEPTH: usize = 32;
+
 struct NavEntry {
     title: String,
     path: String,
     children: Vec<NavEntry>,
 }
 
-/// Build the navigation from confed's page tree.
-///
-/// Ordering follows the server: position first, then title, so the site reads
-/// the way the space does.
 fn build_nav(pages: &[PageRecord]) -> Vec<NavEntry> {
     let mut children: HashMap<Option<String>, Vec<&PageRecord>> = HashMap::new();
     for page in pages {
@@ -140,8 +133,7 @@ fn build_nav(pages: &[PageRecord]) -> Vec<NavEntry> {
         });
     }
 
-    // A page whose parent is not in the workspace is shown at the top level,
-    // rather than vanishing from the navigation.
+    // A page under one the workspace lacks is shown at the top, not lost (ADR-0021#d140)
     let known: Vec<&str> = pages.iter().map(|p| p.page_id.as_str()).collect();
     let mut roots: Vec<&PageRecord> = children
         .iter()
@@ -163,8 +155,7 @@ fn build_nav(pages: &[PageRecord]) -> Vec<NavEntry> {
         .map(|page| entry_for(page, &children, 0))
         .collect();
 
-    // A cycle in the hierarchy leaves pages with no root to hang from. Showing
-    // them at the top level is better than dropping them from the site.
+    // Pages in a parent cycle hang from no root; they go to the top too (ADR-0021#d140)
     let mut reachable = Vec::new();
     collect_paths(&nav, &mut reachable);
     for page in pages {
@@ -184,8 +175,8 @@ fn entry_for(
     children: &HashMap<Option<String>, Vec<&PageRecord>>,
     depth: usize,
 ) -> NavEntry {
-    // A cycle in the hierarchy would otherwise recurse forever.
-    let kids = if depth > 32 {
+    // A parent cycle would otherwise recurse forever (ADR-0021#d140)
+    let kids = if depth > MAX_DEPTH {
         Vec::new()
     } else {
         children
@@ -224,8 +215,7 @@ fn render_nav(entries: &[NavEntry], indent: usize) -> String {
                 yaml_scalar(&entry.path)
             );
         } else {
-            // The parent page becomes the section's own landing page, which is
-            // what `navigation.indexes` renders.
+            // Listed first in its section, the parent page is its landing page (SPEC-0005#s22)
             let _ = writeln!(out, "{pad}- {}:", yaml_scalar(&entry.title));
             let _ = writeln!(out, "{pad}  - {}", yaml_scalar(&entry.path));
             out.push_str(&render_nav(&entry.children, indent + 1));
@@ -234,14 +224,13 @@ fn render_nav(entries: &[NavEntry], indent: usize) -> String {
     out
 }
 
-/// Quote a value so YAML reads it as a string whatever it contains.
 fn yaml_scalar(value: &str) -> String {
     format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
+// docs_dir must be a child of the config, and dot-paths need negating (SPEC-0005#s22)
 fn mkdocs_yml(site_name: &str, base_url: &str, nav: &[NavEntry]) -> String {
     let nav_yaml = if nav.is_empty() {
-        // With nothing pulled yet, let MkDocs infer the tree.
         "# Nothing has been pulled yet; re-run `confed mkdocs --force` after a pull\n\
          # to generate the navigation from the page hierarchy.\n"
             .to_string()
@@ -387,17 +376,9 @@ help:
     .to_string()
 }
 
-/// Build `docs/` as symlinks pointing back at the workspace.
-///
-/// Only top-level entries are linked: a page directory covers everything beneath
-/// it, so new child pages appear on their own and only a new *top-level* page
-/// needs `confed mkdocs --force` again.
 fn link_docs_dir(root: &Path) -> Result<Vec<String>> {
     let docs = root.join("docs");
-    // Rebuilt from scratch, so pages deleted since last time do not linger —
-    // but only a `docs/` of symlinks, which is what this command makes. One
-    // that holds anything else is a page folder (a top-level page titled
-    // "docs") or the user's own, and removing it would lose their files.
+    // Rebuilt from scratch, so it must hold only what this command made (ADR-0021#d141)
     if let Some(foreign) = foreign_entry(&docs) {
         return Err(ConfedError::state_with_hint(
             format!(
@@ -439,8 +420,6 @@ fn link_docs_dir(root: &Path) -> Result<Vec<String>> {
     Ok(linked)
 }
 
-/// The first entry of `docs` that is not a symlink, if any — or `docs`
-/// itself when it is a file. `None` when there is nothing there to lose.
 fn foreign_entry(docs: &Path) -> Option<String> {
     let meta = std::fs::symlink_metadata(docs).ok()?;
     if !meta.is_dir() {
@@ -455,8 +434,10 @@ fn foreign_entry(docs: &Path) -> Option<String> {
         })
 }
 
-/// Everything that belongs in the site: pages, their child directories, and
-/// their hidden sidecars, which carry attachments.
+#[expect(
+    clippy::case_sensitive_file_extension_comparisons,
+    reason = "confed writes page files as `.md`, in lower case, and skips its own files"
+)]
 fn is_page_content(name: &str, path: &Path) -> bool {
     const NEVER: &[&str] = &[
         "docs",
@@ -491,7 +472,6 @@ fn symlink(target: &Path, link: &Path, is_dir: bool) -> std::io::Result<()> {
     }
 }
 
-/// Keep the generated build output and virtualenv out of git.
 fn ensure_gitignore(root: &Path) -> Result<Vec<String>> {
     let path = root.join(".gitignore");
     let existing = std::fs::read_to_string(&path).unwrap_or_default();

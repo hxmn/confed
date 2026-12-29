@@ -1,7 +1,7 @@
 //! `confed version` — what this binary is, and what changed in it.
 //!
-//! Needs neither a workspace nor credentials: an agent that finds an unfamiliar
-//! confed must be able to ask what it is before doing anything else.
+//! Needs neither a workspace nor credentials, so an agent can ask an unfamiliar
+//! confed what it is before doing anything else.
 
 use crate::changelog::{self, Release};
 use crate::cli::VersionArgs;
@@ -10,6 +10,12 @@ use confed_core::error::{ConfedError, Result};
 use serde_json::json;
 use std::fmt::Write as _;
 
+/// The version of this build and of its JSON and database schemas, with the release
+/// notes `--changelog` and `--since` ask for.
+///
+/// # Errors
+///
+/// `ConfedError::Usage` when `--since` is not a version number.
 pub fn run(args: &VersionArgs) -> Result<Output> {
     let releases = selected_releases(args)?;
 
@@ -50,7 +56,6 @@ pub fn run(args: &VersionArgs) -> Result<Output> {
     Ok(output)
 }
 
-/// The notes for this build, or every release after the `--since` version.
 fn selected_releases(args: &VersionArgs) -> Result<Vec<Release>> {
     if !args.changelog {
         return Ok(Vec::new());
@@ -100,7 +105,7 @@ mod tests {
         assert!(out
             .human
             .starts_with(&format!("confed {}", changelog::VERSION)));
-        assert!(out.result["changelog"].as_array().unwrap().is_empty());
+        assert_eq!(out.result["changelog"], json!([]));
     }
 
     #[test]
@@ -114,13 +119,13 @@ mod tests {
             "the release heading is missing from:\n{}",
             out.human
         );
-        assert!(out.warnings.is_empty());
+        assert_eq!(out.warnings, Vec::<String>::new());
     }
 
     #[test]
     fn since_the_current_version_reports_nothing_rather_than_failing() {
         let out = run(&args(true, Some(changelog::VERSION))).unwrap();
-        assert!(out.result["changelog"].as_array().unwrap().is_empty());
+        assert_eq!(out.result["changelog"], json!([]));
         assert_eq!(out.exit, confed_core::ExitCode::Ok);
         assert_eq!(out.warnings.len(), 1, "an empty answer is explained");
     }

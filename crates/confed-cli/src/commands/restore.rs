@@ -1,9 +1,7 @@
 //! `confed restore` — bring an old version of a page back into its file.
 //!
-//! The version becomes a local change, as if typed in: `status` shows the
-//! page modified, `diff` shows what goes back, and `push` sends it — so a
-//! restore is reviewed like any edit, and is itself a new version on the
-//! server, not a rewrite of history.
+//! The version becomes a local change, to review and push like any edit; on the
+//! server it is a new version, not a rewrite of history.
 
 use crate::cli::RestoreArgs;
 use crate::commands::log::{fetch_version, Version};
@@ -13,6 +11,13 @@ use confed_core::error::{ConfedError, Result};
 use confed_core::sync::{write_atomic, PushOptions};
 use serde_json::json;
 
+/// Write the version asked for into the page's file, and with `--push` send it.
+///
+/// # Errors
+///
+/// `ConfedError::NotFound` when the page is not tracked here or has no such
+/// version, `ConfedError::Io` when its file cannot be read or written, and whatever
+/// the server answers.
 pub async fn run(ctx: &mut Context, args: &RestoreArgs) -> Result<Output> {
     let page_id = ctx.resolve_page(&args.page)?;
     let record = ctx
@@ -27,8 +32,7 @@ pub async fn run(ctx: &mut Context, args: &RestoreArgs) -> Result<Output> {
     let text =
         std::fs::read_to_string(&abs).map_err(|e| ConfedError::io(format!("reading {path}"), e))?;
     let mut file = confed_core::frontmatter::parse(&text, &path)?;
-    // The text and the title of that version; the managed block stays the
-    // file's, so the restore is a change on top of what it is based on.
+    // The managed block stays, so this is a change on top of its base (ADR-0021#d136)
     file.frontmatter.title = page.summary.title.clone();
     file.marks.retain(|m| m.id.is_new());
     file.set_body(markdown);
