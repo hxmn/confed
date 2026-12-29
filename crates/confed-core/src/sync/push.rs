@@ -461,11 +461,12 @@ pub(super) fn refuse_unpushed_block(
     end: usize,
     path: &str,
 ) -> Result<()> {
-    let before = body.get(..start).unwrap_or_default();
-    let after = body.get(end..).unwrap_or_default();
+    let outside = || ConfedError::state(format!("{path}: a new comment lies outside the page"));
+    let before = body.get(..start).ok_or_else(outside)?;
+    let after = body.get(end..).ok_or_else(outside)?;
     let block_start = before.rfind("\n\n").map_or(0, |i| i + 2);
     let block_end = after.find("\n\n").map_or(body.len(), |i| end + i);
-    let block = body.get(block_start..block_end).unwrap_or_default().trim();
+    let block = body.get(block_start..block_end).ok_or_else(outside)?.trim();
     let base_md = comparable_markdown(&base.storage_body, &page_convert_options(ws, path)?)?;
     if block.is_empty() || base_md.contains(block) {
         return Ok(());
@@ -958,7 +959,7 @@ impl SyncEngine {
                 Err(e) => outcome.failed.push(FailedPage {
                     page_id: op.page_id.clone().unwrap_or_default(),
                     title: op.title.clone(),
-                    error: e.to_string(),
+                    error: e.full_message(),
                     path: op.path.clone(),
                 }),
             }
@@ -1198,7 +1199,7 @@ impl SyncEngine {
                 Err(e) => self.note(format!(
                     "{path}: created, but its links to pages created after it could not be \
                      made page links ({}); push it again",
-                    ConfedError::from(e)
+                    ConfedError::from(e).full_message()
                 )),
             }
         }
@@ -1291,7 +1292,7 @@ impl SyncEngine {
                 Err(e) => outcome.failed.push(FailedPage {
                     page_id: op.page_id.clone(),
                     title: op.path.clone(),
-                    error: format!("{}: {e}", op.file),
+                    error: format!("{}: {}", op.file, e.full_message()),
                     path: op.path.clone(),
                 }),
             }
@@ -1392,7 +1393,7 @@ impl SyncEngine {
                 Err(e) => {
                     tracing::debug!(
                         target: "confed::sync",
-                        page = %page_id, error = %e,
+                        page = %page_id, error = %e.full_message(),
                         "could not list the page's attachments after the push"
                     );
                     ws.state()
@@ -1650,11 +1651,12 @@ impl SyncEngine {
             )
         };
         if let Some((_, e)) = labels_failed {
-            log("labels-failed", &e.to_string())?;
+            log("labels-failed", &e.full_message())?;
             return Err(ConfedError::Other(format!(
                 "{path}: updated to version {}, but its labels could not be changed \
-                 ({e}); the next push tries them again",
-                updated.summary.version
+                 ({}); the next push tries them again",
+                updated.summary.version,
+                e.full_message()
             )));
         }
         log("ok", &op.ops.join(","))?;
@@ -1700,7 +1702,8 @@ impl SyncEngine {
             .map_err(|e| {
                 ConfedError::Other(format!(
                     "page {page_id}: updated, but it could not be moved to the top of the space \
-                     ({e}); the next push tries again"
+                     ({}); the next push tries again",
+                    e.full_message()
                 ))
             })?;
         Ok(())

@@ -500,7 +500,7 @@ impl ConfluenceClient for CloudClient {
                 Err(e) => {
                     tracing::warn!(
                         target: "confed::http",
-                        page = %page.summary.id, %label, error = %e,
+                        page = %page.summary.id, %label, error = %e.full_message(),
                         "page created, but a label could not be added"
                     );
                     break;

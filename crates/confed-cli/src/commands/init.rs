@@ -116,7 +116,7 @@ impl Borrowed {
         let problem = match SessionStore::open(&self.root)?.load_secret(&self.session) {
             Ok(Some(secret)) if !secret.is_empty() => return Ok(Some(secret)),
             Ok(_) => "nothing is stored".to_string(),
-            Err(e) => e.to_string(),
+            Err(e) => e.full_message(),
         };
         if interactive {
             eprintln!("warning: could not read the credential of {root} ({problem})");

@@ -126,7 +126,7 @@ fn check_state(ctx: &Context, checks: &mut Vec<Check>) -> Result<()> {
             checks.push(Check::pass("state database", "integrity check passed"));
         }
         Ok(other) => checks.push(Check::fail("state database", format!("corrupt: {other}"))),
-        Err(e) => checks.push(Check::fail("state database", e.to_string())),
+        Err(e) => checks.push(Check::fail("state database", e.full_message())),
     }
 
     let schema = ctx
@@ -375,7 +375,7 @@ async fn check_server(
     match ctx.build_client() {
         Err(e) => {
             failure = Some(e.exit_code());
-            checks.push(Check::fail("server", e.to_string()));
+            checks.push(Check::fail("server", e.full_message()));
         }
         Ok(client) => match client.whoami().await {
             Ok(user) => {
@@ -400,7 +400,7 @@ async fn check_server(
             Err(e) => {
                 let e = confed_core::ConfedError::from(e);
                 failure = Some(e.exit_code());
-                checks.push(Check::fail("server", e.to_string()));
+                checks.push(Check::fail("server", e.full_message()));
             }
         },
     }
@@ -460,14 +460,14 @@ fn agent_rules_check(ws: &Workspace, fix: bool) -> Option<Check> {
 
     let page_id = match ws.rules_page_id() {
         Ok(page_id) => page_id,
-        Err(e) => return Some(Check::fail(NAME, e.to_string())),
+        Err(e) => return Some(Check::fail(NAME, e.full_message())),
     };
     let rules = match agent_docs::current_rules(ws) {
         Ok(rules) => rules,
         Err(e) => {
             return Some(Check::fail(
                 NAME,
-                format!("could not read the rules page: {e}"),
+                format!("could not read the rules page: {e}", e = e.full_message()),
             ))
         }
     };
@@ -522,7 +522,10 @@ fn agent_rules_check(ws: &Workspace, fix: bool) -> Option<Check> {
     }
     Some(match agent_docs::sync_rules(ws) {
         Ok(_) => Check::warn(NAME, detail).fixed(),
-        Err(e) => Check::fail(NAME, format!("{detail}; rewriting them failed: {e}")),
+        Err(e) => Check::fail(
+            NAME,
+            format!("{detail}; rewriting them failed: {e}", e = e.full_message()),
+        ),
     })
 }
 

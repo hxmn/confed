@@ -496,7 +496,7 @@ impl SyncEngine {
                 work.failed.push(FailedPage {
                     page_id: record.page_id.clone(),
                     title: record.title.clone(),
-                    error: e.to_string(),
+                    error: e.full_message(),
                     path: record.local_path.clone(),
                 });
             }
@@ -930,7 +930,7 @@ impl SyncEngine {
                     return Err(ConfedError::Partial(format!(
                         "{path}: line {}: the inline comment draft was refused: {}",
                         draft.line,
-                        ConfedError::from(e)
+                        ConfedError::from(e).full_message()
                     )));
                 }
                 Err(e) => return Err(e.into()),

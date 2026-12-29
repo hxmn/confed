@@ -1405,11 +1405,13 @@ pub async fn execute(
             // The plan as it stands, so a resume knows what was asked for (ADR-0021#d106)
             let plan_now = serde_json::to_value(&*plan).unwrap_or_default();
             if let Err(journal) =
-                instance.journal_fail_with_plan(journal_id, &e.to_string(), &plan_now)
+                instance.journal_fail_with_plan(journal_id, &e.full_message(), &plan_now)
             {
                 return Err(ConfedError::Other(format!(
-                    "{e}; and the move journal could not record it ({journal}), so `confed \
-                     instance resume` may not know how far the move got"
+                    "{}; and the move journal could not record it ({}), so `confed \
+                     instance resume` may not know how far the move got",
+                    e.full_message(),
+                    journal.full_message()
                 )));
             }
             return Err(e);

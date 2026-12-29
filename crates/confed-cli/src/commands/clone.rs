@@ -455,8 +455,8 @@ fn is_occupied(dir: &Path) -> bool {
 
 fn error_text(e: &ConfedError) -> String {
     match e.hint() {
-        Some(hint) => format!("{e} ({hint})"),
-        None => e.to_string(),
+        Some(hint) => format!("{e} ({hint})", e = e.full_message()),
+        None => e.full_message(),
     }
 }
 

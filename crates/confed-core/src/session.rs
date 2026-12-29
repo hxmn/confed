@@ -182,7 +182,7 @@ impl SessionStore {
             create_private(&path)?;
         }
         let conn = Connection::open(&path)
-            .map_err(|e| ConfedError::Other(format!("could not open {}: {e}", path.display())))?;
+            .map_err(|e| ConfedError::failed(format!("could not open {}", path.display()), e))?;
         conn.execute_batch(SCHEMA)?;
         // a token with no user is not under the default entry (ADR-0021#d66)
         let has_account = conn
@@ -275,9 +275,10 @@ impl SessionStore {
             Some(SecretBackend::Sqlite) => SecretBackend::Sqlite,
             Some(SecretBackend::Keyring) => {
                 keyring_set(&account, secret).map_err(|e| {
-                    ConfedError::Other(format!(
-                        "--credential-store keyring was requested but the keyring is unavailable: {e}"
-                    ))
+                    ConfedError::failed(
+                        "--credential-store keyring was requested but the keyring is unavailable",
+                        e,
+                    )
                 })?;
                 SecretBackend::Keyring
             }
@@ -346,7 +347,7 @@ impl SessionStore {
                 ConfedError::Auth(format!(
                     "the stored credential could not be read ({}), so there is nothing to move;                      pass --token or set CONFED_TOKEN to supply it",
                     match other {
-                        Err(e) => e.to_string(),
+                        Err(e) => e.full_message(),
                         _ => "nothing was stored".to_string(),
                     }
                 ))

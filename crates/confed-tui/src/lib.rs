@@ -46,7 +46,7 @@ pub fn run(mut ctx: Context) -> Result<Output> {
     let (client, engine) = match connect(&mut ctx) {
         Ok(pair) => pair,
         Err(e) => {
-            tracing::debug!(target: "confed::tui", error = %e, "starting offline");
+            tracing::debug!(target: "confed::tui", error = %e.full_message(), "starting offline");
             (None, None)
         }
     };

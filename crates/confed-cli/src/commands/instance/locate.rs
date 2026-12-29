@@ -350,7 +350,7 @@ pub async fn run(
             Ok(found) => found,
             Err(e) => {
                 exit = e.exit_code();
-                let _ = writeln!(human, "{}  {}", style.red(reference), e);
+                let _ = writeln!(human, "{}  {}", style.red(reference), e.full_message());
                 errors.push(ErrorEntry::from_error(&e));
                 rows.push(json!({ "reference": reference, "found": false }));
                 continue;

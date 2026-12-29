@@ -431,7 +431,7 @@ impl App {
     fn reload_status(&mut self) -> String {
         match self.reload() {
             Ok(()) => "Refreshed.".to_string(),
-            Err(e) => format!("Refresh failed: {e}"),
+            Err(e) => format!("Refresh failed: {e}", e = e.full_message()),
         }
     }
 
@@ -453,7 +453,7 @@ impl App {
         };
         self.status = match open_url(&url) {
             Ok(()) => format!("Opened {url}"),
-            Err(e) => format!("{e}"),
+            Err(e) => e.full_message(),
         };
     }
 
@@ -514,7 +514,7 @@ impl App {
                 return;
             }
             Err(e) => {
-                self.status = e.to_string();
+                self.status = e.full_message();
                 return;
             }
         };
@@ -529,7 +529,7 @@ impl App {
             Ok(markers) => {
                 self.status = format!("Still conflicted at line(s) {markers:?}");
             }
-            Err(e) => self.status = format!("Could not resolve {path}: {e}"),
+            Err(e) => self.status = format!("Could not resolve {path}: {e}", e = e.full_message()),
         }
     }
 
@@ -550,7 +550,7 @@ impl App {
                 self.plan_scroll = 0;
                 self.mode = Mode::PushPlan;
             }
-            Err(e) => self.status = format!("Could not plan the push: {e}"),
+            Err(e) => self.status = format!("Could not plan the push: {e}", e = e.full_message()),
         }
     }
 
@@ -633,7 +633,7 @@ impl App {
                     }
                     match result {
                         Ok(_) if asked => Ok(format!("Stopped {label} between pages.")),
-                        other => other.map_err(|e| e.to_string()),
+                        other => other.map_err(|e| e.full_message()),
                     }
                 });
                 let _ = tx.send(Finished { ws, outcome });
@@ -673,7 +673,7 @@ impl App {
         let note = match confed_core::agent_docs::sync_rules(ws) {
             Ok(sync) if sync.written.is_empty() => return,
             Ok(sync) => format!(" The rules in {} were updated.", sync.written.join(" and ")),
-            Err(e) => format!(" (rules not refreshed: {e})"),
+            Err(e) => format!(" (rules not refreshed: {e})", e = e.full_message()),
         };
         self.status.push_str(&note);
     }
@@ -694,7 +694,11 @@ impl App {
                 };
                 self.refresh_rules();
                 if let Err(e) = self.reload() {
-                    self.status = format!("{} (refresh failed: {e})", self.status);
+                    self.status = format!(
+                        "{} (refresh failed: {e})",
+                        self.status,
+                        e = e.full_message()
+                    );
                 }
             }
             Err(TryRecvError::Empty) => {}

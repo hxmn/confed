@@ -215,7 +215,7 @@ impl Instance {
     pub fn open(root: &Path) -> Result<Self> {
         let path = root.join(INSTANCE_DB_FILENAME);
         let conn = Connection::open(&path)
-            .map_err(|e| ConfedError::Other(format!("could not open {}: {e}", path.display())))?;
+            .map_err(|e| ConfedError::failed(format!("could not open {}", path.display()), e))?;
         conn.pragma_update(None, "busy_timeout", 5_000)?;
         conn.execute_batch(SCHEMA)?;
         let instance = Self {

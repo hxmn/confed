@@ -261,7 +261,7 @@ pub fn read_working_files(ws: &Workspace) -> Result<(Vec<LocalFile>, Scan)> {
                     content_hash,
                 });
             }
-            Err(e) => scan.unreadable.push((relative, e.to_string())),
+            Err(e) => scan.unreadable.push((relative, e.full_message())),
         }
     }
 

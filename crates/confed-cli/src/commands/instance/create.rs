@@ -159,7 +159,7 @@ async fn clone(
                 });
             (entry, failure, out.warnings)
         }
-        Err(e) => (Value::Null, Some(e.to_string()), Vec::new()),
+        Err(e) => (Value::Null, Some(e.full_message()), Vec::new()),
     };
 
     if let Some(why) = failure {
@@ -234,7 +234,8 @@ fn with_permissions(
                 ExitCode::Partial,
                 format!(
                     "space {key} was created, but copying the permissions of {source} into it \
-                     failed: {e}"
+                     failed: {e}",
+                    e = e.full_message()
                 ),
                 Some(finish.clone()),
             )]

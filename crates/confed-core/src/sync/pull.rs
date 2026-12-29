@@ -1368,7 +1368,7 @@ impl SyncEngine {
                     Err(e) => {
                         tracing::debug!(
                             target: "confed::sync",
-                            page = %page_id, version, error = %e,
+                            page = %page_id, version, error = %e.full_message(),
                             "version of an untracked file could not be read"
                         );
                         None
@@ -1754,7 +1754,7 @@ impl SyncEngine {
                 }
                 Err(e) => sync.warnings.push(format!(
                     "{page_path}: its attachments could not be downloaded: {}",
-                    ConfedError::from(e)
+                    ConfedError::from(e).full_message()
                 )),
             }
         }
@@ -1810,7 +1810,7 @@ impl SyncEngine {
                 sync.warnings.push(format!(
                     "{sidecar}/{}: could not be downloaded: {}",
                     record.filename,
-                    ConfedError::from(e)
+                    ConfedError::from(e).full_message()
                 ));
                 continue;
             }

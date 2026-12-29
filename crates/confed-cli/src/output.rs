@@ -138,7 +138,7 @@ impl ErrorEntry {
         Self {
             code: error.code(),
             kind: error.kind(),
-            message: error.to_string(),
+            message: error.full_message(),
             hint: error.hint().map(str::to_string),
         }
     }

@@ -1,6 +1,7 @@
 //! Errors and the exit-code contract. Agents script against these numbers, so
 //! the mapping is part of the public interface and is covered by tests.
 
+use confed_api::error::with_causes;
 use confed_api::{ApiError, SpaceRefusal};
 use thiserror::Error;
 
@@ -141,11 +142,11 @@ pub enum ConfedError {
     Other(String),
 
     /// `.state.db`, `.pages.db` or `.session.db` could not be read or written.
-    #[error("database error: {0}")]
+    #[error("database error")]
     Sqlite(#[from] rusqlite::Error),
 
     /// A file system or other I/O operation failed.
-    #[error("{context}: {source}")]
+    #[error("{context}")]
     Io {
         /// What was being done, such as `reading Onboarding.md`.
         context: String,
@@ -155,16 +156,26 @@ pub enum ConfedError {
     },
 
     /// A page could not be converted between storage format and Markdown.
-    #[error("conversion failed: {0}")]
+    #[error("conversion failed")]
     Convert(#[from] confed_converter::ConvertError),
 
     /// A page file's frontmatter is not valid YAML, or could not be written as YAML.
-    #[error("could not parse YAML frontmatter: {0}")]
+    #[error("could not parse YAML frontmatter")]
     Yaml(#[from] serde_norway::Error),
 
     /// JSON confed stores or prints could not be read or written.
-    #[error("{0}")]
+    #[error(transparent)]
     Json(#[from] serde_json::Error),
+
+    /// A failure with a cause that none of the other variants describes.
+    #[error("{context}")]
+    Failed {
+        /// What could not be done, such as `could not open .state.db`.
+        context: String,
+        /// Why it could not.
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
 }
 
 impl ConfedError {
@@ -187,8 +198,15 @@ impl ConfedError {
             | ConfedError::Io { .. }
             | ConfedError::Convert(_)
             | ConfedError::Yaml(_)
-            | ConfedError::Json(_) => ExitCode::Error,
+            | ConfedError::Json(_)
+            | ConfedError::Failed { .. } => ExitCode::Error,
         }
+    }
+
+    /// The message followed by its causes, as the user is shown it.
+    #[must_use]
+    pub fn full_message(&self) -> String {
+        with_causes(self)
     }
 
     /// Stable machine-readable code for `--json` output.
@@ -238,6 +256,17 @@ impl ConfedError {
             exit,
             message: message.into(),
             hint,
+        }
+    }
+
+    /// [`Self::Failed`]: `context` says what could not be done, `source` why.
+    pub fn failed(
+        context: impl Into<String>,
+        source: impl Into<Box<dyn std::error::Error + Send + Sync>>,
+    ) -> Self {
+        ConfedError::Failed {
+            context: context.into(),
+            source: source.into(),
         }
     }
 
@@ -325,7 +354,21 @@ impl From<ApiError> for ConfedError {
                         .into(),
                 ),
             ),
-            ApiError::Network { message, .. } => ConfedError::Network(message),
+            ApiError::Network {
+                message,
+                source: None,
+            } => ConfedError::Network(message),
+            ApiError::Network {
+                message,
+                source: Some(source),
+            } => {
+                let causes = with_causes(source.as_ref());
+                ConfedError::Network(if message.is_empty() {
+                    causes
+                } else {
+                    format!("{message}: {causes}")
+                })
+            }
             ApiError::RateLimited(m) => ConfedError::Network(m),
             ApiError::NotFound(m) => ConfedError::NotFound(m),
             ApiError::Conflict(m) => ConfedError::Conflict(m),
@@ -366,7 +409,7 @@ impl From<ApiError> for ConfedError {
                 ConfedError::Other(format!("server returned {status}: {body}"))
             }
             ApiError::Decode { context, source } => {
-                ConfedError::Other(format!("unexpected response from {context}: {source}"))
+                ConfedError::failed(format!("unexpected response from {context}"), source)
             }
             ApiError::Url(m) => ConfedError::Usage {
                 message: m,
@@ -451,5 +494,22 @@ mod tests {
         assert!(hint.contains("--space"));
         assert!(hint.contains("CONFED_SPACE"));
         assert!(hint.contains("confed init"));
+    }
+
+    #[test]
+    fn a_cause_is_told_once_and_only_by_the_full_message() {
+        let missing = || std::io::Error::new(std::io::ErrorKind::NotFound, "no such file");
+        for err in [
+            ConfedError::io("reading Onboarding.md", missing()),
+            ConfedError::failed("reading Onboarding.md", missing()),
+        ] {
+            assert_eq!(err.to_string(), "reading Onboarding.md");
+            assert_eq!(err.full_message(), "reading Onboarding.md: no such file");
+            assert_eq!(err.exit_code(), ExitCode::Error);
+        }
+        let err = ConfedError::from(ApiError::from(missing()));
+        assert_eq!(err.full_message(), "api: no such file");
+        let err = ConfedError::usage("missing space key");
+        assert_eq!(err.full_message(), "missing space key");
     }
 }

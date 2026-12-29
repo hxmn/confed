@@ -318,7 +318,7 @@ fn member_connections(
             }
             Ok(None) => {}
             Err(e) => {
-                members.insert(member.space_key, Err(e.to_string()));
+                members.insert(member.space_key, Err(e.full_message()));
             }
         }
     }
@@ -537,7 +537,8 @@ pub fn report(ctx: &Context, runs: Vec<SpaceRun>, extra: Value) -> Output {
                     human,
                     "{} {} {e}\n",
                     style.red(&key),
-                    style.dim(&format!("({})", run.member.dir))
+                    style.dim(&format!("({})", run.member.dir)),
+                    e = e.full_message()
                 );
                 errors.push(entry.in_space(&key));
             }

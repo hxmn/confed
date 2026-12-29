@@ -1110,7 +1110,8 @@ pub(crate) async fn clone_spaces(
                     human,
                     "  {} {} {e}",
                     style.red(&label("failed")),
-                    kcol(&key)
+                    kcol(&key),
+                    e = e.full_message()
                 );
                 entries.push(failed_entry(&key, &rel, &e));
                 errors.push(ErrorEntry::from_error(&e).in_space(&key));
@@ -1147,7 +1148,8 @@ pub(crate) async fn clone_spaces(
                         human,
                         "  {} {} {e}",
                         style.red(&label("failed")),
-                        kcol(&key)
+                        kcol(&key),
+                        e = e.full_message()
                     );
                     entries.push(failed_entry(&key, &rel, &e));
                     errors.push(ErrorEntry::from_error(&e).in_space(&key));
@@ -1219,7 +1221,8 @@ pub(crate) async fn clone_spaces(
                     human,
                     "  {} {} {e}",
                     style.red(&label("failed")),
-                    kcol(&key)
+                    kcol(&key),
+                    e = e.full_message()
                 );
                 entries.push(failed_entry(&key, &rel, &e));
                 errors.push(ErrorEntry::from_error(&e).in_space(&key));
@@ -1233,7 +1236,8 @@ pub(crate) async fn clone_spaces(
             human,
             "  {} {} {e}",
             style.red(&label("failed")),
-            kcol(&key)
+            kcol(&key),
+            e = e.full_message()
         );
         entries.push(failed_entry(&key, &instance::default_dir(&key), &e));
         errors.push(ErrorEntry::from_error(&e).in_space(&key));

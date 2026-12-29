@@ -19,11 +19,11 @@ pub enum ApiError {
 
     /// No usable answer came: a connection or TLS failure, a timeout, a gateway that could not
     /// reach Confluence.
-    #[error("network error: {message}")]
+    #[error("network error{}", after_colon(message))]
     Network {
-        /// What failed, with its causes, for a caller that prints only this.
+        /// What failed, or empty when `source` says it all.
         message: String,
-        /// The underlying error, for a caller that walks the chain.
+        /// The underlying error.
         #[source]
         source: Option<Box<dyn std::error::Error + Send + Sync>>,
     },
@@ -73,7 +73,7 @@ pub enum ApiError {
     },
 
     /// The answer is not what the endpoint promises.
-    #[error("could not parse response from {context}: {source}")]
+    #[error("could not parse response from {context}")]
     Decode {
         /// The request whose answer it was.
         context: String,
@@ -87,7 +87,7 @@ pub enum ApiError {
     Url(String),
 
     /// A local file could not be read or written during a transfer.
-    #[error("{0}")]
+    #[error(transparent)]
     Io(#[from] std::io::Error),
 }
 
@@ -149,6 +149,12 @@ impl ApiError {
         }
     }
 
+    /// The message followed by its causes, as the user is shown it.
+    #[must_use]
+    pub fn full_message(&self) -> String {
+        with_causes(self)
+    }
+
     /// Whether trying again later may help.
     #[must_use]
     pub fn is_transient(&self) -> bool {
@@ -158,16 +164,15 @@ impl ApiError {
 
 impl From<reqwest::Error> for ApiError {
     fn from(e: reqwest::Error) -> Self {
-        let detail = with_causes(&e);
         let message = if e.is_timeout() {
-            format!("request timed out: {detail}")
+            "request timed out"
         } else if e.is_connect() {
-            format!("could not connect: {detail}")
+            "could not connect"
         } else {
-            detail
+            ""
         };
         ApiError::Network {
-            message,
+            message: message.to_string(),
             source: Some(Box::new(e)),
         }
     }
@@ -247,6 +252,13 @@ impl From<url::ParseError> for ApiError {
     fn from(e: url::ParseError) -> Self {
         ApiError::Url(e.to_string())
     }
+}
+
+fn after_colon(message: &str) -> String {
+    if message.is_empty() {
+        return String::new();
+    }
+    format!(": {message}")
 }
 
 fn truncate(body: &str) -> String {

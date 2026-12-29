@@ -410,7 +410,7 @@ fn open_members(
                 }
                 spaces.insert(member.space_key.clone(), ws);
             }
-            Err(e) => checks.push(Check::fail("registration", e.to_string())),
+            Err(e) => checks.push(Check::fail("registration", e.full_message())),
         }
     }
     Ok(spaces)
@@ -476,7 +476,10 @@ async fn check_page_spaces(
         {
             Ok(pages) => pages.into_iter().map(|p| p.id.0).collect(),
             Err(e) => {
-                checks.push(Check::warn("page spaces", format!("{key}: {e}")));
+                checks.push(Check::warn(
+                    "page spaces",
+                    format!("{key}: {e}", e = e.full_message()),
+                ));
                 continue;
             }
         };

@@ -74,7 +74,10 @@ fn require_open(
         }
         return Err(match unopened.get(key) {
             Some(e) => ConfedError::state_with_hint(
-                format!("the workspace of space {key} cannot be opened: {e}"),
+                format!(
+                    "the workspace of space {key} cannot be opened: {e}",
+                    e = e.full_message()
+                ),
                 e.hint().map_or_else(
                     || format!("run `confed -C <{key} directory> doctor`"),
                     str::to_string,
@@ -636,7 +639,7 @@ fn with_resume_hint(e: ConfedError, id: &str) -> ConfedError {
         },
         other => {
             let code = other.exit_code();
-            let message = other.to_string();
+            let message = other.full_message();
             match code {
                 confed_core::ExitCode::Unsupported => {
                     ConfedError::Unsupported(format!("{message} ({next})"))

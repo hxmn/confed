@@ -56,7 +56,11 @@ impl Context {
             Err(e) if e.is_not_initialized() => (None, None),
             Err(e) => (
                 None,
-                Some((e.exit_code(), e.to_string(), e.hint().map(str::to_string))),
+                Some((
+                    e.exit_code(),
+                    e.full_message(),
+                    e.hint().map(str::to_string),
+                )),
             ),
         };
         let instance_root = match &workspace {

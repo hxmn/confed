@@ -244,7 +244,7 @@ impl DcClient {
         {
             tracing::warn!(
                 target: "confed::api",
-                comment = %comment.id, error = %e,
+                comment = %comment.id, error = %e.full_message(),
                 "comment {} was created without its mentions and links, which could not be \
                  added: `confed comment edit {}` adds them",
                 comment.id, comment.id
@@ -739,7 +739,7 @@ impl ConfluenceClient for DcClient {
                 Err(e) => {
                     tracing::warn!(
                         target: "confed::http",
-                        page = %page.summary.id, %label, error = %e,
+                        page = %page.summary.id, %label, error = %e.full_message(),
                         "page created, but a label could not be added"
                     );
                     break;

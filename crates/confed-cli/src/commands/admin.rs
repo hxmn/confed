@@ -553,7 +553,7 @@ impl Membership {
             let _ = writeln!(human, "kept    {user} ({why})");
         }
         for (user, e) in &self.failed {
-            let _ = writeln!(human, "failed  {user}: {e}");
+            let _ = writeln!(human, "failed  {user}: {e}", e = e.full_message());
         }
         let names: Vec<String> = self.members.iter().filter_map(user_arg).collect();
         let _ = match names.len() {
@@ -1469,7 +1469,7 @@ fn describe_copy(
             let _ = writeln!(human, "  now holds: {}", list_operations(&held));
         }
         if let Some(e) = item.error {
-            let _ = writeln!(human, "  failed: {e}");
+            let _ = writeln!(human, "  failed: {e}", e = e.full_message());
             failed.push(e);
         }
         copied.push(entry);

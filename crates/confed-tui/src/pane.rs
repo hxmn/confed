@@ -95,7 +95,7 @@ pub fn render_markdown(content: &str) -> Vec<Line> {
 pub fn diff(ws: &Workspace, page_id: &str, path: &str, side: DiffSide) -> Vec<Line> {
     match build_diff(ws, page_id, path, side) {
         Ok(lines) => lines,
-        Err(e) => vec![Line::new(LineKind::Warn, e.to_string())],
+        Err(e) => vec![Line::new(LineKind::Warn, e.full_message())],
     }
 }
 

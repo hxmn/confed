@@ -1547,7 +1547,7 @@ fn decompress(bytes: &[u8]) -> Result<String> {
         return Ok(String::new());
     }
     let raw = zstd::decode_all(bytes).map_err(|e| ConfedError::io("decompressing page body", e))?;
-    String::from_utf8(raw).map_err(|e| ConfedError::Other(format!("stored body is not UTF-8: {e}")))
+    String::from_utf8(raw).map_err(|e| ConfedError::failed("stored body is not UTF-8", e))
 }
 
 /// The current time as confed stores it: UTC, ISO 8601, to the second.
