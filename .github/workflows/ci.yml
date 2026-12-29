@@ -1,7 +1,7 @@
 name: CI
 
 # Not run for a push or a pull request. The release workflow calls this for the
-# tagged commit, and that is the only time it runs; `make ci` is what checks a
+# tagged commit, and that is the only time it runs; `make check` is what checks a
 # commit before it is pushed.
 on:
   workflow_call:
@@ -14,7 +14,6 @@ env:
   CARGO_TERM_COLOR: always
   # Keeps runner disks and CI caches manageable; backtraces still resolve.
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
-  RUSTFLAGS: -D warnings
   # Every cargo command below runs with --locked: CI builds what Cargo.lock
   # says, and fails rather than quietly resolving something newer.
 
@@ -26,12 +25,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
-          toolchain: stable
+          # The version rust-toolchain.toml pins.
+          toolchain: 1.100.1
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo fmt --all --check
-      - run: cargo clippy --locked --workspace --all-targets
-      - run: cargo doc --locked --workspace --no-deps
+      # What `make check` runs; the `deny` job below is the rest of `make lint`.
+      - run: make format-check
+      - run: cargo clippy --locked --workspace --all-targets --all-features
+        env:
+          CARGO_BUILD_WARNINGS: deny
+      - run: make docs-build
       # The fuzz targets are run by hand (`make fuzz`); this keeps them building.
       # Their crate keeps no Cargo.lock (cargo-fuzz's layout), so no --locked.
       - run: cargo check --manifest-path crates/confed-converter/fuzz/Cargo.toml
@@ -49,9 +52,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
-          toolchain: stable
+          # The version rust-toolchain.toml pins.
+          toolchain: 1.100.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo test --locked --workspace
+      # What `make test-all` and `make e2e-all` run, without needing make on Windows.
+      - run: cargo test --locked --workspace --lib --bins -- --include-ignored
+      - run: cargo test --locked --workspace --doc
+      - run: cargo test --locked --workspace --test e2e -- --include-ignored
 
   msrv:
     name: minimum supported Rust version
@@ -62,21 +69,8 @@ jobs:
         with:
           toolchain: 1.89.0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo check --locked --workspace --all-targets
-
-  audit:
-    name: dependency audit
-    runs-on: ubuntu-latest
-    # audit-check reports through a check run, which the default read-only
-    # token may not create.
-    permissions:
-      contents: read
-      checks: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2.0.0
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+      # `+` because rust-toolchain.toml would choose the pinned version.
+      - run: cargo +1.89.0 check --locked --workspace --all-targets
 
   deny:
     name: licenses, advisories, sources

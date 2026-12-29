@@ -17,9 +17,6 @@ jobs:
   # is the only place it runs: no push or pull request is checked on GitHub.
   ci:
     uses: ./.github/workflows/ci.yml
-    permissions:
-      contents: read
-      checks: write
 
   verify:
     name: package check and tag
@@ -29,7 +26,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
-          toolchain: stable
+          # The version rust-toolchain.toml pins.
+          toolchain: 1.100.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # Before the GitHub release is made, not only before the publish.
       - name: The tag names the version in Cargo.toml
@@ -71,7 +69,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
-          toolchain: stable
+          # The version rust-toolchain.toml pins.
+          toolchain: 1.100.1
           targets: ${{ matrix.target }}
       - name: musl C compiler, for the bundled SQLite and zstd
         if: contains(matrix.target, 'musl')
@@ -173,7 +172,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
-          toolchain: stable
+          # The version rust-toolchain.toml pins.
+          toolchain: 1.100.1
       - name: The tag names the version being published
         run: |
           version=$(cargo metadata --no-deps --format-version 1 \

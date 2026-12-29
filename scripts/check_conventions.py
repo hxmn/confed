@@ -21,8 +21,8 @@ VAGUE = {"util", "utils", "helper", "helpers", "common", "misc", "data", "info",
 # Terms docs/TERMS.md defines that hold a vague word.
 VAGUE_TERMS = ("data center", "c data")
 WORD_LIMIT = 4
-# Doc comments on private functions and items. Lower it as they go; never raise it.
-PRIVATE_DOCS = 923
+# Doc comments on items with no `pub`: the methods of public traits. Never raise it for others.
+PRIVATE_DOCS = 70
 TARGETS = (
     "setup build format lint test test-all e2e e2e-all check run install docs docs-build".split()
 )
@@ -32,7 +32,7 @@ NUMBERED = {
 COMMIT = re.compile(
     r"(build|chore|ci|docs|feat|fix|perf|refactor|release|revert|style|test)(\([\w./-]+\))?!?: \S"
 )
-LINK = re.compile(r"\((?:(ADR|SPEC)-(\d{4})(?:#([a-z]\d+))?|https://\S+)\)$")
+LINK = re.compile(r"\((?:(ADR|SPEC)-(\d{4})(?:#([a-z]\d+)| §[\d.]+)?|https://\S+)\)$")
 STRING = re.compile(r'b?r(#+)".*?"\1|b?r"[^"]*"|b?"(?:\\.|[^"\\])*"|b?\'(?:\\.|[^\\\'])\'', re.S)
 LEXEME = re.compile(STRING.pattern + r"|//[^\n]*|/\*.*?\*/", re.S)
 ITEM = re.compile(
@@ -48,6 +48,7 @@ def main() -> int:
         *check_backlog(files),
         *check_docs(files),
         *check_makefile(files),
+        *check_scenarios(files),
         *check_scripts(files),
         *check_commits(),
     ]
@@ -100,8 +101,10 @@ def names(code: str) -> Iterator[tuple[str, str, int]]:
     """Every declared name, with its kind and offset."""
     for item in ITEM.finditer(code):
         kind, name = item.groups()
-        attributes = code[code.rfind("}", 0, item.start()) + 1 : item.start()]
-        if kind == "fn" and re.search(r"#\[(tokio::)?test\b[^\n]*(\s*#\[[^\n]*)*\s*$", attributes):
+        before = max(code.rfind("}", 0, item.start()), code.rfind(";", 0, item.start()))
+        if kind == "fn" and re.search(r"#\[(tokio::)?test\b", code[before + 1 : item.start()]):
+            continue
+        if kind == "mod" and re.match(r"scenario_\d{4}_", name):
             continue
         yield kind, name, item.start(2)
         if kind not in ("fn", "struct", "enum"):
@@ -218,11 +221,32 @@ def check_makefile(files: list[str]) -> Iterator[str]:
             yield f"Makefile: no `{target}` target (rules 12-24)"
     for target in sorted(targets - phony):
         yield f"Makefile: `{target}` is not .PHONY (rule 26)"
-    suites = set(re.findall(r"\S+", " ".join(re.findall(r"^\w+_TESTS\s*=(.*)$", text, re.M))))
     for file in files:
-        match = re.fullmatch(r"crates/[^/]+/tests/(\w+)\.rs", file)
-        if match and match[1] not in suites | {"scale"}:
-            yield f"{file}: in none of the Makefile's *_TESTS"
+        if re.fullmatch(r"crates/[^/]+/tests/[^/]+\.rs", file):
+            yield f"{file}: belongs in tests/e2e/ or tests/live/ (rule 60)"
+
+
+def check_scenarios(files: list[str]) -> Iterator[str]:
+    """Each module of tests/e2e/ is declared, and has its document in docs/scenarios/."""
+    documents = {
+        match[1]
+        for file in files
+        if (match := re.fullmatch(r"docs/scenarios/SCENARIO-(\d{4}-[a-z0-9-]+)\.md", file))
+    }
+    for file in files:
+        match = re.fullmatch(r"(crates/[^/]+/tests/(?:e2e|live))/(\w+)\.rs", file)
+        if not match or match[2] == "main":
+            continue
+        folder, module = match.groups()
+        declared = [
+            text for name in files if name.startswith(folder + "/") and name.endswith(".rs")
+            for text in [(ROOT / name).read_text()] if re.search(rf"^(?:pub )?mod {module};", text, re.M)
+        ]
+        if not declared:
+            yield f"{file}: declared by no module, so it never runs (rule 60)"
+        name = module.removeprefix("scenario_").replace("_", "-")
+        if module.startswith("scenario_") and name not in documents:
+            yield f"{file}: docs/scenarios has no SCENARIO-{name}.md (rule 34)"
 
 
 def check_scripts(files: list[str]) -> Iterator[str]:
