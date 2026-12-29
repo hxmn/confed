@@ -1,11 +1,3 @@
-//! How long `status` takes on a large workspace. Ignored by default: run with
-//! `cargo test --release -p confed-core --test scale -- --ignored --nocapture`.
-//! The goal (plan 09) is `status` on 5,000 pages in under a second.
-//!
-//! Measured on 0.23.0 (release build, an 8 KB body per page): about 195 ms, of
-//! which 75 ms went on reading — and decompressing — every stored body. Read
-//! without them, and with the per-page lookups hashed: 105–180 ms.
-
 use confed_core::frontmatter::{Frontmatter, Managed, MarkdownFile};
 use confed_core::state::{hash_str, now, PageRecord, RemotePage, SyncState};
 use confed_core::workspace::Workspace;
@@ -15,15 +7,13 @@ use std::time::Instant;
 const PAGES: usize = 5_000;
 
 #[test]
-#[ignore = "a measurement, not a check: run it with --ignored --release"]
+#[ignore = "slow"]
 fn status_on_five_thousand_pages() {
     let dir = tempfile::tempdir().unwrap();
     let ws = Workspace::create(dir.path()).unwrap();
     ws.state().set_meta("space_key", "DOCS").unwrap();
-    // A page body of a realistic size: about 8 KB of storage.
-    let body: String = (0..120)
-        .map(|i| format!("<p>Paragraph {i} of the page, a line of text.</p>"))
-        .collect();
+    let paragraphs = (0..120).map(|i| format!("<p>Paragraph {i} of the page, a line of text.</p>"));
+    let body = paragraphs.collect::<Vec<_>>().concat();
 
     ws.state()
         .atomically(|state| {
@@ -47,7 +37,7 @@ fn status_on_five_thousand_pages() {
                             author: None,
                             attachments: vec![],
                         }),
-                        extra: Default::default(),
+                        extra: serde_norway::Mapping::default(),
                     },
                     format!("Paragraph {i}.\n"),
                 );

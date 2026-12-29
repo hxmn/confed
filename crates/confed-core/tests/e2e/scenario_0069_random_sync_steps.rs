@@ -1,13 +1,3 @@
-//! Random sequences of local edits, remote edits, pulls, pushes and
-//! resolutions against the stateful mock, checked after every step against
-//! what must always hold:
-//!
-//! 1. After a pull, a page that reads `unchanged` is based on the server's
-//!    current version, and its file is that version's rendering.
-//! 2. No body the server holds ever carries conflict markers.
-//! 3. The base of every page is a version the server has, exactly as the
-//!    server has it: the base only advances to a state the server confirmed.
-
 use confed_api::{ConfluenceClient, Flavor, MockClient, PageId, SpaceId};
 use confed_core::merge;
 use confed_core::sync::{page_convert_options, PullOptions, PushOptions, SyncEngine};
@@ -16,18 +6,18 @@ use confed_core::worktree::{self, PageState};
 use proptest::prelude::*;
 use std::sync::Arc;
 
+use crate::workspace_harness::Result;
+
 const PAGES: [&str; 3] = ["1001", "1002", "1003"];
 const PARAGRAPHS: usize = 3;
 
 #[derive(Clone, Debug)]
 enum Step {
-    /// Add a word to a paragraph of the page's file.
     LocalEdit {
         page: usize,
         paragraph: usize,
         word: &'static str,
     },
-    /// Add a word to a paragraph of the page on the server.
     RemoteEdit {
         page: usize,
         paragraph: usize,
@@ -35,7 +25,6 @@ enum Step {
     },
     Pull,
     Push,
-    /// Resolve a conflicted page, keeping one side.
     Resolve {
         page: usize,
         ours: bool,
@@ -63,19 +52,16 @@ struct World {
 }
 
 impl World {
-    fn new(flavor: Flavor) -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let ws = Workspace::create(dir.path()).unwrap();
-        ws.state().set_meta("space_key", "DOCS").unwrap();
-        ws.state()
-            .set_meta("base_url", "https://mock.test")
-            .unwrap();
-        ws.state().set_meta("flavor", flavor.as_str()).unwrap();
+    fn new(flavor: Flavor) -> Result<Self> {
+        let dir = tempfile::tempdir()?;
+        let ws = Workspace::create(dir.path())?;
+        ws.state().set_meta("space_key", "DOCS")?;
+        ws.state().set_meta("base_url", "https://mock.test")?;
+        ws.state().set_meta("flavor", flavor.as_str())?;
         let mock = Arc::new(MockClient::new(flavor));
         for (i, id) in PAGES.iter().enumerate() {
-            let body: String = (0..PARAGRAPHS)
-                .map(|j| format!("<p>Page {i} line {j}.</p>"))
-                .collect();
+            let paragraphs = (0..PARAGRAPHS).map(|j| format!("<p>Page {i} line {j}.</p>"));
+            let body = paragraphs.collect::<Vec<_>>().concat();
             mock.seed_page(id, &format!("Page {i}"), None, &body);
         }
         let engine = SyncEngine::new(
@@ -86,12 +72,12 @@ impl World {
             },
             2,
         );
-        Self {
+        Ok(Self {
             _dir: dir,
             ws,
             mock,
             engine,
-        }
+        })
     }
 
     fn file(&self, page: usize) -> String {
@@ -101,7 +87,7 @@ impl World {
             .into_owned()
     }
 
-    async fn run(&mut self, step: &Step) {
+    async fn run(&mut self, step: &Step) -> Result {
         match step {
             Step::LocalEdit {
                 page,
@@ -110,7 +96,7 @@ impl World {
             } => {
                 let path = self.file(*page);
                 let Ok(text) = std::fs::read_to_string(&path) else {
-                    return;
+                    return Ok(());
                 };
                 let needle = format!("Page {page} line {paragraph}");
                 let edited: String = text
@@ -123,7 +109,7 @@ impl World {
                         }
                     })
                     .collect();
-                std::fs::write(&path, edited).unwrap();
+                std::fs::write(&path, edited)?;
             }
             Step::RemoteEdit {
                 page,
@@ -131,10 +117,12 @@ impl World {
                 word,
             } => {
                 let id = PAGES[*page];
-                let body = self.mock.page_body(id).unwrap();
+                let body = self.mock.page_body(id).ok_or("no such page")?;
                 let needle = format!("Page {page} line {paragraph}");
-                let Some(at) = body.find(&needle) else { return };
-                let end = at + body[at..].find("</p>").unwrap();
+                let Some(at) = body.find(&needle) else {
+                    return Ok(());
+                };
+                let end = at + body[at..].find("</p>").ok_or("no paragraph end")?;
                 let edited = format!("{} {word}{}", &body[..end], &body[end..]);
                 self.mock.remote_edit(id, &edited);
             }
@@ -143,7 +131,7 @@ impl World {
                     .engine
                     .pull(&mut self.ws, &PullOptions::everything())
                     .await;
-                self.check_after_pull();
+                self.check_after_pull()?;
             }
             Step::Push => {
                 let _ = self
@@ -153,14 +141,14 @@ impl World {
             }
             Step::Resolve { page, ours } => {
                 let id = PAGES[*page];
-                let Some(record) = self.ws.state().get_page(id).unwrap() else {
-                    return;
+                let Some(record) = self.ws.state().get_page(id)? else {
+                    return Ok(());
                 };
                 if record.sync_state != confed_core::state::SyncState::Conflicted {
-                    return;
+                    return Ok(());
                 }
                 let path = self.ws.absolute(&record.local_path);
-                let original = std::fs::read_to_string(&path).unwrap();
+                let original = std::fs::read_to_string(&path)?;
                 let resolved = confed_core::resolve::take_side(&original, *ours);
                 let _ = confed_core::resolve::finish_resolution(
                     &mut self.ws,
@@ -170,31 +158,31 @@ impl World {
                 );
             }
         }
-        self.check_always().await;
+        self.check_always().await
     }
 
-    /// Invariant 1.
-    fn check_after_pull(&self) {
-        let scan = worktree::scan(&self.ws).unwrap();
+    fn check_after_pull(&self) -> Result {
+        let scan = worktree::scan(&self.ws)?;
         for status in scan
             .pages
             .iter()
             .filter(|s| s.state == PageState::Unchanged)
         {
-            let id = status.page_id.as_deref().unwrap();
-            let base = self.ws.state().get_page(id).unwrap().unwrap();
+            let id = status.page_id.as_deref().ok_or("no page id")?;
+            let base = self.ws.state().get_page(id)?.ok_or("no base")?;
             assert_eq!(
                 Some(base.version),
                 self.mock.page_version(id),
                 "{}: unchanged after a pull, but not on the server's version",
                 status.path
             );
-            let text = std::fs::read_to_string(self.ws.absolute(&status.path)).unwrap();
-            let file = confed_core::frontmatter::parse(&text, &status.path).unwrap();
-            let opts = page_convert_options(&self.ws, &status.path).unwrap();
-            let rendered =
-                confed_converter::storage_to_markdown(&self.mock.page_body(id).unwrap(), &opts)
-                    .unwrap();
+            let text = std::fs::read_to_string(self.ws.absolute(&status.path))?;
+            let file = confed_core::frontmatter::parse(&text, &status.path)?;
+            let opts = page_convert_options(&self.ws, &status.path)?;
+            let rendered = confed_converter::storage_to_markdown(
+                &self.mock.page_body(id).ok_or("no such page")?,
+                &opts,
+            )?;
             assert_eq!(
                 file.body.trim_end(),
                 rendered.markdown.trim_end(),
@@ -202,35 +190,36 @@ impl World {
                 status.path
             );
         }
+        Ok(())
     }
 
-    /// Invariants 2 and 3.
-    async fn check_always(&self) {
+    async fn check_always(&self) -> Result {
         for id in PAGES {
-            let body = self.mock.page_body(id).unwrap();
+            let body = self.mock.page_body(id).ok_or("no such page")?;
             assert!(
                 !merge::has_conflict_markers(&body),
                 "page {id} on the server holds markers:\n{body}"
             );
-            let Some(base) = self.ws.state().get_page(id).unwrap() else {
+            let Some(base) = self.ws.state().get_page(id)? else {
                 continue;
             };
             let at = self
                 .mock
                 .get_page_at_version(&PageId::new(id), base.version)
                 .await
-                .unwrap_or_else(|e| {
-                    panic!(
+                .map_err(|e| {
+                    format!(
                         "page {id}: base version {} is not on the server: {e}",
                         base.version
                     )
-                });
+                })?;
             assert_eq!(
                 base.storage_body, at.body_storage,
                 "page {id}: the base of version {} is not what the server has",
                 base.version
             );
         }
+        Ok(())
     }
 }
 
@@ -244,11 +233,11 @@ proptest! {
     ) {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         runtime.block_on(async {
-            let mut world = World::new(flavor);
+            let mut world = World::new(flavor).unwrap();
             world.engine.pull(&mut world.ws, &PullOptions::everything()).await.unwrap();
-            world.check_always().await;
+            world.check_always().await.unwrap();
             for step in &steps {
-                world.run(step).await;
+                world.run(step).await.unwrap();
             }
         });
     }
