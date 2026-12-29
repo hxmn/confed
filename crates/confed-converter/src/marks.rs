@@ -16,6 +16,8 @@ use std::collections::HashMap;
 use comrak::nodes::{AstNode, NodeValue};
 use similar::{Algorithm, DiffOp, TextDiff};
 
+use crate::cut;
+
 pub(crate) const PREVIEW_CHARS: usize = 60;
 
 /// Which comment a mark belongs to.
@@ -198,17 +200,14 @@ pub fn parse_marker(comment: &str) -> Option<Marker> {
         return None;
     }
     let rest = rest.trim_start();
-    let (id_text, note) = match rest.find(char::is_whitespace) {
-        Some(i) => (&rest[..i], rest[i..].trim()),
-        None => (rest, ""),
-    };
+    let (id_text, note) = cut::prefix(rest, |c| !c.is_whitespace());
     let id = parse_id(id_text)?;
     if closing {
         Some(Marker::Close { id })
     } else {
         Some(Marker::Open {
             id,
-            note: note.to_string(),
+            note: note.trim().to_string(),
         })
     }
 }
@@ -350,39 +349,26 @@ fn strip_line(
     let mut rest = line;
     while !rest.is_empty() {
         if rest.starts_with('`') {
-            let ticks = rest.chars().take_while(|&c| c == '`').count();
-            let run = &rest[..ticks];
-            if let Some(close) = rest[ticks..].find(run).map(|i| i + ticks) {
-                let mut end = close + ticks;
-                while rest[end..].starts_with('`') {
-                    end += 1;
-                }
-                if rest[close..end].len() == ticks {
-                    out.push_str(&rest[..end]);
-                    rest = &rest[end..];
-                    continue;
-                }
-            }
-            out.push_str(run);
-            rest = &rest[ticks..];
+            let (code, after) = leading_code(rest);
+            out.push_str(code);
+            rest = after;
             continue;
         }
-        let Some(lt) = rest.find("<!--") else {
+        let Some((text, from_comment)) = cut::before(rest, "<!--") else {
             out.push_str(rest);
             break;
         };
-        if let Some(tick) = rest[..lt].find('`') {
-            out.push_str(&rest[..tick]);
-            rest = &rest[tick..];
+        if text.contains('`') {
+            let (text, from_code) = cut::prefix(rest, |c| c != '`');
+            out.push_str(text);
+            rest = from_code;
             continue;
         }
-        out.push_str(&rest[..lt]);
-        rest = &rest[lt..];
-        let Some(gt) = rest.find("-->") else {
-            out.push_str(rest);
+        out.push_str(text);
+        let Some((comment, after)) = cut::through(from_comment, "-->") else {
+            out.push_str(from_comment);
             break;
         };
-        let comment = &rest[..gt + 3];
         match parse_marker(comment) {
             Some(Marker::Open { id, note }) => {
                 pending
@@ -392,12 +378,12 @@ fn strip_line(
             }
             Some(Marker::Close { id }) => match pending.get_mut(&id).and_then(Vec::pop) {
                 Some((start, line, note)) => {
-                    let end = out.len();
+                    let (_, text) = cut::at(out, start);
                     marks.push(Mark {
                         id,
                         start,
-                        end: Some(end),
-                        text: out[start..end].to_string(),
+                        end: Some(out.len()),
+                        text: text.to_string(),
                         note,
                         line,
                     });
@@ -406,19 +392,31 @@ fn strip_line(
             },
             None => out.push_str(comment),
         }
-        rest = &rest[gt + 3..];
+        rest = after;
     }
+}
+
+fn leading_code(text: &str) -> (&str, &str) {
+    let (ticks, after) = cut::prefix(text, |c| c == '`');
+    if let Some((_, from_close)) = cut::before(after, ticks) {
+        let (close, after) = cut::prefix(from_close, |c| c == '`');
+        if close == ticks {
+            return cut::tail(text, after);
+        }
+    }
+    (ticks, after)
 }
 
 fn report_marks_in_fence(line: &str, line_no: usize, issues: &mut Vec<MarkIssue>) {
     let mut rest = line;
-    while let Some(lt) = rest.find("<!--") {
-        rest = &rest[lt..];
-        let Some(gt) = rest.find("-->") else { break };
-        if let Some(Marker::Open { id, .. }) = parse_marker(&rest[..gt + 3]) {
+    while let Some((_, from_comment)) = cut::before(rest, "<!--") {
+        let Some((comment, after)) = cut::through(from_comment, "-->") else {
+            break;
+        };
+        if let Some(Marker::Open { id, .. }) = parse_marker(comment) {
             issues.push(MarkIssue::InFence { id, line: line_no });
         }
-        rest = &rest[gt + 3..];
+        rest = after;
     }
 }
 
@@ -439,19 +437,16 @@ fn fence_open(line: &str) -> Option<(char, usize)> {
     if first != '`' && first != '~' {
         return None;
     }
-    let len = line.chars().take_while(|&c| c == first).count();
-    if len < 3 {
+    let (fence, info) = cut::prefix(line, |c| c == first);
+    if fence.len() < 3 || (first == '`' && info.contains('`')) {
         return None;
     }
-    if first == '`' && line[len..].contains('`') {
-        return None;
-    }
-    Some((first, len))
+    Some((first, fence.len()))
 }
 
 fn is_fence_close(line: &str, ch: char, len: usize) -> bool {
-    let run = line.chars().take_while(|&c| c == ch).count();
-    run >= len && line[run..].trim().is_empty()
+    let (run, after) = cut::prefix(line, |c| c == ch);
+    run.len() >= len && after.trim().is_empty()
 }
 
 /// Write marks into a clean body, offsets being bytes into `body`. A marker may sit a
@@ -462,15 +457,13 @@ pub fn apply(body: &str, marks: &[PlacedMark]) -> String {
     let opaque = opaque_ranges(body);
     let mut inserts: Vec<Insert> = Vec::with_capacity(marks.len() * 2);
     for (index, m) in marks.iter().enumerate() {
-        let (start, end) = (m.start.min(body.len()), m.end.min(body.len()));
-        if start > end || !body.is_char_boundary(start) || !body.is_char_boundary(end) {
+        let Some(span) = body.get(m.start.min(body.len())..m.end.min(body.len())) else {
             continue;
-        }
+        };
         // A line break at an edge would put a marker on the next block (ADR-0021#d11)
-        let is_break = |c: char| c == '\n' || c == '\r';
-        let start =
-            start + (body[start..end].len() - body[start..end].trim_start_matches(is_break).len());
-        let end = start + body[start..end].trim_end_matches(is_break).len();
+        let (breaks, span) = cut::prefix(span, is_break);
+        let start = m.start.min(body.len()) + breaks.len();
+        let end = start + span.trim_end_matches(is_break).len();
         if start == end && m.start != m.end {
             continue;
         }
@@ -495,13 +488,14 @@ pub fn apply(body: &str, marks: &[PlacedMark]) -> String {
 
     let added: usize = inserts.iter().map(|insert| insert.marker.len()).sum();
     let mut out = String::with_capacity(body.len() + added);
-    let mut cursor = 0;
+    let mut rest = body;
     for insert in inserts {
-        out.push_str(&body[cursor..insert.offset]);
+        let (before, after) = cut::at(rest, insert.offset - (body.len() - rest.len()));
+        out.push_str(before);
         out.push_str(&insert.marker);
-        cursor = insert.offset;
+        rest = after;
     }
-    out.push_str(&body[cursor..]);
+    out.push_str(rest);
     normalize_line_starts(&out)
 }
 
@@ -573,60 +567,51 @@ fn opaque_ranges(body: &str) -> Vec<Opaque> {
 }
 
 fn inline_opaque(line: &str, base: usize, out: &mut Vec<Opaque>) {
-    let bytes = line.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'`' => {
-                let ticks = line[i..].bytes().take_while(|&b| b == b'`').count();
-                let run = &line[i..i + ticks];
-                let mut search = i + ticks;
-                let mut closed = None;
-                while let Some(found) = line[search..].find(run).map(|k| k + search) {
-                    let len = line[found..].bytes().take_while(|&b| b == b'`').count();
-                    if len == ticks {
-                        closed = Some(found + ticks);
-                        break;
-                    }
-                    search = found + len;
-                }
-                match closed {
-                    Some(end) => {
-                        out.push(Opaque {
-                            start: base + i,
-                            end: base + end,
-                            block: false,
-                        });
-                        i = end;
-                    }
-                    None => i += ticks,
-                }
+    let offset = |rest: &str| base + line.len() - rest.len();
+    let mut rest = line;
+    loop {
+        let (_, opener) = cut::prefix(rest, |c| !matches!(c, '`' | '<'));
+        let (after_opener, closed) = match opener.chars().next() {
+            Some('`') => {
+                let (ticks, after) = cut::prefix(opener, |c| c == '`');
+                (after, after_closing_ticks(after, ticks))
             }
-            b'<' if line[i + 1..]
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?')) =>
-            {
-                let close = if line[i..].starts_with("<!--") {
-                    line[i..].find("-->").map(|k| i + k + 3)
-                } else {
-                    line[i..].find('>').map(|k| i + k + 1)
-                };
-                match close {
-                    Some(end) => {
-                        out.push(Opaque {
-                            start: base + i,
-                            end: base + end,
-                            block: false,
-                        });
-                        i = end;
-                    }
-                    None => i += 1,
-                }
+            Some(_) => {
+                let (_, after) = cut::at(opener, 1);
+                (after, after_tag(opener))
             }
-            _ => i += 1,
+            None => return,
+        };
+        if let Some(after) = closed {
+            out.push(Opaque {
+                start: offset(opener),
+                end: offset(after),
+                block: false,
+            });
         }
+        rest = closed.unwrap_or(after_opener);
     }
+}
+
+fn after_closing_ticks<'t>(code: &'t str, ticks: &str) -> Option<&'t str> {
+    let mut rest = code;
+    loop {
+        let (_, from_run) = cut::before(rest, ticks)?;
+        let (run, after) = cut::prefix(from_run, |c| c == '`');
+        if run == ticks {
+            return Some(after);
+        }
+        rest = after;
+    }
+}
+
+fn after_tag(text: &str) -> Option<&str> {
+    let named = text.strip_prefix('<')?;
+    if !named.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?')) {
+        return None;
+    }
+    let close = if named.starts_with("!--") { "-->" } else { ">" };
+    cut::through(text, close).map(|(_, after)| after)
 }
 
 // `<!--` at a line start would open an HTML block (ADR-0021#d11)
@@ -636,8 +621,8 @@ pub(crate) fn normalize_line_starts(body: &str) -> String {
     let mut in_fence: Option<(char, usize)> = None;
 
     for line in lines {
-        let content_only = line.trim_end_matches(['\n', '\r']);
-        let unquoted = strip_quote_prefix(content_only);
+        let (content, newline) = cut::suffix(line, is_break);
+        let unquoted = strip_quote_prefix(content);
         if let Some((ch, len)) = in_fence {
             if is_fence_close(unquoted, ch, len) {
                 in_fence = None;
@@ -651,37 +636,28 @@ pub(crate) fn normalize_line_starts(body: &str) -> String {
             continue;
         }
 
-        let prefix_len = content_prefix_len(content_only);
-        let (markers, rest) = leading_markers(&content_only[prefix_len..]);
+        let (prefix, inline) = cut::tail(content, after_content_prefix(content));
+        let (markers, rest) = leading_markers(inline);
         if markers.is_empty() {
             out.push(line.to_string());
             continue;
         }
-        let newline = &line[content_only.len()..];
-        let prefix = &content_only[..prefix_len];
-
         let continued = out.pop_if(|prev| prefix.trim().is_empty() && can_be_continued(prev));
         if let Some(prev) = continued {
-            let prev_content = prev.trim_end_matches(['\n', '\r']);
-            let prev_newline = &prev[prev_content.len()..];
-            let keep = prev_content.trim_end_matches(' ');
-            let keep = keep.strip_suffix('\\').unwrap_or(keep);
-            let tail = &prev_content[keep.len()..];
-            out.push(format!("{keep}{markers}{tail}{prev_newline}"));
+            let trimmed = prev.trim_end_matches(is_break).trim_end_matches(' ');
+            let text = trimmed.strip_suffix('\\').unwrap_or(trimmed);
+            let (text, hard_break) = cut::at(&prev, text.len());
+            out.push(format!("{text}{markers}{hard_break}"));
             out.push(format!("{prefix}{rest}{newline}"));
             continue;
         }
 
-        let skip = first_char_span(rest);
-        if skip == 0 {
+        let Some(after) = after_first_unit(rest) else {
             out.push(line.to_string());
             continue;
-        }
-        out.push(format!(
-            "{prefix}{}{markers}{}{newline}",
-            &rest[..skip],
-            &rest[skip..]
-        ));
+        };
+        let (unit, after) = cut::tail(rest, after);
+        out.push(format!("{prefix}{unit}{markers}{after}{newline}"));
     }
     out.concat()
 }
@@ -691,20 +667,24 @@ pub(crate) fn normalize_line_starts(body: &str) -> String {
 /// `W<!--c …-->elcome`, and still means `Welcome`.
 #[must_use]
 pub fn intended_start(body: &str, start: usize) -> usize {
-    if start > body.len() || !body.is_char_boundary(start) {
+    let Some((before, _)) = body.split_at_checked(start) else {
         return start;
-    }
-    let line_start = body[..start].rfind('\n').map_or(0, |i| i + 1);
-    let line = &body[line_start..];
-    let line = &line[..line.find('\n').unwrap_or(line.len())];
-    let content = line_start + content_prefix_len(line);
-    if content < start
-        && content + first_char_span(&body[content..line_start + line.len()]) == start
-    {
-        content
+    };
+    let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+    let (_, from_line) = cut::at(body, line_start);
+    let (line, _) = cut::prefix(from_line, |c| c != '\n');
+    let offset = |rest: &str| line_start + line.len() - rest.len();
+    let content = after_content_prefix(line);
+    let steps_in = after_first_unit(content).is_some_and(|after| offset(after) == start);
+    if steps_in {
+        offset(content)
     } else {
         start
     }
+}
+
+fn is_break(c: char) -> bool {
+    matches!(c, '\n' | '\r')
 }
 
 fn can_be_continued(line: &str) -> bool {
@@ -712,90 +692,73 @@ fn can_be_continued(line: &str) -> bool {
     !text.trim().is_empty() && !text.ends_with("-->")
 }
 
-fn content_prefix_len(line: &str) -> usize {
-    let mut i = 0;
-    loop {
-        let rest = &line[i..];
-        let trimmed = rest.trim_start_matches([' ', '\t']);
-        i += rest.len() - trimmed.len();
-        if let Some(after) = trimmed.strip_prefix('>') {
-            i += 1;
-            i += after.len() - after.trim_start_matches(' ').len();
-            continue;
-        }
-        let after_bullet = match trimmed.chars().next() {
-            Some('-' | '*' | '+') if trimmed[1..].starts_with(' ') => Some(&trimmed[1..]),
-            Some(c) if c.is_ascii_digit() => {
-                let digits = trimmed.chars().take_while(char::is_ascii_digit).count();
-                let after = &trimmed[digits..];
-                if (after.starts_with('.') || after.starts_with(')')) && after[1..].starts_with(' ')
-                {
-                    Some(&after[1..])
-                } else {
-                    None
-                }
-            }
-            _ => None,
-        };
-        if let Some(after) = after_bullet {
-            i += trimmed.len() - after.len();
-            let spaces = after.len() - after.trim_start_matches(' ').len();
-            i += spaces;
-            let after = &after[spaces..];
-            for boxed in ["[ ] ", "[x] ", "[X] "] {
-                if let Some(rest) = after.strip_prefix(boxed) {
-                    i += boxed.len();
-                    i += rest.len() - rest.trim_start_matches(' ').len();
-                    break;
-                }
-            }
-        }
-        return i;
+fn after_content_prefix(line: &str) -> &str {
+    let is_blank = |c: char| matches!(c, ' ' | '\t');
+    let mut rest = line.trim_start_matches(is_blank);
+    while let Some(quoted) = rest.strip_prefix('>') {
+        rest = quoted.trim_start_matches(is_blank);
     }
+    let Some(item) = after_bullet(rest) else {
+        return rest;
+    };
+    ["[ ] ", "[x] ", "[X] "]
+        .iter()
+        .find_map(|checkbox| item.strip_prefix(checkbox))
+        .map_or(item, |task| task.trim_start_matches(' '))
+}
+
+fn after_bullet(text: &str) -> Option<&str> {
+    let (number, after) = cut::prefix(text, |c| c.is_ascii_digit());
+    let after = if number.is_empty() {
+        text.strip_prefix(['-', '*', '+'])?
+    } else {
+        after.strip_prefix(['.', ')'])?
+    };
+    after
+        .starts_with(' ')
+        .then(|| after.trim_start_matches(' '))
 }
 
 fn leading_markers(s: &str) -> (String, &str) {
     let mut markers = String::new();
     let mut rest = s;
     while rest.starts_with("<!--") {
-        let Some(gt) = rest.find("-->") else { break };
-        let comment = &rest[..gt + 3];
+        let Some((comment, after)) = cut::through(rest, "-->") else {
+            break;
+        };
         if parse_marker(comment).is_none() {
             break;
         }
         markers.push_str(comment);
-        rest = &rest[gt + 3..];
+        rest = after;
     }
     (markers, rest)
 }
 
-fn first_char_span(s: &str) -> usize {
-    let delims = s.len() - s.trim_start_matches(['*', '_', '~']).len();
-    let rest = &s[delims..];
-    let Some(first) = rest.chars().next() else {
-        return 0;
-    };
-    let unit = match first {
+fn after_first_unit(text: &str) -> Option<&str> {
+    let unit = text.trim_start_matches(['*', '_', '~']);
+    let mut chars = unit.chars();
+    let first = chars.next()?;
+    let after_first = chars.as_str();
+    let after = match first {
         '`' => {
-            let ticks = rest.chars().take_while(|&c| c == '`').count();
-            let run = &rest[..ticks];
-            match rest[ticks..].find(run) {
-                Some(i) => i + 2 * ticks,
-                None => ticks,
-            }
+            let (ticks, after) = cut::prefix(unit, |c| c == '`');
+            cut::through(after, ticks).map_or(after, |(_, after)| after)
         }
-        '!' if rest[1..].starts_with('[') => balanced_link(rest).unwrap_or(1),
-        '<' => rest.find('>').map_or(1, |i| i + 1),
-        '\\' => 1 + rest[1..].chars().next().map_or(0, char::len_utf8),
-        c => c.len_utf8(),
+        '!' if after_first.starts_with('[') => after_link(unit).unwrap_or(after_first),
+        '<' => cut::through(unit, ">").map_or(after_first, |(_, after)| after),
+        '\\' => {
+            chars.next();
+            chars.as_str()
+        }
+        _ => after_first,
     };
-    delims + unit
+    Some(after)
 }
 
-fn balanced_link(s: &str) -> Option<usize> {
-    let close = s.find("](")?;
-    let end = s[close..].find(')')? + close + 1;
-    Some(end)
+fn after_link(text: &str) -> Option<&str> {
+    let (_, from_destination) = cut::before(text, "](")?;
+    cut::through(from_destination, ")").map(|(_, after)| after)
 }
 
 pub(crate) const SENTINEL_BASE: u32 = 0xE000;
@@ -900,12 +863,7 @@ fn map_offset(from: &str, to: &str, offset: usize) -> usize {
         .diff_chars(from, to);
     let from_chars: Vec<&str> = diff.iter_old_slices().collect();
     let to_chars: Vec<&str> = diff.iter_new_slices().collect();
-    let byte_at = |chars: &[&str], n: usize| {
-        chars[..n.min(chars.len())]
-            .iter()
-            .map(|c| c.len())
-            .sum::<usize>()
-    };
+    let byte_at = |chars: &[&str], n: usize| chars.iter().take(n).map(|c| c.len()).sum::<usize>();
     let mut acc = 0;
     let mut from_idx = from_chars.len();
     for (i, c) in from_chars.iter().enumerate() {
@@ -970,8 +928,10 @@ fn map_offset(from: &str, to: &str, offset: usize) -> usize {
 
 fn nudge(text: &str, p: &PlacedMark) -> PlacedMark {
     let is_delim = |c: char| matches!(c, '*' | '_' | '~');
-    let start = text[..p.start].trim_end_matches(is_delim).len();
-    let end = text.len() - text[p.end..].trim_start_matches(is_delim).len();
+    let (before, _) = cut::at(text, p.start);
+    let (_, after) = cut::at(text, p.end);
+    let start = before.trim_end_matches(is_delim).len();
+    let end = text.len() - after.trim_start_matches(is_delim).len();
     PlacedMark {
         id: p.id.clone(),
         start,

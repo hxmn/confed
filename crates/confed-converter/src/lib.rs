@@ -14,6 +14,7 @@ pub const CONVERTER_VERSION: u32 = 20;
 
 // Only what confed-core needs is public (ADR-0021#d22)
 mod blockmap;
+mod cut;
 mod dom;
 mod error;
 mod macros;
