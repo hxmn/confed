@@ -3,10 +3,10 @@
 use crate::admin::AdminClient;
 use crate::error::{ApiError, ApiResult};
 use crate::types::{
-    Attachment, AttachmentId, BodyFormat, Capabilities, Comment, CommentActivity, CommentId,
-    CommentKind, ContentActivity, Flavor, InlineAnchor, MovePosition, NewPage, NewSpace, Page,
-    PageId, PageSummary, PageUpdate, PageVersion, Position, Probe, SearchResult, Space, SpaceId,
-    User, UserReference,
+    Attachment, AttachmentId, BodyFormat, Capabilities, Comment, CommentId, CommentKind,
+    ContentActivity, Flavor, InlineAnchor, MovePosition, NewPage, NewSpace, Page, PageId,
+    PageSummary, PageUpdate, PageVersion, Position, Probe, SearchResult, Space, SpaceId, User,
+    UserReference,
 };
 use async_trait::async_trait;
 use std::path::Path;
@@ -231,7 +231,7 @@ pub trait ConfluenceClient: Send + Sync {
         &self,
         space: &SpaceId,
         minutes: u64,
-    ) -> ApiResult<CommentActivity> {
+    ) -> ApiResult<ContentActivity> {
         let _ = (space, minutes);
         Err(ApiError::unsupported(
             self.flavor(),

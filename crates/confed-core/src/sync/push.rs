@@ -10,7 +10,7 @@ use crate::error::{ConfedError, Result};
 use crate::frontmatter::{Managed, MarkdownFile};
 use crate::state::{hash_str, now, AttachmentRecord, PageRecord, RemotePage, SyncState};
 use crate::workspace::Workspace;
-use crate::worktree::{LocalFile, PageState, PageStatus};
+use crate::worktree::{LocalFile, PageStanding, PageState};
 use crate::{attachments, comments, paths, worktree};
 use confed_api::{BodyFormat, NewPage, Page, PageId, PageUpdate};
 use confed_converter::{marks, BlockMap, ConvertOptions, MarkId, PlacedMark};
@@ -556,7 +556,7 @@ fn refuse_labels_with_spaces(ws: &Workspace, plan: &PushPlan) -> Result<()> {
 }
 
 fn held_back(
-    status: &PageStatus,
+    status: &PageStanding,
     file: Option<&LocalFile>,
     remote: Option<&RemotePage>,
 ) -> Option<BlockedPage> {
@@ -603,7 +603,7 @@ fn held_back(
 }
 
 fn plan_page(
-    status: &PageStatus,
+    status: &PageStanding,
     file: Option<&LocalFile>,
     base: Option<&PageRecord>,
     opts: &PushOptions,
@@ -641,7 +641,7 @@ fn plan_page(
 }
 
 fn changed_aspects(
-    status: &PageStatus,
+    status: &PageStanding,
     file: Option<&LocalFile>,
     base: Option<&PageRecord>,
 ) -> Vec<String> {
@@ -666,7 +666,7 @@ fn changed_aspects(
 fn plan_attachments(
     ws: &Workspace,
     opts: &PushOptions,
-    statuses: &[PageStatus],
+    statuses: &[PageStanding],
     plan: &mut PushPlan,
 ) -> Result<()> {
     for status in statuses {
@@ -760,7 +760,7 @@ fn plan_attachments(
 fn plan_comments(
     ws: &Workspace,
     opts: &PushOptions,
-    statuses: &[PageStatus],
+    statuses: &[PageStanding],
     files: &[LocalFile],
     remote: &[RemotePage],
     plan: &mut PushPlan,

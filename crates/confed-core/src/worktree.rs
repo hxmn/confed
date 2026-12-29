@@ -120,7 +120,7 @@ impl FieldChanges {
 
 /// Where one page stands, and why.
 #[derive(Clone, Debug)]
-pub struct PageStatus {
+pub struct PageStanding {
     /// The page's id on the server, `None` for a new page.
     pub page_id: Option<String>,
     /// The Markdown file's path relative to the workspace root. For a page with no file
@@ -148,7 +148,7 @@ pub struct PageStatus {
     pub comment_drafts: usize,
 }
 
-impl PageStatus {
+impl PageStanding {
     /// Whether nothing is to be done and nothing was tampered with.
     #[must_use]
     pub fn is_clean(&self) -> bool {
@@ -160,7 +160,7 @@ impl PageStatus {
 #[derive(Clone, Debug, Default)]
 pub struct Scan {
     /// The status of every page, ordered by path, pages with no file yet last.
-    pub pages: Vec<PageStatus>,
+    pub pages: Vec<PageStanding>,
     /// `.md` files that are not confed pages (no frontmatter).
     pub untracked_files: Vec<String>,
     /// Files that could not be parsed, with the reason.
@@ -170,22 +170,22 @@ pub struct Scan {
 impl Scan {
     /// Whether every page is clean and every file could be read.
     pub fn is_clean(&self) -> bool {
-        self.pages.iter().all(PageStatus::is_clean) && self.unreadable.is_empty()
+        self.pages.iter().all(PageStanding::is_clean) && self.unreadable.is_empty()
     }
 
     /// The pages in one state.
-    pub fn by_state(&self, state: PageState) -> impl Iterator<Item = &PageStatus> {
+    pub fn by_state(&self, state: PageState) -> impl Iterator<Item = &PageStanding> {
         self.pages.iter().filter(move |p| p.state == state)
     }
 
     /// The pages with a merge conflict to resolve.
-    pub fn conflicted(&self) -> impl Iterator<Item = &PageStatus> {
+    pub fn conflicted(&self) -> impl Iterator<Item = &PageStanding> {
         self.by_state(PageState::Conflicted)
     }
 
     /// The status of the page with this id.
     #[must_use]
-    pub fn find(&self, page_id: &str) -> Option<&PageStatus> {
+    pub fn find(&self, page_id: &str) -> Option<&PageStanding> {
         self.pages
             .iter()
             .find(|p| p.page_id.as_deref() == Some(page_id))
@@ -193,7 +193,7 @@ impl Scan {
 
     /// The status of the page at this path, relative to the workspace root.
     #[must_use]
-    pub fn find_path(&self, path: &str) -> Option<&PageStatus> {
+    pub fn find_path(&self, path: &str) -> Option<&PageStanding> {
         self.pages.iter().find(|p| p.path == path)
     }
 }
@@ -286,13 +286,13 @@ pub fn compute_status(
     files: &[LocalFile],
     base: &[PageRecord],
     remote: &[RemotePage],
-) -> Vec<PageStatus> {
+) -> Vec<PageStanding> {
     let base_by_id: HashMap<&str, &PageRecord> =
         base.iter().map(|p| (p.page_id.as_str(), p)).collect();
     let remote_by_id: HashMap<&str, &RemotePage> =
         remote.iter().map(|p| (p.page_id.as_str(), p)).collect();
 
-    let mut out: BTreeMap<String, PageStatus> = BTreeMap::new();
+    let mut out: BTreeMap<String, PageStanding> = BTreeMap::new();
     let mut seen_ids: HashSet<String> = HashSet::new();
 
     for local in files {
@@ -342,7 +342,7 @@ pub fn compute_status(
         let key = format!("\u{10ffff}remote:{}", record.page_id);
         out.insert(
             key,
-            PageStatus {
+            PageStanding {
                 page_id: Some(record.page_id.clone()),
                 path: planned
                     .get(&record.page_id)
@@ -365,9 +365,9 @@ pub fn compute_status(
     out.into_values().collect()
 }
 
-fn untracked_status(local: &LocalFile, remote: Option<&RemotePage>) -> PageStatus {
+fn untracked_status(local: &LocalFile, remote: Option<&RemotePage>) -> PageStanding {
     let fm = &local.file.frontmatter;
-    PageStatus {
+    PageStanding {
         page_id: fm.page_id().map(str::to_string),
         path: local.path.clone(),
         title: fm.title.clone(),
@@ -387,7 +387,11 @@ fn untracked_status(local: &LocalFile, remote: Option<&RemotePage>) -> PageStatu
     }
 }
 
-fn tracked_status(local: &LocalFile, base: &PageRecord, remote: Option<&RemotePage>) -> PageStatus {
+fn tracked_status(
+    local: &LocalFile,
+    base: &PageRecord,
+    remote: Option<&RemotePage>,
+) -> PageStanding {
     let local_dirty =
         local.content_hash != base.markdown_hash && !local.file.matches_hash(&base.markdown_hash);
     // labels change on the server without a new version of the page (SPEC-0002#s28)
@@ -411,7 +415,7 @@ fn tracked_status(local: &LocalFile, base: &PageRecord, remote: Option<&RemotePa
     };
 
     let fm = &local.file.frontmatter;
-    PageStatus {
+    PageStanding {
         page_id: Some(base.page_id.clone()),
         path: local.path.clone(),
         title: fm.title.clone(),
@@ -460,9 +464,9 @@ fn tampering(managed: &Managed, base: &PageRecord) -> Vec<Tampering> {
     frontmatter::detect_tampering(managed, &expected)
 }
 
-fn missing_status(base: &PageRecord, remote: Option<&RemotePage>) -> PageStatus {
+fn missing_status(base: &PageRecord, remote: Option<&RemotePage>) -> PageStanding {
     let gone = remote.is_some_and(|r| r.deleted);
-    PageStatus {
+    PageStanding {
         page_id: Some(base.page_id.clone()),
         path: base.local_path.clone(),
         title: base.title.clone(),

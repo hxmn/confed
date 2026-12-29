@@ -19,11 +19,11 @@ use confed_api::error::{ApiError, ApiResult};
 use confed_api::http::{Auth, Http};
 use confed_api::paginate::{collect_cursor, collect_offset, CursorPage};
 use confed_api::types::{
-    Attachment, AttachmentId, BodyFormat, Capabilities, Comment, CommentActivity, CommentId,
-    CommentKind, ContentActivity, Group, InlineAnchor, MovePosition, NewPage, NewSpace, NewUser,
-    Page, PageId, PageStatus, PageSummary, PageUpdate, PageVersion, Position, Probe,
-    RoleAssignment, RoleMode, SearchResult, Space, SpaceId, SpaceOperation, SpacePermission,
-    SpaceRole, Subject, User, UserReference, UserUpdate,
+    Attachment, AttachmentId, BodyFormat, Capabilities, Comment, CommentId, CommentKind,
+    ContentActivity, Group, InlineAnchor, MovePosition, NewPage, NewSpace, NewUser, Page, PageId,
+    PageStatus, PageSummary, PageUpdate, PageVersion, Position, Probe, RoleAssignment, RoleMode,
+    SearchResult, Space, SpaceId, SpaceOperation, SpacePermission, SpaceRole, Subject, User,
+    UserReference, UserUpdate,
 };
 use confed_api::wire::{resolve_under_base, v1};
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
@@ -727,7 +727,7 @@ impl ConfluenceClient for CloudClient {
         &self,
         space: &SpaceId,
         minutes: u64,
-    ) -> ApiResult<CommentActivity> {
+    ) -> ApiResult<ContentActivity> {
         // v2 lists comments of one page only (SPEC-0002#s12)
         let key = self.require_space_key(space, "comments").await?;
         v1::recent_comment_activity(&self.http, &key, minutes).await

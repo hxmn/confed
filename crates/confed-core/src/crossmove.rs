@@ -2583,7 +2583,7 @@ fn verify(spaces: &BTreeMap<String, Workspace>, plan: &mut MovePlan) -> Result<(
                     .pages
                     .iter()
                     .find(|s| s.page_id.as_deref() == Some(moved.page_id.as_str()))
-                    .is_some_and(worktree::PageStatus::is_clean);
+                    .is_some_and(worktree::PageStanding::is_clean);
                 if !clean {
                     plan.warnings.push(format!(
                         "{}:{} is not clean after the move",
@@ -2640,7 +2640,7 @@ pub async fn take_in_silent_changes(
             .pages
             .iter()
             .find(|s| s.page_id.as_deref() == Some(id.as_str()))
-            .is_some_and(worktree::PageStatus::is_clean);
+            .is_some_and(worktree::PageStanding::is_clean);
         if !clean {
             continue;
         }

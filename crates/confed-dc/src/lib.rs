@@ -20,10 +20,10 @@ use confed_api::error::{ApiError, ApiResult};
 use confed_api::http::{Auth, Http};
 use confed_api::paginate::{collect_offset, OffsetPage};
 use confed_api::types::{
-    Attachment, AttachmentId, BodyFormat, Capabilities, Comment, CommentActivity, CommentId,
-    CommentKind, ContentActivity, Flavor, Group, InlineAnchor, MovePosition, NewPage, NewSpace,
-    NewUser, Page, PageId, PageSummary, PageUpdate, PageVersion, Position, Probe, SearchResult,
-    Space, SpaceId, SpaceOperation, SpacePermission, Subject, User, UserReference, UserUpdate,
+    Attachment, AttachmentId, BodyFormat, Capabilities, Comment, CommentId, CommentKind,
+    ContentActivity, Flavor, Group, InlineAnchor, MovePosition, NewPage, NewSpace, NewUser, Page,
+    PageId, PageSummary, PageUpdate, PageVersion, Position, Probe, SearchResult, Space, SpaceId,
+    SpaceOperation, SpacePermission, Subject, User, UserReference, UserUpdate,
 };
 use confed_api::wire::{resolve_under_base, v1, Id};
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
@@ -962,7 +962,7 @@ impl ConfluenceClient for DcClient {
         &self,
         space: &SpaceId,
         minutes: u64,
-    ) -> ApiResult<CommentActivity> {
+    ) -> ApiResult<ContentActivity> {
         v1::recent_comment_activity(&self.http, &space.key, minutes).await
     }
 

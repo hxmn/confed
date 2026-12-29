@@ -19,7 +19,7 @@ use crate::merge::{RemoteLabel, ScalarMerge};
 use crate::paths::Placement;
 use crate::state::{hash_str, now, CommentRecord, PageRecord, RemotePage, SyncState};
 use crate::workspace::Workspace;
-use crate::worktree::{LocalFile, PageState, PageStatus};
+use crate::worktree::{LocalFile, PageStanding, PageState};
 use crate::{attachments, comments, merge, paths, worktree};
 use confed_api::PageId;
 use confed_converter::{marks, BlockMap};
@@ -96,7 +96,7 @@ pub struct PullOutcome {
     /// Pages removed here because the server no longer has them.
     pub deleted: Vec<PageChange>,
     /// Pages whose file moved after a rename or move on the server.
-    pub moved: Vec<MovedPage>,
+    pub moved: Vec<RefiledPage>,
     /// Pages left untouched because writing would have destroyed local work.
     pub skipped_dirty: Vec<BlockedPage>,
     /// Pages whose local changes `--reset` or `--force` discarded.
@@ -164,7 +164,7 @@ pub struct ParentRef {
 
 /// A page whose file moved within the workspace.
 #[derive(Clone, Debug, Serialize)]
-pub struct MovedPage {
+pub struct RefiledPage {
     /// The page's id.
     pub page_id: String,
     /// The path it had.
@@ -228,7 +228,7 @@ pub(super) struct PullView<'a> {
     pub(super) render: &'a Rendering,
     pub(super) files_by_id: HashMap<&'a str, &'a LocalFile>,
     pub(super) base_by_id: HashMap<&'a str, &'a PageRecord>,
-    pub(super) status_by_id: HashMap<&'a str, &'a PageStatus>,
+    pub(super) status_by_id: HashMap<&'a str, &'a PageStanding>,
     pub(super) claimed: Vec<&'a str>,
     pub(super) claimed_sidecars: Vec<&'a str>,
     pub(super) insist: bool,
@@ -239,7 +239,7 @@ impl<'a> PullView<'a> {
         files: &'a [LocalFile],
         base: &'a [PageRecord],
         remote: &'a [RemotePage],
-        statuses: &'a [PageStatus],
+        statuses: &'a [PageStanding],
         placements: &'a HashMap<String, Placement>,
         render: &'a Rendering,
         opts: &PullOptions,
@@ -400,7 +400,7 @@ fn by_current_paths(
 
 pub(super) fn decide_pull(
     remote: &RemotePage,
-    status: Option<&PageStatus>,
+    status: Option<&PageStanding>,
     base: Option<&PageRecord>,
     opts: &PullOptions,
     stale_rendering: bool,
@@ -922,7 +922,7 @@ impl SyncEngine {
 
         // Removed now: two files naming one page must not outlive an interrupt (ADR-0021#d89)
         if let Some(old) = moved_from {
-            outcome.moved.push(MovedPage {
+            outcome.moved.push(RefiledPage {
                 page_id: remote_page.page_id.clone(),
                 from: old.to_string(),
                 to: placement.path.clone(),
@@ -1985,7 +1985,7 @@ mod tests {
             fetched_at: now(),
             deleted: true,
         };
-        let status = PageStatus {
+        let status = PageStanding {
             page_id: Some("1".into()),
             path: "T.md".into(),
             title: "T".into(),
@@ -2034,7 +2034,7 @@ mod tests {
             fetched_at: now(),
             deleted: false,
         };
-        let status = PageStatus {
+        let status = PageStanding {
             page_id: Some("1".into()),
             path: "T.md".into(),
             title: "T".into(),
@@ -2099,7 +2099,7 @@ mod tests {
             fetched_at: now(),
             deleted: false,
         };
-        let status = PageStatus {
+        let status = PageStanding {
             page_id: Some("1".into()),
             path: "T.md".into(),
             title: "T".into(),

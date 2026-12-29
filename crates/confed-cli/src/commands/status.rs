@@ -4,7 +4,7 @@ use crate::cli::StatusArgs;
 use crate::context::Context;
 use crate::output::{plural, Output};
 use confed_core::error::{ExitCode, Result};
-use confed_core::worktree::{self, PageState, PageStatus, Scan};
+use confed_core::worktree::{self, PageStanding, PageState, Scan};
 use serde::Serialize;
 use serde_json::json;
 use std::fmt::Write;
@@ -40,7 +40,7 @@ fn is_zero(n: &usize) -> bool {
     *n == 0
 }
 
-fn comment_counts(ws: &confed_core::workspace::Workspace, page: &PageStatus) -> (usize, usize) {
+fn comment_counts(ws: &confed_core::workspace::Workspace, page: &PageStanding) -> (usize, usize) {
     let mut drafts = page.comment_drafts;
     let mut orphaned = 0;
     let Some(page_id) = &page.page_id else {
@@ -68,7 +68,7 @@ fn comment_counts(ws: &confed_core::workspace::Workspace, page: &PageStatus) -> 
     (drafts, orphaned)
 }
 
-fn attachment_count(ws: &confed_core::workspace::Workspace, page: &PageStatus) -> usize {
+fn attachment_count(ws: &confed_core::workspace::Workspace, page: &PageStanding) -> usize {
     let (Some(page_id), false) = (&page.page_id, page.path.is_empty()) else {
         return 0;
     };
@@ -120,7 +120,7 @@ fn render(ctx: &Context, args: &StatusArgs, scan: &Scan) -> Result<Output> {
     let last_fetch = ws.state().get_meta("last_fetch_at")?;
 
     let attachments: Vec<usize> = scan.pages.iter().map(|p| attachment_count(ws, p)).collect();
-    let interesting: Vec<&PageStatus> = scan
+    let interesting: Vec<&PageStanding> = scan
         .pages
         .iter()
         .zip(&attachments)
@@ -353,7 +353,7 @@ fn render_long(
 
     let mut any = false;
     for (state, heading, paint) in sections {
-        let pages: Vec<&PageStatus> = scan.pages.iter().filter(|p| p.state == state).collect();
+        let pages: Vec<&PageStanding> = scan.pages.iter().filter(|p| p.state == state).collect();
         if pages.is_empty() {
             continue;
         }
@@ -373,7 +373,7 @@ fn render_long(
         }
     }
 
-    let moved: Vec<&PageStatus> = scan
+    let moved: Vec<&PageStanding> = scan
         .pages
         .iter()
         .filter(|p| p.state == PageState::Unchanged && p.moved_from.is_some())
@@ -399,7 +399,7 @@ fn render_long(
         );
     }
 
-    let tampered: Vec<&PageStatus> = scan
+    let tampered: Vec<&PageStanding> = scan
         .pages
         .iter()
         .filter(|p| !p.tampering.is_empty())
@@ -422,7 +422,7 @@ fn render_long(
         );
     }
 
-    let with_drafts: Vec<(&PageStatus, usize)> = scan
+    let with_drafts: Vec<(&PageStanding, usize)> = scan
         .pages
         .iter()
         .zip(counts)
@@ -441,7 +441,7 @@ fn render_long(
             );
         }
     }
-    let with_files: Vec<(&PageStatus, usize)> = scan
+    let with_files: Vec<(&PageStanding, usize)> = scan
         .pages
         .iter()
         .zip(attachments)
@@ -460,7 +460,7 @@ fn render_long(
             );
         }
     }
-    let with_orphans: Vec<(&PageStatus, usize)> = scan
+    let with_orphans: Vec<(&PageStanding, usize)> = scan
         .pages
         .iter()
         .zip(counts)
@@ -529,7 +529,7 @@ fn render_long(
     out
 }
 
-fn display_path(page: &PageStatus) -> String {
+fn display_path(page: &PageStanding) -> String {
     if page.path.is_empty() {
         format!("{} (not yet written)", page.title)
     } else {

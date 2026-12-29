@@ -3,10 +3,10 @@
 use crate::client::ConfluenceClient;
 use crate::error::{ApiError, ApiResult};
 use crate::types::{
-    Attachment, AttachmentId, BodyFormat, Capabilities, Comment, CommentActivity, CommentId,
-    CommentKind, ContentActivity, Flavor, InlineAnchor, MovePosition, NewPage, Page, PageId,
-    PageStatus, PageSummary, PageUpdate, PageVersion, Position, Probe, SearchResult, Space,
-    SpaceId, User, UserReference,
+    Attachment, AttachmentId, BodyFormat, Capabilities, Comment, CommentId, CommentKind,
+    ContentActivity, Flavor, InlineAnchor, MovePosition, NewPage, Page, PageId, PageStatus,
+    PageSummary, PageUpdate, PageVersion, Position, Probe, SearchResult, Space, SpaceId, User,
+    UserReference,
 };
 use async_trait::async_trait;
 use std::collections::HashMap;
@@ -1602,7 +1602,7 @@ impl ConfluenceClient for MockClient {
         &self,
         _space: &SpaceId,
         minutes: u64,
-    ) -> ApiResult<CommentActivity> {
+    ) -> ApiResult<ContentActivity> {
         let state = self.lock();
         if state.comment_search_down {
             return Err(ApiError::Server {
@@ -1611,7 +1611,7 @@ impl ConfluenceClient for MockClient {
             });
         }
         if state.comment_search_overflows {
-            return Ok(CommentActivity::Unbounded);
+            return Ok(ContentActivity::Unbounded);
         }
         let since = SystemTime::now() - Duration::from_secs(minutes * 60);
         let mut pages: Vec<PageId> = Vec::new();
@@ -1624,7 +1624,7 @@ impl ConfluenceClient for MockClient {
                 pages.push(comment.page_id.clone());
             }
         }
-        Ok(CommentActivity::Pages(pages))
+        Ok(ContentActivity::Pages(pages))
     }
 
     async fn add_footer_comment(

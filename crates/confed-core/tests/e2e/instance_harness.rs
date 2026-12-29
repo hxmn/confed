@@ -3,7 +3,7 @@ use confed_core::crossmove::{self, MovePlan, MoveRequest, OnConflict, SpaceRef};
 use confed_core::instance::{Instance, Step};
 use confed_core::sync::{PullOptions, SyncEngine};
 use confed_core::workspace::Workspace;
-use confed_core::worktree::{self, PageStatus};
+use confed_core::worktree::{self, PageStanding};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
@@ -103,7 +103,7 @@ impl Harness {
 
     pub(crate) fn clean(&self, key: &str) -> Result<bool> {
         let scan = worktree::scan(self.space(key)?)?;
-        Ok(scan.pages.iter().all(PageStatus::is_clean))
+        Ok(scan.pages.iter().all(PageStanding::is_clean))
     }
 }
 

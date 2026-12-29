@@ -505,9 +505,6 @@ pub enum ContentActivity {
     Unbounded,
 }
 
-/// [`ContentActivity`], by its earlier name.
-pub type CommentActivity = ContentActivity;
-
 /// One version in a page's history.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PageVersion {

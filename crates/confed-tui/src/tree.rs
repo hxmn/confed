@@ -232,10 +232,10 @@ pub fn badge(state: PageState) -> char {
 pub(crate) mod fixtures {
     use super::*;
     use confed_core::state::{now, SyncState};
-    use confed_core::worktree::{FieldChanges, PageStatus};
+    use confed_core::worktree::{FieldChanges, PageStanding};
 
-    pub fn status(id: &str, path: &str, title: &str, state: PageState) -> PageStatus {
-        PageStatus {
+    pub fn status(id: &str, path: &str, title: &str, state: PageState) -> PageStanding {
+        PageStanding {
             page_id: Some(id.to_string()),
             path: path.to_string(),
             title: title.to_string(),
@@ -280,14 +280,14 @@ pub(crate) mod fixtures {
         }
     }
 
-    pub fn draft(path: &str, title: &str) -> PageStatus {
-        PageStatus {
+    pub fn draft(path: &str, title: &str) -> PageStanding {
+        PageStanding {
             page_id: None,
             ..status("draft", path, title, PageState::LocalNew)
         }
     }
 
-    pub fn scan_of(pages: Vec<PageStatus>) -> Scan {
+    pub fn scan_of(pages: Vec<PageStanding>) -> Scan {
         Scan {
             pages,
             ..Default::default()

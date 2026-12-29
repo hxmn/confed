@@ -4,7 +4,7 @@ use confed_core::sync::{
     COMMENTS_CHECKED_AT_KEY,
 };
 use confed_core::workspace::Workspace;
-use confed_core::worktree::{self, PageState, PageStatus};
+use confed_core::worktree::{self, PageStanding, PageState};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -66,7 +66,7 @@ impl Harness {
         self.write(relative, &content)
     }
 
-    fn page_status(&self, page_id: &str) -> Result<PageStatus> {
+    fn page_status(&self, page_id: &str) -> Result<PageStanding> {
         worktree::scan(&self.ws)?
             .find(page_id)
             .cloned()

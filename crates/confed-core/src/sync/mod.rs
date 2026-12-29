@@ -9,7 +9,7 @@
 //!    page whose base version is stale or whose merge is unresolved.
 
 use crate::progress::{self, ProgressRef};
-use crate::worktree::PageStatus;
+use crate::worktree::PageStanding;
 use confed_api::{ConfluenceClient, SpaceId};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -43,8 +43,8 @@ pub struct SyncEngine {
 
 /// A scan's pages grouped by state name, for reporting.
 #[must_use]
-pub fn group_by_state(statuses: &[PageStatus]) -> BTreeMap<&'static str, Vec<&PageStatus>> {
-    let mut out: BTreeMap<&'static str, Vec<&PageStatus>> = BTreeMap::new();
+pub fn group_by_state(statuses: &[PageStanding]) -> BTreeMap<&'static str, Vec<&PageStanding>> {
+    let mut out: BTreeMap<&'static str, Vec<&PageStanding>> = BTreeMap::new();
     for status in statuses {
         out.entry(status.state.as_str()).or_default().push(status);
     }

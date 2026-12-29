@@ -1,5 +1,5 @@
 use crate::instance::client;
-use confed_api::{ApiError, CommentActivity, ConfluenceClient, ContentActivity, PageId, SpaceId};
+use confed_api::{ApiError, ConfluenceClient, ContentActivity, PageId, SpaceId};
 use serde_json::json;
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
@@ -59,7 +59,7 @@ async fn recent_comment_activity_names_the_pages_commented_on() {
         .unwrap();
     assert_eq!(
         activity,
-        CommentActivity::Pages(vec![PageId::new("1001"), PageId::new("1002")])
+        ContentActivity::Pages(vec![PageId::new("1001"), PageId::new("1002")])
     );
 }
 
@@ -111,7 +111,7 @@ async fn a_comment_that_cannot_be_placed_means_any_page_may_have_changed() {
         .await;
     assert_eq!(
         c.recent_comment_activity(&space, 90).await.unwrap(),
-        CommentActivity::Unbounded
+        ContentActivity::Unbounded
     );
     drop(unplaced);
 
@@ -122,7 +122,7 @@ async fn a_comment_that_cannot_be_placed_means_any_page_may_have_changed() {
         .await;
     assert_eq!(
         c.recent_comment_activity(&space, 90).await.unwrap(),
-        CommentActivity::Pages(vec![])
+        ContentActivity::Pages(vec![])
     );
 }
 
@@ -160,7 +160,7 @@ async fn more_comment_changes_than_can_be_listed_are_reported_as_such() {
         .recent_comment_activity(&SpaceId::from_key("DOCS"), 90)
         .await
         .unwrap();
-    assert_eq!(activity, CommentActivity::Unbounded);
+    assert_eq!(activity, ContentActivity::Unbounded);
 }
 
 fn attachment_hit(id: &str, file: &str, container: Option<(&str, &str)>) -> serde_json::Value {

@@ -1,5 +1,5 @@
 use crate::site::{client, mount_space_lookup};
-use confed_api::{CommentActivity, ConfluenceClient, ContentActivity, PageId, SpaceId};
+use confed_api::{ConfluenceClient, ContentActivity, PageId, SpaceId};
 use serde_json::json;
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -40,7 +40,7 @@ async fn recent_comment_activity_searches_the_space_by_key() {
         },
     ] {
         let activity = c.recent_comment_activity(&space, 20).await.unwrap();
-        assert_eq!(activity, CommentActivity::Pages(vec![PageId::new("1001")]));
+        assert_eq!(activity, ContentActivity::Pages(vec![PageId::new("1001")]));
     }
 }
 
