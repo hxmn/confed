@@ -50,17 +50,17 @@ pub use pull::*;
 pub use push::*;
 use sidecar::*;
 
+/// Fetches, pulls and pushes one space through one client. Holds no workspace: each call takes
+/// the one to work on.
 pub struct SyncEngine {
     client: Arc<dyn ConfluenceClient>,
     space: SpaceId,
     concurrency: usize,
     progress: ProgressRef,
-    /// What a run has to tell its caller from deep inside, such as a body
-    /// regenerated whole; drained into the outcome's warnings.
     notes: std::sync::Mutex<Vec<String>>,
 }
 
-/// Group a scan's pages by state, for reporting.
+/// A scan's pages grouped by state name, for reporting.
 pub fn group_by_state(statuses: &[PageStatus]) -> BTreeMap<&'static str, Vec<&PageStatus>> {
     let mut out: BTreeMap<&'static str, Vec<&PageStatus>> = BTreeMap::new();
     for status in statuses {
@@ -70,6 +70,8 @@ pub fn group_by_state(statuses: &[PageStatus]) -> BTreeMap<&'static str, Vec<&Pa
 }
 
 impl SyncEngine {
+    /// An engine for `space`. `concurrency` is how many requests run at once; 0 takes what the
+    /// server is known to bear.
     pub fn new(client: Arc<dyn ConfluenceClient>, space: SpaceId, concurrency: usize) -> Self {
         let concurrency = if concurrency == 0 {
             client.capabilities().max_request_concurrency
@@ -85,12 +87,13 @@ impl SyncEngine {
         }
     }
 
-    /// Report what the engine is doing. Without this, progress is discarded.
+    /// Reports progress to `progress`; without this, it is discarded.
     pub fn with_progress(mut self, progress: ProgressRef) -> Self {
         self.progress = progress;
         self
     }
 
+    /// The client the engine talks to the server through.
     pub fn client(&self) -> &Arc<dyn ConfluenceClient> {
         &self.client
     }

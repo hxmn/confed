@@ -1,9 +1,6 @@
-//! Writing files: atomically, tidily, and only where a scope says.
-
 use super::*;
 
-/// Remove `dir` and each parent above it while they are empty, stopping at the
-/// workspace root: a page's children folder goes with its last child.
+/// Removes `dir` and each parent above it while they are empty, stopping at the workspace root.
 pub fn prune_empty_dirs(root: &Path, dir: &Path) {
     let mut current = dir.to_path_buf();
     while current.starts_with(root) && current != root {
@@ -20,13 +17,12 @@ pub fn prune_empty_dirs(root: &Path, dir: &Path) {
     }
 }
 
-/// Does a scope argument select the page file at `path`?
+/// Whether a scope argument selects the page file at `path`.
 ///
-/// A pattern with `*`, `?`, `[` or `{` is a glob: `*` within a segment, `**`
-/// across them. Anything else names a page or a folder, and selects it with
-/// everything beneath: `Handbook`, `Handbook/` and `Handbook.md` all select
-/// `Handbook.md` and `Handbook/…`. `.` (or an empty argument, which is what
-/// `.` becomes at the workspace root) selects every page.
+/// A pattern with `*`, `?`, `[` or `{` is a glob: `*` within a segment, `**` across them.
+/// Anything else names a page or a folder, and selects it with everything beneath: `Handbook`,
+/// `Handbook/` and `Handbook.md` all select `Handbook.md` and `Handbook/…`. `.` and an empty
+/// argument select every page.
 pub fn path_matches(pattern: &str, path: &str) -> bool {
     if pattern == path {
         return true;
@@ -42,9 +38,8 @@ pub fn path_matches(pattern: &str, path: &str) -> bool {
     path == format!("{stem}.md") || path.starts_with(&format!("{stem}/"))
 }
 
-/// The scope arguments that select none of `pages` (page id, file path):
-/// a typo, or a folder with no page in it. Each command that takes a scope
-/// refuses them rather than doing nothing without a word.
+/// The scope arguments that select none of `pages` (page id, file path). A command that takes a
+/// scope refuses them rather than silently doing nothing.
 pub fn unmatched_scope<'a, 'p>(
     scope: &'a [String],
     pages: impl IntoIterator<Item = (&'p str, &'p str)> + Clone,
@@ -74,13 +69,6 @@ pub fn no_page_matches(unmatched: &[&str]) -> ConfedError {
     )
 }
 
-/// What goes in a `storage.xml` sidecar: the page's markup, laid out across
-/// lines and newline-terminated.
-///
-/// The file exists to be read and diffed, and Confluence ships a page body as a
-/// single line thousands of bytes long. Formatting only moves whitespace between
-/// block-level siblings — see [`confed_converter::pretty`] — and nothing reads the
-/// file back, so the sidecar stays a faithful copy of what the server has.
 pub(super) fn storage_file_text(storage: &str) -> String {
     let body = confed_converter::pretty::format(storage);
     if body.is_empty() {
@@ -89,7 +77,12 @@ pub(super) fn storage_file_text(storage: &str) -> String {
     format!("{body}\n")
 }
 
-/// Write via a temp file + rename so an interrupted write never truncates a page.
+/// Replaces the file at `path` with `content`, creating its directories. An interrupted write
+/// leaves the old file or the new one, never part of either.
+///
+/// # Errors
+///
+/// A directory cannot be created, or the file cannot be written or renamed into place.
 pub fn write_atomic(path: &Path, content: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
@@ -99,9 +92,7 @@ pub fn write_atomic(path: &Path, content: &str) -> Result<()> {
         "{}.confed-tmp",
         path.extension().and_then(|e| e.to_str()).unwrap_or("")
     ));
-    // Written and synced before it takes the file's place: a crash after the
-    // rename must find the new content, not an empty file the rename made
-    // visible before its data reached the disk.
+    // Synced first: a rename can reach the disk before the data does (ADR-0021#d79)
     let written = (|| {
         use std::io::Write;
         let mut file = std::fs::File::create(&tmp)?;
@@ -123,9 +114,8 @@ pub fn write_atomic(path: &Path, content: &str) -> Result<()> {
     Ok(())
 }
 
-/// Make a rename into `dir` durable. Best effort: Windows cannot open a
-/// directory to sync it, and a filesystem that does not support it has
-/// nothing to sync.
+/// Makes a rename into `dir` survive a crash, where the system can: best effort, and nothing on
+/// Windows.
 pub fn sync_dir(dir: Option<&Path>) {
     #[cfg(unix)]
     if let Some(dir) = dir.filter(|d| !d.as_os_str().is_empty()) {
@@ -155,8 +145,6 @@ mod tests {
         );
     }
 
-    /// A rename that fails — here the target is a directory — leaves no
-    /// temp file beside it for a scan to find.
     #[test]
     fn a_failed_write_leaves_nothing_behind() {
         let dir = tempfile::tempdir().unwrap();

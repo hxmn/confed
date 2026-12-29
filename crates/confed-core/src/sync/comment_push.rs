@@ -1,11 +1,11 @@
-//! Comment work in a push: drafts posted, replies, resolves and edits, and
-//! the selection an inline comment is anchored to.
-
 use super::*;
 
-/// Inline-comment markers in a page's base copy that no comment confed knows
-/// claims, as `(ref, text)` — usually left by deleted comments, which Data
-/// Center does not unwrap.
+/// Inline-comment markers in a page's base that belong to no comment confed knows, as `(ref,
+/// text)`. Usually left by deleted comments, which Data Center does not unwrap.
+///
+/// # Errors
+///
+/// The state database cannot be read, or the page's storage is not readable markup.
 pub fn orphan_markers(ws: &Workspace, page_id: &str) -> Result<Vec<(String, String)>> {
     let Some(page) = ws.state().get_page(page_id)? else {
         return Ok(Vec::new());
@@ -26,7 +26,6 @@ pub fn orphan_markers(ws: &Workspace, page_id: &str) -> Result<Vec<(String, Stri
     )
 }
 
-/// The root of the thread `comment` is in.
 pub(super) fn thread_root(
     ws: &Workspace,
     page_id: &str,
@@ -47,7 +46,6 @@ pub(super) fn thread_root(
     Ok(confed_api::CommentId::new(current))
 }
 
-/// A comment confed knows, and the page it is on.
 pub(super) fn find_comment(
     ws: &Workspace,
     comment_id: &str,
@@ -76,8 +74,8 @@ pub(super) fn comment_kind(record: &CommentRecord) -> confed_api::CommentKind {
     }
 }
 
-/// Comment work a page has not sent yet: `new` marks in its file, drafts and
-/// resolve requests in its sidecar.
+/// How much comment work a page has not sent yet: `new` marks in its file, drafts and resolve
+/// requests in its `comments.md`. Files that cannot be read count as none.
 pub fn pending_comment_work(ws: &Workspace, page_path: &str) -> usize {
     let body = std::fs::read_to_string(ws.absolute(page_path))
         .ok()
@@ -93,9 +91,6 @@ pub fn pending_comment_work(ws: &Workspace, page_path: &str) -> usize {
     body + sidecar
 }
 
-/// Whether a page's sidecar already shows the comments in the state. What a
-/// dry run goes by: the answer [`SyncEngine::write_comments_sidecar`] would
-/// give, without writing anything.
 pub(super) fn sidecar_is_current(ws: &Workspace, page_id: &str, page_path: &str) -> Result<bool> {
     let records = ws.state().page_comments(page_id)?;
     let existing = std::fs::read_to_string(
@@ -108,7 +103,6 @@ pub(super) fn sidecar_is_current(ws: &Workspace, page_id: &str, page_path: &str)
     Ok(comments::is_current(&existing, &records))
 }
 
-/// The page file's stripped body, if it can be read.
 pub(super) fn local_body(ws: &Workspace, path: &str) -> Option<String> {
     let content = std::fs::read_to_string(ws.absolute(path)).ok()?;
     crate::frontmatter::parse(&content, path)
@@ -116,8 +110,6 @@ pub(super) fn local_body(ws: &Workspace, path: &str) -> Option<String> {
         .map(|f| f.body)
 }
 
-/// How many times `text` occurs in the server's page text — counted with
-/// non-breaking spaces as plain ones when `fold` (Cloud).
 pub(super) fn server_occurrences(storage: &str, text: &str, fold: bool) -> usize {
     let select = if fold {
         confed_converter::selection::select_spaces_folded
@@ -131,11 +123,15 @@ pub(super) fn server_occurrences(storage: &str, text: &str, fold: bool) -> usize
     }
 }
 
-/// Where `text` sits in the server's copy of a page, as a create request must
-/// state it — or why it cannot be commented on.
+/// Where `text` sits in the server's copy of a page, as a request to create an inline comment
+/// must state it. `occurrence` counts from 1; `local` is the page file's body, to tell an
+/// unpushed edit from a typo.
 ///
-/// `local` is the page file's body: text that is in the file but not on the
-/// server is an unpushed edit, which is the user's to push, not a typo.
+/// # Errors
+///
+/// The text is in `local` but not on the server (push first), is not on the page at all or only
+/// inside a macro, or occurs more than once with no `occurrence` given, or fewer times than it
+/// says; or `storage` is not readable markup.
 pub fn server_selection(
     storage: &str,
     text: &str,
@@ -146,9 +142,7 @@ pub fn server_selection(
     selection_on(storage, text, occurrence, local, path, false)
 }
 
-/// [`server_selection`] as the server it goes to counts: Cloud (`fold`) reads
-/// a non-breaking space as a plain one and refuses a selection holding one;
-/// Data Center keeps it.
+// Cloud counts and refuses non-breaking spaces unlike Data Center (SPEC-0002#s37)
 pub(super) fn selection_on(
     storage: &str,
     text: &str,
@@ -179,8 +173,8 @@ pub(super) fn selection_on(
     }
 }
 
-/// The exit a selection problem deserves: 6 for text that is not there, 2 for
-/// a request that has to say more.
+/// The error a selection problem deserves: exit 6 for text that is not there, exit 2 for a
+/// request that has to say more.
 pub fn selection_error(
     e: confed_converter::selection::SelectionError,
     text: &str,
@@ -218,9 +212,6 @@ pub fn selection_error(
 }
 
 impl SyncEngine {
-    /// The inline comment a lost post of a body draft left on the page: a
-    /// thread root on the same text with the same body, not one this workspace
-    /// already knows.
     async fn find_lost_inline(
         &self,
         ws: &Workspace,
@@ -247,7 +238,6 @@ impl SyncEngine {
         }))
     }
 
-    /// Give a posted body draft its comment's id in the file.
     fn name_draft(
         &self,
         ws: &Workspace,
@@ -268,8 +258,6 @@ impl SyncEngine {
         rewrite_body(abs, content, &file.marked_body())
     }
 
-    /// The comment a lost post left on the page: same parent, same body, and
-    /// not one this workspace already knows.
     async fn find_lost_comment(
         &self,
         ws: &Workspace,
@@ -291,8 +279,7 @@ impl SyncEngine {
         }))
     }
 
-    /// Post one page's comment drafts and resolve requests, rewriting its
-    /// sidecar after each so a failure part-way posts nothing twice.
+    // The sidecar is rewritten after each post, so a failure posts nothing twice (ADR-0021#d97)
     async fn push_page_comments(
         &self,
         ws: &mut Workspace,
@@ -308,10 +295,7 @@ impl SyncEngine {
                 &draft.body,
                 &comment_convert_options(ws, &record.local_path)?,
             )?;
-            // A post whose answer was lost may have reached the server: the
-            // attempt is journaled first, and a draft whose attempt is on record
-            // is looked for on the page before it is posted again — as a page
-            // create is.
+            // An earlier attempt on record may have reached the server (ADR-0021#d97)
             let journal = format!(
                 "pending_comment:{}:{}",
                 record.page_id,
@@ -372,8 +356,7 @@ impl SyncEngine {
                         })
                     });
                     let posted = match &parent {
-                        // Inline threads are one level deep: a reply to a
-                        // reply goes to the thread, as the web UI does it.
+                        // Inline threads are one level deep, as in the web UI (SPEC-0002#s39)
                         Some(parent) if parent_is_inline => {
                             let root = thread_root(ws, &record.page_id, parent)?;
                             self.client
@@ -396,8 +379,6 @@ impl SyncEngine {
             } else {
                 work.added.push(posted.id.0);
             }
-            // Posted: out of the sidecar now, so a failure later in this
-            // push cannot post it twice on the retry.
             ws.state().delete_meta(&journal)?;
             sidecar.comments.remove(index);
             self.rewrite_sidecar(ws, record, path, sidecar)?;
@@ -426,7 +407,6 @@ impl SyncEngine {
             sidecar.resolve_requests.remove(0);
             self.rewrite_sidecar(ws, record, path, sidecar)?;
         }
-        // The resolved threads' marks leave the body.
         sync_marks(ws, &record.page_id, &record.local_path)?;
         Ok(())
     }
@@ -457,8 +437,7 @@ impl SyncEngine {
                 continue;
             }
 
-            // One page's failure is reported with the others', not raised:
-            // what this push already sent must still reach the caller.
+            // What this push already sent must still reach the caller (ADR-0021#d84)
             if let Err(e) = self
                 .push_page_comments(ws, &record, &page_id, &path, &mut sidecar, &mut work)
                 .await
@@ -472,9 +451,7 @@ impl SyncEngine {
             }
         }
 
-        // Page files confed does not track (a page removed with `confed rm`
-        // and the file put back, say) are not posted to — but their comment
-        // work is reported, not dropped: the dry run lists it too.
+        // Drafts on files confed does not track are reported, not dropped (ADR-0021#d94)
         let (files, _) = worktree::read_working_files(ws)?;
         for local in &files {
             let Some(page_id) = local.file.frontmatter.page_id() else {
@@ -524,7 +501,6 @@ impl SyncEngine {
             });
         }
 
-        // Drafts written into page bodies as `new` marks.
         for record in ws.state().all_pages()? {
             if work.failed.iter().any(|f| f.page_id == record.page_id)
                 || !opts.covers(&record.page_id, &record.local_path)
@@ -548,8 +524,6 @@ impl SyncEngine {
         Ok(work)
     }
 
-    /// What `--show-storage` reports: the storage each planned page body and
-    /// each queued comment would be sent as, built exactly as push builds it.
     pub(super) fn storage_previews(
         &self,
         ws: &Workspace,
@@ -637,8 +611,6 @@ impl SyncEngine {
         Ok(out)
     }
 
-    /// A page that has comment work but no longer exists on the server: a
-    /// failure that says so, rather than whatever the comment endpoint answers.
     pub(super) async fn page_gone(&self, record: &PageRecord) -> Result<Option<FailedPage>> {
         match self
             .client
@@ -656,7 +628,12 @@ impl SyncEngine {
         }
     }
 
-    /// Replace a posted comment's body on the server, then here.
+    /// Replaces a posted comment's body on the server, then here.
+    ///
+    /// # Errors
+    ///
+    /// The comment is not known here, the server refuses the change, or the state database or a
+    /// comment file cannot be written.
     pub async fn edit_comment(
         &self,
         ws: &mut Workspace,
@@ -681,10 +658,14 @@ impl SyncEngine {
         self.refresh_comment_files(ws, &page)
     }
 
-    /// Delete a posted comment, with its replies, on the server, then here.
-    /// An inline comment's marker may stay in the page on Data Center; `comment
-    /// list` reports such markers as `orphan_markers`.
-    /// Returns the ids of the replies that went with it.
+    /// Deletes a posted comment and its replies on the server, then here, and returns the ids
+    /// of the replies. Data Center may leave an inline comment's marker in the page; see
+    /// [`orphan_markers`].
+    ///
+    /// # Errors
+    ///
+    /// The comment is not known here, the server refuses the deletion, or the state database or
+    /// a comment file cannot be written.
     pub async fn delete_comment(
         &self,
         ws: &mut Workspace,
@@ -697,7 +678,6 @@ impl SyncEngine {
                 comment_kind(&record),
             )
             .await?;
-        // The whole thread below it, replies to replies included.
         let all = ws.state().page_comments(&page.page_id)?;
         let mut gone = vec![comment_id.to_string()];
         let mut replies = Vec::new();
@@ -717,8 +697,6 @@ impl SyncEngine {
         Ok(replies)
     }
 
-    /// Rewrite a page's sidecar and mark layer from the database, keeping
-    /// unpushed drafts.
     pub(super) fn refresh_comment_files(
         &self,
         ws: &mut Workspace,
@@ -746,8 +724,6 @@ impl SyncEngine {
         }
     }
 
-    /// Write the sidecar back from the database plus the drafts and resolve
-    /// requests still waiting.
     pub(super) fn rewrite_sidecar(
         &self,
         ws: &Workspace,
@@ -767,9 +743,7 @@ impl SyncEngine {
         write_atomic(path, &text)
     }
 
-    /// Post every `new` mark in a page file as an inline comment, rewriting
-    /// each mark with its id as soon as it is posted so a failure part-way is
-    /// safe to retry.
+    // Each mark gets its id as soon as it is posted, so a retry is safe (ADR-0021#d97)
     pub(super) async fn push_body_drafts(
         &self,
         ws: &mut Workspace,
@@ -791,8 +765,7 @@ impl SyncEngine {
 
         let mut added = Vec::new();
         loop {
-            // Re-read each round: adopting a new page version may re-render
-            // the file, which moves every later draft.
+            // Read again each round: taking in a new version moves later drafts (ADR-0021#d97)
             let content = std::fs::read_to_string(&abs)
                 .map_err(|e| ConfedError::io(format!("reading {path}"), e))?;
             let mut file = crate::frontmatter::parse(&content, &path)?;
@@ -812,9 +785,7 @@ impl SyncEngine {
             let body = draft.draft_body().unwrap_or_default();
             let storage =
                 confed_converter::markdown_to_storage(body, &comment_convert_options(ws, &path)?)?;
-            // As for sidecar drafts: the attempt is journaled before the post,
-            // and a draft whose attempt is on record is looked for on the page
-            // first — its answer may have been lost after the server took it.
+            // An earlier attempt on record may have reached the server (ADR-0021#d97)
             let journal = format!(
                 "pending_comment:{}:{}",
                 record.page_id,
@@ -882,9 +853,7 @@ impl SyncEngine {
                 .await
             {
                 Ok(posted) => posted,
-                // Refused by the server: this page's drafts stop here, as a
-                // failure of the push, not its end — the rest of the push is
-                // still done and reported. The draft stays in the file.
+                // Refused: this page's drafts stop, the push goes on (ADR-0021#d84)
                 Err(
                     e @ (confed_api::ApiError::Rejected(_) | confed_api::ApiError::Server { .. }),
                 ) => {
@@ -908,12 +877,14 @@ impl SyncEngine {
         Ok(added)
     }
 
-    /// Take the inline-comment markers no comment claims — left behind by
-    /// deleted comments, which Data Center does not unwrap — out of a page,
-    /// keeping their text, as one new version. Returns them as `(ref, text)`.
+    /// Takes the markers no comment claims (see [`orphan_markers`]) out of a page, keeping
+    /// their text, as one new version. Returns them as `(ref, text)`; with `dry_run`, changes
+    /// nothing.
     ///
-    /// The page must be as the server has it: a newer version on the server
-    /// is pulled first, so nobody's edit is overwritten.
+    /// # Errors
+    ///
+    /// The page is not tracked here, the server has another version of it (pull first), the
+    /// server refuses the update, or the state database or a file cannot be written.
     pub async fn prune_markers(
         &self,
         ws: &mut Workspace,
@@ -977,15 +948,7 @@ impl SyncEngine {
         Ok(orphans)
     }
 
-    /// Bring the base up to date with the marker a new inline comment put
-    /// into the server's body.
-    ///
-    /// Cloud adds the marker without a version bump; Data Center saves a new
-    /// page version. Either way the base must carry the marker, or the next
-    /// push of an unrelated edit would copy stale bytes for the untouched block
-    /// and the server would orphan the thread. A new version is adopted only
-    /// when, with the new comment's marker taken out, it reads the same as the
-    /// base — anything else is somebody else's edit, which `pull` merges.
+    // Only the comment's own marker is taken in; another edit is for pull to merge (ADR-0021#d78)
     pub(super) async fn adopt_comment_version(
         &self,
         ws: &mut Workspace,
@@ -1026,15 +989,7 @@ impl SyncEngine {
         self.adopt_body(ws, &base, &page).await
     }
 
-    /// Take into the base the inline-comment markers somebody else added on
-    /// the server since it was recorded, when they are all that changed.
-    ///
-    /// Cloud adds a marker without a new page version, so a base recorded
-    /// "per version" never gains it: a push of any edit on the page would copy
-    /// the stale, unmarked bytes of the commented block over the server's and
-    /// orphan the thread. Only the base moves — storage, block map, the
-    /// `storage.xml` copy — not the file, whose Markdown the marker does not
-    /// change. Returns whether the base changed.
+    // Without the new markers, a push of any edit would orphan their threads (SPEC-0002#s30)
     pub(super) async fn adopt_server_markers(
         &self,
         ws: &mut Workspace,
@@ -1067,8 +1022,7 @@ impl SyncEngine {
             unmarked = confed_converter::selection::strip_marker(&unmarked, marker)?;
         }
         if unmarked != base.storage_body {
-            // Something besides the markers differs: not a change this can
-            // take in quietly.
+            // More than markers differs, which is not to be taken in quietly (ADR-0021#d78)
             tracing::debug!(
                 target: "confed::sync",
                 page = %page_id, version = base.version,
@@ -1103,8 +1057,6 @@ impl SyncEngine {
         Ok(true)
     }
 
-    /// Make `page`, as the server now has it, the base of `base`'s page —
-    /// re-rendering the file when it carries no local edits.
     async fn adopt_body(&self, ws: &mut Workspace, base: &PageRecord, page: &Page) -> Result<()> {
         let page_id = base.page_id.as_str();
         let path = base.local_path.clone();
@@ -1118,9 +1070,6 @@ impl SyncEngine {
         updated.block_map = serde_json::to_string(&converted.block_map).ok();
         updated.render_key = render_key(&page.body_storage, &opts.users);
 
-        // The file follows: its frontmatter names the new version, and when it
-        // carries no local edits its body is re-rendered from the new storage
-        // so it and the base agree exactly.
         let abs = ws.absolute(&path);
         if let Ok(content) = std::fs::read_to_string(&abs) {
             if let Ok(mut file) = crate::frontmatter::parse(&content, &path) {
@@ -1130,8 +1079,6 @@ impl SyncEngine {
                     managed.updated = page.summary.updated_at.clone().or(managed.updated.take());
                 }
                 if untouched {
-                    // Comment marks come from the render; drafts still
-                    // waiting to be posted are carried over.
                     file.marks.retain(|m| m.id.is_new());
                     file.set_body(converted.markdown);
                     updated.markdown_hash = file.content_hash();

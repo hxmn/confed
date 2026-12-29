@@ -1,9 +1,6 @@
-//! Inline comment marks in page bodies: which threads show, and keeping the
-//! marks in a file in step with the comments.
-
 use super::*;
 
-/// How inline comment marks are written into page bodies (design 06 §7).
+/// How inline comment marks are written into page bodies (ADR-0017 §7).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MarksMode {
     /// `<!--c 77120 Alice Ng: Link the template?-->…<!--/c 77120-->`
@@ -15,6 +12,7 @@ pub enum MarksMode {
 }
 
 impl MarksMode {
+    /// The mode a `comments.marks` value names, or `None` for an unknown one.
     pub fn parse(value: &str) -> Option<Self> {
         match value.trim() {
             "full" => Some(MarksMode::Full),
@@ -24,6 +22,7 @@ impl MarksMode {
         }
     }
 
+    /// The value `comments.marks` stores for this mode.
     pub fn as_str(self) -> &'static str {
         match self {
             MarksMode::Full => "full",
@@ -33,9 +32,10 @@ impl MarksMode {
     }
 }
 
-/// Workspace setting that selects the [`MarksMode`].
+/// Workspace setting that holds the [`MarksMode`].
 pub const MARKS_MODE_KEY: &str = "comments.marks";
 
+/// The workspace's mode; [`MarksMode::Full`] when it is unset or unreadable.
 pub fn marks_mode(ws: &Workspace) -> MarksMode {
     ws.state()
         .get_meta(MARKS_MODE_KEY)
@@ -45,8 +45,12 @@ pub fn marks_mode(ws: &Workspace) -> MarksMode {
         .unwrap_or(MarksMode::Full)
 }
 
-/// A page's open inline comments, keyed by Confluence marker ref, for the
-/// converter to place as marks.
+/// A page's open inline comments by Confluence marker ref, for the converter to place as marks.
+/// Empty when marks are off.
+///
+/// # Errors
+///
+/// The state database cannot be read.
 pub fn inline_marks_for(ws: &Workspace, page_id: &str) -> Result<HashMap<String, InlineMark>> {
     let mode = marks_mode(ws);
     if mode == MarksMode::Off {
@@ -55,10 +59,7 @@ pub fn inline_marks_for(ws: &Workspace, page_id: &str) -> Result<HashMap<String,
     marks_in_mode(ws, page_id, mode)
 }
 
-/// A page's open inline comments as push places their markers: all of them,
-/// whatever the file shows. Marks are a display layer, so switching them
-/// off must not make an edit drop a marker; with them off, they are placed
-/// in their short form.
+// Hiding the marks must not make an edit drop a marker (ADR-0021#d100)
 pub(super) fn inline_marks_for_upload(
     ws: &Workspace,
     page_id: &str,
@@ -90,9 +91,6 @@ fn marks_in_mode(
         .collect())
 }
 
-/// Whether the page as last synced, `stored`, lacks the marker of the
-/// comment anchored so: then the comment is not on the page, wherever its
-/// text is found — the server may still call it open for a while.
 pub(super) fn marker_gone(stored: Option<&str>, anchor: &confed_api::InlineAnchor) -> bool {
     match (&anchor.marker_ref, stored) {
         (Some(marker), Some(storage)) => !storage.contains(&format!("ac:ref=\"{marker}\"")),
@@ -100,8 +98,6 @@ pub(super) fn marker_gone(stored: Option<&str>, anchor: &confed_api::InlineAncho
     }
 }
 
-/// A mark's preview: its author — by name where the workspace knows the
-/// account id Cloud gave — and the start of its text.
 pub(super) fn mark_preview(
     ws: &Workspace,
     record: &CommentRecord,
@@ -119,7 +115,6 @@ pub(super) fn mark_preview(
     marks::preview(author.as_deref(), &record.body_markdown, replies)
 }
 
-/// Root inline comments that are still open, with their anchors.
 pub(super) fn live_inline(
     records: &[CommentRecord],
 ) -> impl Iterator<Item = (&CommentRecord, confed_api::InlineAnchor)> {
@@ -133,19 +128,16 @@ pub(super) fn live_inline(
         })
 }
 
-/// The stretch of a stripped body a `new` mark means.
-///
-/// A mark cannot open a line (a line starting with `<!--` is an HTML block),
-/// so a draft on a paragraph's first word is written a character in —
-/// `Ф<!--c new …-->раза 2.` — and still means `Фраза 2.`. Everything that
-/// reports or posts a draft goes through here, so they cannot disagree.
+/// The stretch of a stripped body a `new` mark means, as `(start, end)`; `None` for an unclosed
+/// mark. It can start a character or two before the mark, which may not open a line. Whatever
+/// reports or posts a draft uses this.
 pub fn draft_span(body: &str, draft: &Mark) -> Option<(usize, usize)> {
     let end = draft.end?;
     Some((marks::intended_start(body, draft.start), end))
 }
 
-/// The anchor a body draft creates: the span's plain text plus which
-/// occurrence of it on the page is meant, so repeated text is no obstacle.
+/// The anchor a body draft creates: the plain text of `body[start..end]` and which occurrence
+/// of it on the page is meant.
 pub fn draft_anchor(body: &str, start: usize, end: usize) -> confed_api::InlineAnchor {
     let selection = marks::plain_text(&body[start..end]).trim().to_string();
     let before = marks::plain_text(&body[..start]);
@@ -163,7 +155,12 @@ pub fn draft_anchor(body: &str, start: usize, end: usize) -> confed_api::InlineA
     }
 }
 
-/// Refuse to push a page whose `new` marks cannot be posted as written.
+/// Checks that every `new` mark in a page file can be posted as written.
+///
+/// # Errors
+///
+/// A `new` mark is unclosed, unopened, inside a code block, without comment text, or around no
+/// text.
 pub fn validate_drafts(file: &MarkdownFile, path: &str) -> Result<()> {
     for issue in &file.mark_issues {
         if !issue.id().is_new() {
@@ -204,15 +201,14 @@ pub fn validate_drafts(file: &MarkdownFile, path: &str) -> Result<()> {
     Ok(())
 }
 
-/// Bring a page file's mark layer in line with its comments (design 06 §5).
+/// Brings a page file's marks in line with its comments (ADR-0017 §5): refreshes anchors from
+/// the marks present, adds marks for open comments whose text is on the page, removes those of
+/// resolved or deleted ones, and keeps drafts. Does nothing to a missing, unreadable or
+/// conflicted file.
 ///
-/// A mark already in the file says where its comment sits now, and that
-/// refreshes the stored anchor. A live comment with no mark is placed by text
-/// search — unless the page as last synced has no marker for it: then it is
-/// orphaned, and its text found elsewhere is another occurrence. A mark
-/// whose comment is resolved or gone is removed; drafts stay.
-/// Only the body is rewritten, and only when the layer changed. A conflicted
-/// file is left alone.
+/// # Errors
+///
+/// The state database cannot be read or written, or the file cannot be written.
 pub fn sync_marks(ws: &mut Workspace, page_id: &str, page_path: &str) -> Result<()> {
     let mode = marks_mode(ws);
 
@@ -229,8 +225,6 @@ pub fn sync_marks(ws: &mut Workspace, page_id: &str, page_path: &str) -> Result<
     let records = ws.state().page_comments(page_id)?;
     let body = file.body.clone();
     let mut placed: Vec<PlacedMark> = Vec::new();
-    // The page as last synced: a comment whose marker it no longer has is
-    // not on the page, wherever its text is found.
     let stored = ws.state().get_page(page_id)?.map(|p| p.storage_body);
 
     for (record, anchor) in live_inline(&records) {
@@ -253,9 +247,7 @@ pub fn sync_marks(ws: &mut Workspace, page_id: &str, page_path: &str) -> Result<
                     });
                 }
             }
-            // The file is authoritative for where the comment sits. A mark
-            // may start a character or two late (it cannot open a line), so
-            // the stored text is kept when it still fits around the mark.
+            // A mark can start a character or two late, as it cannot open a line (ADR-0021#d93)
             let end = first.end.unwrap_or(first.start);
             let start = (0..=2)
                 .map(|k| first.start.saturating_sub(k))
@@ -281,10 +273,7 @@ pub fn sync_marks(ws: &mut Workspace, page_id: &str, page_path: &str) -> Result<
         if marker_gone(stored.as_deref(), &anchor) || anchor.orphaned {
             continue;
         }
-        // A mark is written only where the anchor text sits verbatim. A fuzzy
-        // hit gives a start but no trustworthy end, and the text it found may
-        // be markup in a preserved storage block; such a comment stays in the
-        // sidecar. `apply` additionally refuses spans inside code and tags.
+        // Only a verbatim hit has an end that can be trusted (ADR-0021#d93)
         let found = crate::reanchor::reanchor(&anchor, &body);
         if let Some(offset) = found
             .offset
@@ -327,7 +316,6 @@ pub fn sync_marks(ws: &mut Workspace, page_id: &str, page_path: &str) -> Result<
     rewrite_body(&abs, &content, &file.marked_body())
 }
 
-/// Replace a file's body on disk, leaving its frontmatter bytes untouched.
 pub(super) fn rewrite_body(path: &Path, content: &str, new_body: &str) -> Result<()> {
     let Some((_, body)) = crate::frontmatter::split(content) else {
         return Ok(());

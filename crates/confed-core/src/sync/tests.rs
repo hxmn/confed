@@ -216,8 +216,6 @@ fn a_locally_modified_page_is_left_alone_by_pull() {
     );
 }
 
-/// The cached conversion context follows every change it is built from:
-/// a page renamed, a page added, a setting changed — and only those.
 #[test]
 fn the_conversion_context_is_rebuilt_when_its_index_moves() {
     use crate::state::{hash_str, now, PageRecord, SyncState};
@@ -253,14 +251,12 @@ fn the_conversion_context_is_rebuilt_when_its_index_moves() {
         Some("Team Handbook")
     );
 
-    // Nothing indexed changed: the same context, not rebuilt.
     let before = ws.state().index_generation();
     let mut bumped = record("1001", "Team Handbook", "Team Handbook.md");
     bumped.version = 2;
     ws.state().upsert_page(&bumped).unwrap();
     assert_eq!(ws.state().index_generation(), before);
 
-    // A rename and a new page are seen.
     ws.state()
         .upsert_page(&record("1001", "Onboarding", "Onboarding.md"))
         .unwrap();

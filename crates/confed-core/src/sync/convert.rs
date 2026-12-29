@@ -1,28 +1,26 @@
-//! The context every page is converted in: links, titles, people, the site.
-
 use super::*;
 
-/// How a comment on a page is converted: in the page's context, so a mention
-/// (`[@Alice Ng](<profile>)` or `[@Alice](user:<key>)`) becomes a real mention
-/// and `[Title](Other.md)` a page link, as they would in the page itself.
+/// How a comment on the page at `page_path` is converted: in the page's context, so mentions
+/// and page links work in it as they do in the page.
+///
+/// # Errors
+///
+/// The state database cannot be read.
 pub fn comment_convert_options(ws: &Workspace, page_path: &str) -> Result<ConvertOptions> {
     let mut opts = page_convert_options(ws, page_path)?;
     opts.inline_marks.clear();
     Ok(opts)
 }
 
-/// Conversion context for a page, built from what the workspace knows.
+/// How the page at `page_path` is converted, from what the workspace knows.
 ///
-/// Every caller must use this (or [`ConvertContext::options`], which it
-/// wraps). Rendering the same storage with different options produces
-/// different Markdown, and confed compares those renderings against each
-/// other — `diff` against the file on disk, and push's block patcher against
-/// the base. Options assembled ad hoc at one call site show up as changes the
-/// user never made.
+/// Every caller must use this or [`ConvertContext::options`]: the same storage rendered with
+/// other options is other Markdown, which shows up as changes the user never made.
 ///
-/// A state database that cannot be read is an error, not an empty map: a
-/// page rendered without its links would be recorded as clean with every link
-/// broken.
+/// # Errors
+///
+/// The state database cannot be read. The page is then not rendered at all, rather than with
+/// every link broken.
 pub fn page_convert_options(ws: &Workspace, page_path: &str) -> Result<ConvertOptions> {
     let cached = ConvertContext::cached(ws)?;
     let mut opts = cached.ctx.options(page_path, &cached.links);
@@ -32,35 +30,30 @@ pub fn page_convert_options(ws: &Workspace, page_path: &str) -> Result<ConvertOp
     Ok(opts)
 }
 
-/// A stored body rendered for comparison with a page file's body.
+/// A stored body rendered for comparison with a page file's body, both without comment marks
+/// (ADR-0017 §3). Anything that compares the two goes through here.
 ///
-/// A file is read with its comment marks stripped (design 06 §3), so the
-/// rendering is stripped too: anything that compares the two — `diff`, the
-/// TUI's diff pane — must go through here, or every open inline comment shows
-/// up as a change.
+/// # Errors
+///
+/// The storage is not markup the converter can read.
 pub fn comparable_markdown(storage: &str, opts: &ConvertOptions) -> Result<String> {
     let markdown = confed_converter::storage_to_markdown(storage, opts)?.markdown;
     Ok(marks::strip(&markdown).body)
 }
 
-/// What converting any page of this workspace depends on beyond the page
-/// itself, read once: titles, people, the site. Loading it touches no page
-/// body, and an operation over many pages loads it once, not once per page.
+/// What converting any page of a workspace depends on beyond the page itself: titles, people,
+/// the site. Load it once for an operation over many pages.
 #[derive(Clone, Debug, Default)]
 pub struct ConvertContext {
-    /// Titles as the server has them — not file names, which may be truncated
-    /// or sanitized. Data Center links pages by title, so the same titles also
-    /// find the local file for a link read from storage.
     pub(super) titles: HashMap<String, String>,
-    /// People this workspace has already resolved. A mention of anyone else
-    /// keeps its block verbatim rather than linking to the wrong profile.
+    /// The people this workspace has resolved, by id. A mention of anyone else keeps its
+    /// storage markup.
     pub users: HashMap<String, confed_converter::UserLink>,
     pub(super) space_key: String,
     pub(super) base_url: String,
 }
 
-/// A [`ConvertContext`] with the links it was built beside, as of one
-/// state of the index.
+/// A [`ConvertContext`] with the links it was built beside, as of one state of the index.
 #[derive(Debug)]
 pub struct CachedContext {
     generation: u64,
@@ -69,9 +62,6 @@ pub struct CachedContext {
 }
 
 impl ConvertContext {
-    /// The context as of now, built afresh only when the index it comes
-    /// from has moved since the last call: a push of many pages reads it
-    /// once, not once per page.
     pub(crate) fn cached(ws: &Workspace) -> Result<CachedContext> {
         let generation = ws.state().index_generation();
         if let Some(cached) = ws.convert_cache.borrow().as_ref() {
@@ -98,6 +88,11 @@ impl ConvertContext {
         Ok(fresh)
     }
 
+    /// Reads the context as the workspace's state has it now.
+    ///
+    /// # Errors
+    ///
+    /// The state database cannot be read.
     pub fn load(ws: &Workspace) -> Result<Self> {
         let state = ws.state();
         let mut titles: HashMap<String, String> = state
@@ -106,10 +101,7 @@ impl ConvertContext {
             .filter(|r| !r.deleted)
             .map(|r| (r.page_id, r.title))
             .collect();
-        // The server's title, where the server has the page: links in storage
-        // name a page by the title it has there now — a page renamed on the
-        // server, or by a move, before its base caught up. The base's title
-        // only for a page the server listing does not have.
+        // The server's title before the base's, which may lag a rename (ADR-0021#d105)
         for page in state.page_index()? {
             titles.entry(page.page_id).or_insert(page.title);
         }
@@ -122,8 +114,6 @@ impl ConvertContext {
                     confed_converter::UserLink {
                         display_name: u.display_name,
                         profile_url: u.profile_url,
-                        // Stored as the server wrote it; one confed does not
-                        // know reads as a userkey, as an unnamed one would.
                         id_attr: confed_converter::UserIdAttr::parse(&u.id_attr)
                             .unwrap_or_default(),
                         id_value: u.id,
@@ -139,10 +129,12 @@ impl ConvertContext {
         })
     }
 
-    /// page id → file path: where the workspace has each page's file, and
-    /// for a page it has none for — not pulled, or its body still owed — the
-    /// path pull would give it. Pull renders links to those paths, so push
-    /// must read them back as the same pages, or the link goes up dead.
+    /// Page id to file path: where each page's file is, or for a page without one, where pull
+    /// would put it.
+    ///
+    /// # Errors
+    ///
+    /// The state database cannot be read.
     pub fn base_links(&self, ws: &Workspace) -> Result<HashMap<String, String>> {
         let state = ws.state();
         let base = state.all_pages()?;
@@ -155,8 +147,8 @@ impl ConvertContext {
         Ok(links)
     }
 
-    /// Options for the page whose file is `path`, with `links` (page id →
-    /// file path) as the pages it can link to.
+    /// Options for the page whose file is `path`, which can link to the pages in `links` (page
+    /// id to file path).
     pub fn options(&self, path: &str, links: &HashMap<String, String>) -> ConvertOptions {
         let mut page_links = confed_converter::PageLinks {
             by_id: links
@@ -192,8 +184,6 @@ impl ConvertContext {
     }
 }
 
-/// Everything a pull needs to render its pages: where each will live, and the
-/// context they are converted in.
 pub(super) struct Rendering {
     pub(super) links: HashMap<String, String>,
     pub(super) ctx: ConvertContext,
@@ -205,14 +195,9 @@ impl Rendering {
     }
 }
 
-// --------------------------------------------------------- inline marks ----
-
-/// Fingerprint of everything a page's Markdown was rendered from.
-///
-/// Two things make an already-synced file out of date without either side
-/// changing: the converter's rules improve, or somebody the page mentions
-/// becomes resolvable. Both belong in one value, so pull has a single question
-/// to ask rather than a growing list of special cases.
+/// Fingerprint of everything a page's Markdown is rendered from: the converter's version, the
+/// storage and the names of the people it mentions. A page whose stored key differs needs
+/// rendering again.
 pub fn render_key(storage: &str, users: &HashMap<String, confed_converter::UserLink>) -> String {
     let mut parts = vec![format!("converter={}", confed_converter::CONVERTER_VERSION)];
     let mut mentioned: Vec<String> = confed_converter::user_references(storage)
