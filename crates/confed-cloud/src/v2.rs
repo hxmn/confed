@@ -1,4 +1,6 @@
-//! Confluence Cloud REST v2 DTOs and their mapping onto [`confed_api::types`].
+//! The answers of Confluence Cloud's REST v2, and their mapping onto [`confed_api::types`].
+//!
+//! Every field a site may leave out is an `Option`.
 
 use confed_api::paginate::CursorPage;
 use confed_api::types::{
@@ -8,22 +10,30 @@ use confed_api::types::{
 use confed_api::wire::Id;
 use serde::Deserialize;
 
+/// A space, from `api/v2/spaces`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Space {
+    /// The numeric id v2 addresses the space by.
     pub id: Id,
+    /// The key people know the space by, e.g. `DOCS`; a personal space's starts with `~`.
     pub key: String,
+    /// The display name.
     #[serde(default)]
     pub name: Option<String>,
+    /// `global`, `personal`, or another type the site has.
     #[serde(rename = "type", default)]
     pub kind: Option<String>,
+    /// The page the space opens with.
     #[serde(default)]
     pub homepage_id: Option<Id>,
+    /// `current` or `archived`.
     #[serde(default)]
     pub status: Option<String>,
 }
 
 impl Space {
+    /// The space as confed knows it; a space without a name takes its key for one.
     #[must_use]
     pub fn into_domain(self) -> confed_api::types::Space {
         confed_api::types::Space {
@@ -39,37 +49,47 @@ impl Space {
     }
 }
 
+/// One version of a page, comment or attachment.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Version {
+    /// Counts up from 1.
     #[serde(default)]
     pub number: Option<u32>,
+    /// The version comment its author left; may be empty.
     #[serde(default)]
     pub message: Option<String>,
+    /// When it was saved, ISO 8601.
     #[serde(default)]
     pub created_at: Option<String>,
+    /// The account id of who saved it.
     #[serde(default)]
     pub author_id: Option<String>,
 }
 
+/// A body in one representation.
 #[derive(Debug, Deserialize)]
 pub struct BodyValue {
+    /// The markup itself.
     #[serde(default)]
     pub value: Option<String>,
 }
 
+/// The body of a page or comment, in the representations asked for.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Body {
+    /// Storage format, sent for `body-format=storage`.
     #[serde(default)]
     pub storage: Option<BodyValue>,
-    /// Present when a caller asked for `body-format=atlas_doc_format`; confed never
-    /// does, but the field keeps round-tripping honest if that ever changes.
+    /// Atlassian Document Format, sent for `body-format=atlas_doc_format`, which confed never
+    /// asks for.
     #[serde(default)]
     pub atlas_doc_format: Option<BodyValue>,
 }
 
 impl Body {
+    /// The storage-format markup; empty when the answer has none.
     #[must_use]
     pub fn storage_value(&self) -> String {
         self.storage
@@ -79,55 +99,70 @@ impl Body {
     }
 }
 
+/// A label on a page.
 #[derive(Debug, Deserialize)]
 pub struct Label {
+    /// The label without its prefix.
     pub name: String,
 }
 
+/// A page, from the page routes and from listings, which leave out the body and labels.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Page {
+    /// The content id.
     pub id: Id,
+    /// `current`, `archived`, `draft`, `trashed` or `deleted`.
     #[serde(default)]
     pub status: Option<String>,
+    /// Unique within the space.
     #[serde(default)]
     pub title: Option<String>,
+    /// The numeric id of the space; the key is never sent.
     #[serde(default)]
     pub space_id: Option<Id>,
+    /// What the page sits under; not always a page, see `parent_type`.
     #[serde(default)]
     pub parent_id: Option<Id>,
-    /// `page`, or what else holds it: `folder`, `whiteboard`, `database`.
+    /// `page`, `folder`, `whiteboard`, `database` or `embed`.
     #[serde(default)]
     pub parent_type: Option<String>,
+    /// The account id of who created the page.
     #[serde(default)]
     pub author_id: Option<String>,
+    /// When the page was created, ISO 8601.
     #[serde(default)]
     pub created_at: Option<String>,
+    /// The page's place among the children of its parent.
     #[serde(default)]
     pub position: Option<i64>,
+    /// The version this answer describes.
     #[serde(default)]
     pub version: Option<Version>,
+    /// Sent only when a body format is asked for.
     #[serde(default)]
     pub body: Option<Body>,
+    /// Sent only with `include-labels=true`.
     #[serde(default)]
     pub labels: Option<CursorPage<Label>>,
 }
 
 impl Page {
+    /// The numeric id of the page's space.
     #[must_use]
     pub fn space_numeric(&self) -> Option<String> {
         self.space_id.as_ref().map(Id::as_string)
     }
 
+    /// The page without its body. `space_key` is the caller's to supply: v2 answers have only
+    /// the numeric id.
     pub fn summary(&self, space_key: &str) -> PageSummary {
         let version = self.version.as_ref();
         PageSummary {
             id: PageId::new(self.id.as_string()),
             title: self.title.clone().unwrap_or_default(),
             space_key: space_key.to_string(),
-            // Under something that is not a page, the page is top-level as
-            // far as confed can tell: its parent is never listed, and a push
-            // must not try to put it back under that id.
+            // a page in a folder is top-level, its container kept apart (SPEC-0002#s20)
             parent_id: self
                 .parent_id
                 .as_ref()
@@ -149,8 +184,7 @@ impl Page {
                 .labels
                 .as_ref()
                 .map(|l| l.results.iter().map(|x| x.name.clone()).collect()),
-            // v2 only exposes account ids on pages; the display name would cost an
-            // extra user lookup per page, so callers resolve it lazily if they care.
+            // an account id; a name would cost a lookup per page (ADR-0021#d47)
             author: version
                 .and_then(|v| v.author_id.clone())
                 .or_else(|| self.author_id.clone()),
@@ -159,6 +193,8 @@ impl Page {
         }
     }
 
+    /// The page with its body, which is empty when the answer has none; `space_key` as for
+    /// [`Page::summary`].
     #[must_use]
     pub fn into_domain(self, space_key: &str) -> confed_api::types::Page {
         let summary = self.summary(space_key);
@@ -174,25 +210,34 @@ impl Page {
     }
 }
 
+/// A file attached to a page.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Attachment {
+    /// The attachment id, e.g. `att1001`.
     pub id: Id,
+    /// The file name.
     #[serde(default)]
     pub title: Option<String>,
+    /// The page it is attached to.
     #[serde(default)]
     pub page_id: Option<Id>,
+    /// In bytes.
     #[serde(default)]
     pub file_size: Option<u64>,
+    /// The media type stored at upload, e.g. `image/png`.
     #[serde(default)]
     pub media_type: Option<String>,
+    /// The current version; each upload of the same file adds one.
     #[serde(default)]
     pub version: Option<Version>,
+    /// Where the file is downloaded from, relative to the site and without `/wiki`.
     #[serde(default)]
     pub download_link: Option<String>,
 }
 
 impl Attachment {
+    /// The attachment as confed knows it, on `fallback_page` when the answer names no page.
     #[must_use]
     pub fn into_domain(self, fallback_page: &PageId) -> confed_api::types::Attachment {
         let page_id = self
@@ -210,35 +255,47 @@ impl Attachment {
     }
 }
 
+/// What an inline comment is attached to.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InlineProperties {
+    /// The `ac:ref` of the comment's marker in the page's storage format.
     #[serde(default)]
     pub inline_marker_ref: Option<String>,
+    /// The text selected when the comment was made.
     #[serde(default)]
     pub inline_original_selection: Option<String>,
 }
 
+/// A footer or inline comment; the route it came from tells which.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Comment {
+    /// The content id.
     pub id: Id,
+    /// The page commented on; `None` when the answer leaves it out.
     #[serde(default)]
     pub page_id: Option<Id>,
+    /// The comment this one replies to; `None` at the top of a thread.
     #[serde(default)]
     pub parent_comment_id: Option<Id>,
+    /// The current version, with its author and time.
     #[serde(default)]
     pub version: Option<Version>,
+    /// Sent only when a body format is asked for.
     #[serde(default)]
     pub body: Option<Body>,
-    /// `open`, `resolved` or `dangling` on inline comments.
+    /// On inline comments: `open`, `resolved`, or `dangling` when the text is gone.
     #[serde(default)]
     pub resolution_status: Option<String>,
+    /// On inline comments: what they are attached to.
     #[serde(default)]
     pub properties: Option<InlineProperties>,
 }
 
 impl Comment {
+    /// The comment as confed knows it. `kind` is that of the route it came from, and
+    /// `fallback_page` is the page when the answer names none.
     #[must_use]
     pub fn into_domain(
         self,
@@ -280,20 +337,26 @@ impl Comment {
     }
 }
 
+/// An entry of a page's history, from `api/v2/pages/{id}/versions`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PageVersion {
+    /// Counts up from 1.
     #[serde(default)]
     pub number: Option<u32>,
+    /// The version comment its author left; may be empty.
     #[serde(default)]
     pub message: Option<String>,
+    /// When it was saved, ISO 8601.
     #[serde(default)]
     pub created_at: Option<String>,
+    /// The account id of who saved it.
     #[serde(default)]
     pub author_id: Option<String>,
 }
 
 impl PageVersion {
+    /// The version as confed knows it; an empty message is none.
     #[must_use]
     pub fn into_domain(self) -> confed_api::PageVersion {
         confed_api::PageVersion {
@@ -305,24 +368,29 @@ impl PageVersion {
     }
 }
 
-/// `GET rest/api/user/current` — the one place Cloud still needs v1, since v2 has no
-/// current-user endpoint.
+/// A person, from the v1 user and group routes.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CurrentUser {
+    /// The Atlassian account id, which is how Cloud identifies people.
     #[serde(default)]
     pub account_id: Option<String>,
+    /// The login name, which Cloud no longer sends.
     #[serde(default)]
     pub username: Option<String>,
+    /// The name to show; may be the public name, by the person's privacy settings.
     #[serde(default)]
     pub display_name: Option<String>,
+    /// The public name or nickname.
     #[serde(default)]
     pub public_name: Option<String>,
+    /// `None` when the person hides it.
     #[serde(default)]
     pub email: Option<String>,
 }
 
 impl CurrentUser {
+    /// The person as confed knows them, by the best name the answer has.
     #[must_use]
     pub fn into_domain(self) -> User {
         let display_name = self

@@ -1,9 +1,3 @@
-//! Administration on Cloud: groups through v1 (`rest/api/group`, by id), and
-//! space access either as v1 permissions or as v2 space roles, whichever the
-//! site's role mode says. Users are not Confluence's to create on Cloud: an
-//! Atlassian account belongs to the organization, and only the Organization
-//! API (admin.atlassian.com) creates or removes one.
-
 use crate::{encode, v2, CloudClient};
 use confed_api::client::ConfluenceClient;
 use confed_api::error::{ApiError, ApiResult};
@@ -16,16 +10,18 @@ use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
 
-/// v1 group collections take at most 200 per request.
+// the most the server takes (SPEC-0002#s24)
 const GROUP_PAGE_SIZE: usize = 200;
 
-/// Why a user cannot be managed with a Confluence credential on Cloud.
 pub(crate) fn organization_only(flavor: Flavor, operation: &str) -> ApiError {
     ApiError::unsupported(flavor, organization_only_operation(operation))
 }
 
-/// `operation`, with why Cloud does not do it through Confluence — worded to
-/// be followed by "is not available on Confluence cloud".
+/// Names a user-management `operation` together with why a Confluence credential cannot
+/// do it on Cloud: accounts belong to the Atlassian organization.
+///
+/// Use it as the operation of an [`ApiError::Unsupported`]: the text reads on into "is not
+/// available on Confluence cloud".
 #[must_use]
 pub fn organization_only_operation(operation: &str) -> String {
     format!(
@@ -109,15 +105,16 @@ struct AssignmentDto {
     role_id: Option<String>,
 }
 
-/// What Cloud refuses: a role for anonymous users.
+/// The operation to name in an [`ApiError::Unsupported`] when a space role is asked for
+/// anonymous users, who can only be granted permissions on Cloud.
 pub const ANONYMOUS_ROLE: &str =
     "assign a space role to anonymous users (grant them permissions instead)";
 
-/// v1 names an anonymous user `anonymous`, as a user.
-const ANONYMOUS: &str = "anonymous";
+// a user with a reserved id, in permissions (SPEC-0002#s23)
+const ANONYMOUS_ID: &str = "anonymous";
 
 fn kind_of(raw: Option<&str>, id: Option<&str>) -> PrincipalKind {
-    if id == Some(ANONYMOUS) {
+    if id == Some(ANONYMOUS_ID) {
         return PrincipalKind::Anonymous;
     }
     match raw.map(str::to_ascii_lowercase).as_deref() {
@@ -128,15 +125,13 @@ fn kind_of(raw: Option<&str>, id: Option<&str>) -> PrincipalKind {
     }
 }
 
-/// Names for the ids a permission listing gives: groups from one listing,
-/// people one lookup each, remembered.
-struct Names {
+struct PrincipalNames {
     groups: HashMap<String, String>,
     users: HashMap<String, Option<String>>,
 }
 
 impl CloudClient {
-    async fn group_id(&self, name: &str) -> ApiResult<String> {
+    async fn find_group_id(&self, name: &str) -> ApiResult<String> {
         let found: Vec<GroupDto> = collect_offset(
             &self.http,
             "rest/api/group/picker",
@@ -152,37 +147,39 @@ impl CloudClient {
             .ok_or_else(|| ApiError::NotFound(format!("group {name}")))
     }
 
-    async fn names(&self) -> ApiResult<Names> {
+    async fn load_names(&self) -> ApiResult<PrincipalNames> {
         let groups = self
             .admin_list_groups(None)
             .await?
             .into_iter()
             .filter_map(|g| Some((g.id?, g.name)))
             .collect();
-        Ok(Names {
+        Ok(PrincipalNames {
             groups,
             users: HashMap::new(),
         })
     }
 
-    async fn principal(
+    async fn resolve_principal(
         &self,
-        names: &mut Names,
+        names: &mut PrincipalNames,
         kind: PrincipalKind,
         id: Option<String>,
     ) -> Principal {
         let name = match (kind, &id) {
             (PrincipalKind::Group, Some(id)) => names.groups.get(id).cloned(),
             (PrincipalKind::User, Some(id)) => {
-                if !names.users.contains_key(id) {
+                if let Some(known) = names.users.get(id) {
+                    known.clone()
+                } else {
                     let found = self
                         .lookup_user(&UserReference::AccountId(id.clone()))
                         .await
                         .ok()
                         .map(|u| u.display_name);
-                    names.users.insert(id.clone(), found);
+                    names.users.insert(id.clone(), found.clone());
+                    found
                 }
-                names.users[id].clone()
             }
             _ => None,
         };
@@ -197,20 +194,19 @@ impl CloudClient {
         }
     }
 
-    /// `subject` as v1 permissions name it: a type and an identifier.
-    async fn permission_subject(&self, subject: &Subject) -> ApiResult<(&'static str, String)> {
+    async fn resolve_subject(&self, subject: &Subject) -> ApiResult<(&'static str, String)> {
         Ok(match subject {
             Subject::User(account) => ("user", account.clone()),
-            Subject::Group(name) => ("group", self.group_id(name).await?),
-            Subject::Anonymous => ("user", ANONYMOUS.to_string()),
+            Subject::Group(name) => ("group", self.find_group_id(name).await?),
+            Subject::Anonymous => ("user", ANONYMOUS_ID.to_string()),
         })
     }
 
-    async fn numeric(&self, space_key: &str) -> ApiResult<String> {
-        self.numeric_space_id(&SpaceId::from_key(space_key)).await
+    async fn find_id_by_key(&self, space_key: &str) -> ApiResult<String> {
+        self.find_space_id(&SpaceId::from_key(space_key)).await
     }
 
-    pub(crate) async fn admin_user_groups(&self, account_id: &str) -> ApiResult<Vec<Group>> {
+    pub(crate) async fn fetch_user_groups(&self, account_id: &str) -> ApiResult<Vec<Group>> {
         let raw: Vec<GroupDto> = collect_offset(
             &self.http,
             "rest/api/user/memberof",
@@ -237,18 +233,18 @@ impl CloudClient {
     }
 
     pub(crate) async fn admin_delete_group(&self, name: &str) -> ApiResult<()> {
-        let id = self.group_id(name).await?;
+        let id = self.find_group_id(name).await?;
         self.http
             .delete(&format!("rest/api/group/by-id?id={}", encode(&id)))
             .await
     }
 
-    pub(crate) async fn admin_group_members(
+    pub(crate) async fn fetch_group_members(
         &self,
         group: &str,
         limit: Option<usize>,
     ) -> ApiResult<Vec<User>> {
-        let id = self.group_id(group).await?;
+        let id = self.find_group_id(group).await?;
         let raw: Vec<v2::CurrentUser> = collect_offset(
             &self.http,
             &format!("rest/api/group/{}/membersByGroupId", encode(&id)),
@@ -260,13 +256,13 @@ impl CloudClient {
         Ok(raw.into_iter().map(v2::CurrentUser::into_domain).collect())
     }
 
-    pub(crate) async fn admin_membership(
+    pub(crate) async fn admin_set_membership(
         &self,
         group: &str,
         account_id: &str,
         add: bool,
     ) -> ApiResult<()> {
-        let id = encode(&self.group_id(group).await?);
+        let id = encode(&self.find_group_id(group).await?);
         if add {
             let _: serde_json::Value = self
                 .http
@@ -286,9 +282,7 @@ impl CloudClient {
         }
     }
 
-    /// Sites without role-based access control have no such endpoint, and
-    /// grant permissions.
-    pub(crate) async fn admin_role_mode(&self) -> ApiResult<RoleMode> {
+    pub(crate) async fn fetch_role_mode(&self) -> ApiResult<RoleMode> {
         match self
             .http
             .get_json::<RoleModeDto>("api/v2/space-role-mode", &[])
@@ -299,13 +293,14 @@ impl CloudClient {
                 Some("ROLES_TRANSITION") => RoleMode::Transition,
                 _ => RoleMode::Permissions,
             }),
+            // a site without space roles has no such route (SPEC-0002#s22)
             Err(ApiError::NotFound(_)) => Ok(RoleMode::Permissions),
             Err(e) => Err(e),
         }
     }
 
-    async fn raw_permissions(&self, space_key: &str) -> ApiResult<Vec<PermissionDto>> {
-        let numeric = self.numeric(space_key).await?;
+    async fn list_permissions(&self, space_key: &str) -> ApiResult<Vec<PermissionDto>> {
+        let numeric = self.find_id_by_key(space_key).await?;
         collect_cursor(
             &self.http,
             &format!("api/v2/spaces/{numeric}/permissions"),
@@ -315,12 +310,12 @@ impl CloudClient {
         .await
     }
 
-    pub(crate) async fn admin_space_permissions(
+    pub(crate) async fn fetch_space_permissions(
         &self,
         space_key: &str,
     ) -> ApiResult<Vec<SpacePermission>> {
-        let raw = self.raw_permissions(space_key).await?;
-        let mut names = self.names().await?;
+        let raw = self.list_permissions(space_key).await?;
+        let mut names = self.load_names().await?;
         let mut out = Vec::with_capacity(raw.len());
         for permission in raw {
             let kind = kind_of(
@@ -330,7 +325,7 @@ impl CloudClient {
             out.push(SpacePermission {
                 id: permission.id,
                 principal: self
-                    .principal(&mut names, kind, permission.principal.id)
+                    .resolve_principal(&mut names, kind, permission.principal.id)
                     .await,
                 operation: SpaceOperation::new(
                     permission.operation.target_type,
@@ -341,14 +336,14 @@ impl CloudClient {
         Ok(out)
     }
 
-    /// One v1 permission per operation: v1 grants them one at a time.
+    // one request per operation, all v1 takes (SPEC-0002#s23)
     pub(crate) async fn admin_grant(
         &self,
         space_key: &str,
         subject: &Subject,
         operations: &[SpaceOperation],
     ) -> ApiResult<()> {
-        let (kind, identifier) = self.permission_subject(subject).await?;
+        let (kind, identifier) = self.resolve_subject(subject).await?;
         let path = format!("rest/api/space/{}/permission", encode(space_key));
         for op in operations {
             let body = json!({
@@ -360,16 +355,15 @@ impl CloudClient {
         Ok(())
     }
 
-    /// Find every permission to take away first, so that one the subject does
-    /// not have stops the revoke before anything is deleted.
+    // everything is looked up before anything is deleted (ADR-0021#d46)
     pub(crate) async fn admin_revoke(
         &self,
         space_key: &str,
         subject: &Subject,
         operations: &[SpaceOperation],
     ) -> ApiResult<()> {
-        let (_, identifier) = self.permission_subject(subject).await?;
-        let raw = self.raw_permissions(space_key).await?;
+        let (_, identifier) = self.resolve_subject(subject).await?;
+        let raw = self.list_permissions(space_key).await?;
         let mut ids = Vec::new();
         for op in operations {
             let found = raw.iter().find(|p| {
@@ -398,8 +392,8 @@ impl CloudClient {
         Ok(())
     }
 
-    pub(crate) async fn admin_space_roles(&self, space_key: &str) -> ApiResult<Vec<SpaceRole>> {
-        let numeric = self.numeric(space_key).await?;
+    pub(crate) async fn fetch_space_roles(&self, space_key: &str) -> ApiResult<Vec<SpaceRole>> {
+        let numeric = self.find_id_by_key(space_key).await?;
         let raw: Vec<RoleDto> = collect_cursor(
             &self.http,
             "api/v2/space-roles",
@@ -418,11 +412,11 @@ impl CloudClient {
             .collect())
     }
 
-    pub(crate) async fn admin_role_assignments(
+    pub(crate) async fn fetch_role_assignments(
         &self,
         space_key: &str,
     ) -> ApiResult<Vec<RoleAssignment>> {
-        let numeric = self.numeric(space_key).await?;
+        let numeric = self.find_id_by_key(space_key).await?;
         let raw: Vec<AssignmentDto> = collect_cursor(
             &self.http,
             &format!("api/v2/spaces/{numeric}/role-assignments"),
@@ -430,7 +424,7 @@ impl CloudClient {
             None,
         )
         .await?;
-        let mut names = self.names().await?;
+        let mut names = self.load_names().await?;
         let mut out = Vec::with_capacity(raw.len());
         for assignment in raw {
             let Some(role_id) = assignment.role_id else {
@@ -441,14 +435,14 @@ impl CloudClient {
                 assignment.principal.principal_id.as_deref(),
             );
             let principal = self
-                .principal(&mut names, kind, assignment.principal.principal_id)
+                .resolve_principal(&mut names, kind, assignment.principal.principal_id)
                 .await;
             out.push(RoleAssignment { principal, role_id });
         }
         Ok(out)
     }
 
-    /// The payload is an array: one entry, with no `roleId` to take a role away.
+    // an array, where an entry without `roleId` takes the role away (SPEC-0002#s22)
     pub(crate) async fn admin_set_role(
         &self,
         space_key: &str,
@@ -457,7 +451,7 @@ impl CloudClient {
     ) -> ApiResult<()> {
         let (kind, id) = match subject {
             Subject::User(account) => ("USER", account.clone()),
-            Subject::Group(name) => ("GROUP", self.group_id(name).await?),
+            Subject::Group(name) => ("GROUP", self.find_group_id(name).await?),
             Subject::Anonymous => {
                 return Err(ApiError::unsupported(
                     self.flavor(),
@@ -469,7 +463,7 @@ impl CloudClient {
         if let Some(role) = role_id {
             entry["roleId"] = json!(role);
         }
-        let numeric = self.numeric(space_key).await?;
+        let numeric = self.find_id_by_key(space_key).await?;
         let _: serde_json::Value = self
             .http
             .post_json(

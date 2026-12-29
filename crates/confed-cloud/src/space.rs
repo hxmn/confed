@@ -1,10 +1,3 @@
-//! Creating a space on Cloud: `POST api/v2/spaces`, with `createPrivateSpace`
-//! for one only its creator sees. Cloud answers 404 to an account that may not
-//! create spaces, as its API description says.
-//!
-//! Whether it may is asked of `rest/api/user/current?expand=operations`, whose
-//! list holds `create` on `space` (or `create_space`) when it may.
-
 use crate::{v2, CloudClient};
 use confed_api::error::{ApiError, ApiResult};
 use confed_api::paginate::CursorPage;
@@ -13,8 +6,8 @@ use confed_api::wire::{server_message, space_refusal};
 use serde_json::json;
 
 impl CloudClient {
-    /// The space with this key, current or archived.
     pub(crate) async fn cloud_find_space(&self, key: &str) -> ApiResult<Option<Space>> {
+        // archived spaces are listed only when asked for (SPEC-0002#s21)
         for status in [None, Some("archived")] {
             let mut query = vec![("keys", key.to_string()), ("limit", "1".to_string())];
             if let Some(status) = status {
@@ -77,6 +70,7 @@ impl CloudClient {
         let Some(operations) = user["operations"].as_array() else {
             return Ok(Probe::Unknown);
         };
+        // two spellings of the same permission (SPEC-0002#s21)
         let may = operations.iter().any(|op| {
             let operation = op["operation"].as_str().unwrap_or_default();
             let target = op["targetType"].as_str().unwrap_or_default();
@@ -92,7 +86,7 @@ impl CloudClient {
 
 fn refused(status: u16, body: &str, key: &str) -> ApiError {
     let said = server_message(body);
-    // Cloud's "you may not create spaces" is a 404.
+    // a missing permission is a 404 here (SPEC-0002#s21)
     let reason = if status == 404 {
         Some(SpaceRefusal::NoPermission)
     } else {

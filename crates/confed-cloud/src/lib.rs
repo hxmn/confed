@@ -3,12 +3,9 @@
 //! `base_url` is the site root *including* the context path, e.g.
 //! `https://acme.atlassian.net/wiki`. Every path below is relative to it.
 //!
-//! v2 covers pages, spaces, labels (read), attachments (read), comments, versions
-//! and search-by-id. It has no endpoint for: the current user, label writes,
-//! attachment uploads, CQL search, page moves, or fetching a historical body — those
-//! fall back to `rest/api/*` (v1), which Cloud still serves.
+//! The current user, label writes, attachment uploads, CQL search, page moves and
+//! historical bodies go through `rest/api/*` (v1).
 
-/// Serde DTOs for the Cloud REST v2 wire format.
 pub mod v2;
 
 mod admin;
@@ -33,19 +30,21 @@ use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde_json::json;
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
-/// v2 caps `limit` at 250 for page and space collections.
+// the most the server takes (SPEC-0002#s24)
 const PAGE_SIZE: usize = 250;
 
-/// v2 endpoints address spaces by numeric id, but users (and confed's config) speak
-/// keys. Resolving a key costs a request, so remember both directions.
+// v2 takes numeric ids, users speak keys (SPEC-0002#s25)
 #[derive(Default)]
 struct SpaceCache {
     by_key: HashMap<String, String>,
     by_numeric: HashMap<String, String>,
 }
 
+/// A client for one Confluence Cloud site, on behalf of one account.
+///
+/// Its operations are the [`ConfluenceClient`] and [`AdminClient`] traits.
 pub struct CloudClient {
     http: Http,
     base_url: String,
@@ -53,19 +52,28 @@ pub struct CloudClient {
     spaces: Mutex<SpaceCache>,
 }
 
-/// The spacing of requests to Cloud unless `--rate` says otherwise.
+/// The shortest time between two requests of a client made by [`CloudClient::new`].
 pub const DEFAULT_REQUEST_INTERVAL: std::time::Duration = std::time::Duration::from_millis(200);
 
 impl CloudClient {
-    /// `base_url` is the site root, e.g. `https://acme.atlassian.net/wiki`.
+    /// Creates a client for the site at `base_url`, its root with the context path, e.g.
+    /// `https://acme.atlassian.net/wiki`. No request is sent.
+    ///
+    /// `concurrency` caps the requests in flight; 0 keeps the default for Cloud.
+    /// Requests are at least [`DEFAULT_REQUEST_INTERVAL`] apart.
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Url`] when `base_url` is not a URL, or is a Cloud address without
+    /// `https` or `/wiki`, and [`ApiError::Network`] when the HTTP client cannot be
+    /// set up.
     pub fn new(base_url: &str, auth: Auth, concurrency: usize) -> ApiResult<Self> {
         let mut caps = Capabilities::cloud();
         if concurrency > 0 {
             caps.max_request_concurrency = concurrency;
         }
         Ok(Self {
-            // Cloud counts requests against a rate limit: kept to about five a
-            // second, a long pull avoids 429s instead of only surviving them.
+            // stays under the site's rate limit on a long pull (SPEC-0002#s11)
             http: Http::new(base_url, auth, caps.max_request_concurrency)?
                 .with_pacing(DEFAULT_REQUEST_INTERVAL),
             base_url: base_url.trim_end_matches('/').to_string(),
@@ -74,20 +82,31 @@ impl CloudClient {
         })
     }
 
+    /// The HTTP layer, for sending a request this client has no operation for.
+    #[must_use]
     pub fn http(&self) -> &Http {
         &self.http
     }
 
+    /// Sends requests through `http` instead: one with its own credential, pacing,
+    /// retry policy or shared request limit.
+    #[must_use]
     pub fn with_http(mut self, http: Http) -> Self {
         self.http = http;
         self
+    }
+
+    fn space_cache(&self) -> MutexGuard<'_, SpaceCache> {
+        self.spaces
+            .lock()
+            .expect("no thread panics while it holds the space cache")
     }
 
     fn remember_space(&self, key: &str, numeric: &str) {
         if key.is_empty() || numeric.is_empty() {
             return;
         }
-        let mut cache = self.spaces.lock().expect("space cache poisoned");
+        let mut cache = self.space_cache();
         cache.by_key.insert(key.to_string(), numeric.to_string());
         cache
             .by_numeric
@@ -95,21 +114,11 @@ impl CloudClient {
     }
 
     fn cached_numeric(&self, key: &str) -> Option<String> {
-        self.spaces
-            .lock()
-            .expect("space cache poisoned")
-            .by_key
-            .get(key)
-            .cloned()
+        self.space_cache().by_key.get(key).cloned()
     }
 
     fn cached_key(&self, numeric: &str) -> Option<String> {
-        self.spaces
-            .lock()
-            .expect("space cache poisoned")
-            .by_numeric
-            .get(numeric)
-            .cloned()
+        self.space_cache().by_numeric.get(numeric).cloned()
     }
 
     async fn fetch_space(&self, key: &str) -> ApiResult<Space> {
@@ -132,8 +141,7 @@ impl CloudClient {
         Ok(space)
     }
 
-    /// The numeric id v2 needs, from whatever the caller happens to know.
-    async fn numeric_space_id(&self, space: &SpaceId) -> ApiResult<String> {
+    async fn find_space_id(&self, space: &SpaceId) -> ApiResult<String> {
         if let Some(numeric) = space.numeric.as_ref().filter(|n| !n.is_empty()) {
             self.remember_space(&space.key, numeric);
             return Ok(numeric.clone());
@@ -153,9 +161,8 @@ impl CloudClient {
             .ok_or_else(|| ApiError::NotFound(format!("space {} has no numeric id", space.key)))
     }
 
-    /// v2 page payloads carry `spaceId`, never the key. Best-effort reverse lookup —
-    /// a page is still usable without its space key, so failures degrade to `""`.
-    async fn space_key_for(&self, numeric: Option<String>) -> String {
+    // a page is still usable without its space key, so none is not an error (ADR-0021#d45)
+    async fn find_space_key(&self, numeric: Option<String>) -> String {
         let Some(numeric) = numeric.filter(|n| !n.is_empty()) else {
             return String::new();
         };
@@ -177,11 +184,10 @@ impl CloudClient {
         }
     }
 
-    /// The space key a CQL search for `what` needs: v2 knows a space by its
-    /// number, CQL by its key.
-    async fn search_key(&self, space: &SpaceId, what: &str) -> ApiResult<String> {
+    // CQL knows a space only by its key (SPEC-0002#s25)
+    async fn require_space_key(&self, space: &SpaceId, what: &str) -> ApiResult<String> {
         let key = if space.key.is_empty() {
-            self.space_key_for(space.numeric.clone()).await
+            self.find_space_key(space.numeric.clone()).await
         } else {
             space.key.clone()
         };
@@ -205,10 +211,7 @@ impl CloudClient {
             )
             .await
     }
-}
 
-impl CloudClient {
-    /// Resolve a comment through the route of its kind.
     async fn resolve_in(&self, kind: CommentKind, id: &CommentId) -> ApiResult<()> {
         let path = format!("api/v2/{}/{id}", comment_collection(kind));
         match self
@@ -226,7 +229,7 @@ impl CloudClient {
                 Err(e)
             }
             Err(_) => {
-                // Some tenants insist on the full update payload (version + body).
+                // some sites insist on the full update payload (SPEC-0002#s19)
                 let current: v2::Comment = self
                     .http
                     .get_json(&path, &[("body-format", "storage".to_string())])
@@ -247,11 +250,8 @@ impl CloudClient {
             }
         }
     }
-}
 
-impl CloudClient {
-    /// The direct replies to one comment, each naming it as its parent.
-    async fn comment_children(
+    async fn fetch_replies(
         &self,
         kind: CommentKind,
         id: &CommentId,
@@ -273,7 +273,6 @@ impl CloudClient {
             .map(|c| {
                 let mut reply = c.into_domain(kind, page);
                 reply.parent_comment_id.get_or_insert_with(|| id.clone());
-                // A reply has no selection of its own.
                 reply.anchor = None;
                 reply
             })
@@ -315,14 +314,13 @@ impl ConfluenceClient for CloudClient {
     }
 
     async fn whoami(&self) -> ApiResult<User> {
-        // v2 has no current-user endpoint; v1 is the only way to identify ourselves.
+        // v2 cannot say who is signed in (SPEC-0002#s12)
         let user: v2::CurrentUser = self.http.get_json("rest/api/user/current", &[]).await?;
         Ok(user.into_domain())
     }
 
     async fn lookup_user(&self, reference: &UserReference) -> ApiResult<User> {
-        // Cloud identifies everybody by account id; the other forms only appear
-        // in content migrated from Server, which Cloud resolves the same way.
+        // content migrated from Server still names people the old way (SPEC-0002#s26)
         let query = match reference {
             UserReference::AccountId(id) => ("accountId", id.clone()),
             UserReference::UserKey(key) => ("key", key.clone()),
@@ -395,9 +393,9 @@ impl ConfluenceClient for CloudClient {
     }
 
     async fn list_pages(&self, space: &SpaceId) -> ApiResult<Vec<PageSummary>> {
-        let numeric = self.numeric_space_id(space).await?;
+        let numeric = self.find_space_id(space).await?;
         let key = if space.key.is_empty() {
-            self.space_key_for(Some(numeric.clone())).await
+            self.find_space_key(Some(numeric.clone())).await
         } else {
             space.key.clone()
         };
@@ -413,8 +411,7 @@ impl ConfluenceClient for CloudClient {
         .await
         {
             Ok(raw) => raw,
-            // A v2 route answers a wrong or revoked token with 404, as if the
-            // space were not there: ask who we are, and say so if nobody.
+            // v2 answers a bad token with a 404 too (SPEC-0002#s13)
             Err(ApiError::NotFound(missing)) => {
                 return Err(match self.whoami().await {
                     Err(auth @ ApiError::Auth(_)) => auth,
@@ -428,7 +425,7 @@ impl ConfluenceClient for CloudClient {
 
     async fn get_page(&self, id: &PageId, _body: BodyFormat) -> ApiResult<Page> {
         let page = self.fetch_page(id).await?;
-        let key = self.space_key_for(page.space_numeric()).await;
+        let key = self.find_space_key(page.space_numeric()).await;
         Ok(page.into_domain(&key))
     }
 
@@ -464,20 +461,19 @@ impl ConfluenceClient for CloudClient {
                 &[("include-version", "true".to_string())],
             )
             .await?;
-        let key = self.space_key_for(page.space_numeric()).await;
+        let key = self.find_space_key(page.space_numeric()).await;
         Ok(page.into_domain(&key).summary)
     }
 
     async fn create_page(&self, new: &NewPage) -> ApiResult<Page> {
-        let numeric = self.numeric_space_id(&new.space).await?;
+        let numeric = self.find_space_id(&new.space).await?;
         let mut payload = json!({
             "spaceId": numeric,
             "status": "current",
             "title": new.title,
             "body": storage_body(&new.body_storage),
         });
-        // A page with no parent goes at the top of the space, where its file
-        // is: without `root-level`, Cloud puts it under the space's home page.
+        // without `root-level` the page lands under the home page (SPEC-0002#s14)
         let route = match &new.parent_id {
             Some(parent) => {
                 payload["parentId"] = json!(parent.as_str());
@@ -488,7 +484,7 @@ impl ConfluenceClient for CloudClient {
         let created: v2::Page = self.http.post_json(route, &payload).await?;
 
         let key = if new.space.key.is_empty() {
-            self.space_key_for(created.space_numeric()).await
+            self.find_space_key(created.space_numeric()).await
         } else {
             new.space.key.clone()
         };
@@ -496,10 +492,7 @@ impl ConfluenceClient for CloudClient {
         if page.body_storage.is_empty() {
             page.body_storage = new.body_storage.clone();
         }
-        // The page exists from here on: a label the server refuses must not
-        // turn its creation into an error, or the caller would never learn
-        // the page's id and create it again. The page comes back with the
-        // labels it has, and the next push adds the rest.
+        // the page exists, so a refused label is not an error (ADR-0021#d41)
         let mut added = Vec::new();
         for label in &new.labels {
             match self.add_label(&page.summary.id, label).await {
@@ -543,11 +536,11 @@ impl ConfluenceClient for CloudClient {
             .put_json(&format!("api/v2/pages/{id}"), &payload)
             .await?;
 
-        let key = self.space_key_for(updated.space_numeric()).await;
+        let key = self.find_space_key(updated.space_numeric()).await;
         let mut page = updated.into_domain(&key);
         if page.body_storage.is_empty() {
             if let Some(body) = &update.body_storage {
-                page.body_storage = body.clone();
+                page.body_storage.clone_from(body);
             }
         }
         Ok(page)
@@ -558,7 +551,7 @@ impl ConfluenceClient for CloudClient {
     }
 
     async fn move_page(&self, id: &PageId, parent: &PageId, pos: Position) -> ApiResult<()> {
-        // v2 has no reorder/move endpoint; the v1 move API is still served on Cloud.
+        // v2 cannot move pages (SPEC-0002#s12)
         let (position, target) = match pos {
             Position::Append => ("append", parent.to_string()),
             Position::Before(sibling) => ("before", sibling.to_string()),
@@ -615,7 +608,7 @@ impl ConfluenceClient for CloudClient {
     }
 
     async fn add_label(&self, id: &PageId, label: &str) -> ApiResult<()> {
-        // v2 exposes no label write API.
+        // v2 cannot write labels (SPEC-0002#s12)
         let _: serde_json::Value = self
             .http
             .post_json(
@@ -663,7 +656,7 @@ impl ConfluenceClient for CloudClient {
         file: &Path,
         existing: Option<&AttachmentId>,
     ) -> ApiResult<Attachment> {
-        // v1 multipart: v2 is read-only for attachments.
+        // v2 cannot upload (SPEC-0002#s12)
         let path = match existing {
             Some(id) => format!("rest/api/content/{page}/child/attachment/{id}/data"),
             None => format!("rest/api/content/{page}/child/attachment"),
@@ -684,8 +677,8 @@ impl ConfluenceClient for CloudClient {
         space: &SpaceId,
         minutes: u64,
     ) -> ApiResult<ContentActivity> {
-        // As for comments: v2 lists attachments page by page only.
-        let key = self.search_key(space, "attachments").await?;
+        // v2 lists attachments of one page only (SPEC-0002#s12)
+        let key = self.require_space_key(space, "attachments").await?;
         v1::recent_attachment_activity(&self.http, &key, minutes).await
     }
 
@@ -709,9 +702,7 @@ impl ConfluenceClient for CloudClient {
         )
         .await?;
 
-        // Cloud lists only the top of each thread under the page: replies are
-        // each comment's `children`, footer replies to any depth, inline ones
-        // one level deep.
+        // the page lists only the top of each thread (SPEC-0002#s15)
         let mut out: Vec<Comment> = Vec::new();
         for (kind, roots) in [(CommentKind::Footer, footer), (CommentKind::Inline, inline)] {
             let mut pending: Vec<Comment> = roots
@@ -722,7 +713,7 @@ impl ConfluenceClient for CloudClient {
             while let Some(comment) = pending.pop() {
                 let deeper = kind == CommentKind::Footer || comment.parent_comment_id.is_none();
                 if deeper {
-                    let mut replies = self.comment_children(kind, &comment.id, page).await?;
+                    let mut replies = self.fetch_replies(kind, &comment.id, page).await?;
                     replies.reverse();
                     pending.extend(replies);
                 }
@@ -737,9 +728,8 @@ impl ConfluenceClient for CloudClient {
         space: &SpaceId,
         minutes: u64,
     ) -> ApiResult<CommentActivity> {
-        // v2 lists comments page by page only; CQL, still served by v1, is the
-        // one query that spans the space.
-        let key = self.search_key(space, "comments").await?;
+        // v2 lists comments of one page only (SPEC-0002#s12)
+        let key = self.require_space_key(space, "comments").await?;
         v1::recent_comment_activity(&self.http, &key, minutes).await
     }
 
@@ -749,8 +739,7 @@ impl ConfluenceClient for CloudClient {
         body: &str,
         reply_to: Option<&CommentId>,
     ) -> ApiResult<Comment> {
-        // A reply names its parent and nothing else: Cloud refuses `pageId`
-        // beside `parentCommentId` (400 "Must specify one and only one").
+        // a reply that also names its page is refused (SPEC-0002#s17)
         let payload = match reply_to {
             Some(parent) => {
                 json!({ "parentCommentId": parent.as_str(), "body": storage_body(body) })
@@ -777,8 +766,7 @@ impl ConfluenceClient for CloudClient {
         anchor: &InlineAnchor,
         body: &str,
     ) -> ApiResult<Comment> {
-        // Cloud matches the selection against text with plain spaces where
-        // the page has non-breaking ones, and refuses one holding U+00A0.
+        // a selection with a non-breaking space is never found (SPEC-0002#s18)
         let selection = anchor.text.replace('\u{a0}', " ");
         let payload = json!({
             "pageId": page.as_str(),
@@ -795,7 +783,7 @@ impl ConfluenceClient for CloudClient {
             .await
         {
             Ok(created) => created,
-            // A bare 400 that names nothing: say what was refused.
+            // the server's own message names nothing (SPEC-0002#s18)
             Err(ApiError::Server { status: 400, body })
                 if body.contains("Can not create inline comment") =>
             {
@@ -825,8 +813,7 @@ impl ConfluenceClient for CloudClient {
         parent: &CommentId,
         body: &str,
     ) -> ApiResult<Comment> {
-        // An inline thread's replies live in the inline API, and name only
-        // their parent.
+        // a reply that also names its page is refused (SPEC-0002#s17)
         let payload = json!({ "parentCommentId": parent.as_str(), "body": storage_body(body) });
         let created: v2::Comment = self
             .http
@@ -842,8 +829,7 @@ impl ConfluenceClient for CloudClient {
     }
 
     async fn resolve_comment(&self, id: &CommentId) -> ApiResult<()> {
-        // The id does not say which kind the comment is: an inline thread, or
-        // a footer comment, which Cloud resolves too, through its own route.
+        // the id does not say which of the two routes knows it (SPEC-0002#s19)
         match self.resolve_in(CommentKind::Inline, id).await {
             Err(ApiError::NotFound(_) | ApiError::Server { status: 400, .. }) => {
                 self.resolve_in(CommentKind::Footer, id).await
@@ -865,15 +851,13 @@ impl ConfluenceClient for CloudClient {
     }
 
     async fn delete_comment(&self, id: &CommentId, kind: CommentKind) -> ApiResult<()> {
-        // Deleting a comment leaves its replies on Cloud: they go first,
-        // deepest first. A reply nobody can list is still not a reason to
-        // keep the comment asked to go.
+        // deleting a comment leaves its replies behind (SPEC-0002#s16)
         let page = PageId::new("");
         let mut thread: Vec<CommentId> = Vec::new();
         let mut pending = vec![id.clone()];
         while let Some(parent) = pending.pop() {
             let replies = self
-                .comment_children(kind, &parent, &page)
+                .fetch_replies(kind, &parent, &page)
                 .await
                 .unwrap_or_default();
             for reply in replies {
@@ -903,7 +887,7 @@ impl ConfluenceClient for CloudClient {
     }
 
     async fn search_cql(&self, cql: &str, limit: usize) -> ApiResult<Vec<SearchResult>> {
-        // CQL search never made it to v2.
+        // v2 has no CQL search (SPEC-0002#s12)
         let limit = limit.max(1);
         let raw: Vec<v1::SearchResult> = collect_offset(
             &self.http,
@@ -940,7 +924,7 @@ impl ConfluenceClient for CloudClient {
     }
 
     async fn get_page_at_version(&self, id: &PageId, version: u32) -> ApiResult<Page> {
-        // v2 can list versions but cannot return a historical body.
+        // v2 lists versions without their bodies (SPEC-0002#s12)
         let content: v1::Content = self
             .http
             .get_json(
@@ -982,7 +966,7 @@ impl AdminClient for CloudClient {
     }
 
     async fn user_groups(&self, user: &str) -> ApiResult<Vec<Group>> {
-        self.admin_user_groups(user).await
+        self.fetch_user_groups(user).await
     }
 
     async fn list_groups(&self, limit: Option<usize>) -> ApiResult<Vec<Group>> {
@@ -998,23 +982,23 @@ impl AdminClient for CloudClient {
     }
 
     async fn group_members(&self, group: &str, limit: Option<usize>) -> ApiResult<Vec<User>> {
-        self.admin_group_members(group, limit).await
+        self.fetch_group_members(group, limit).await
     }
 
     async fn add_group_member(&self, group: &str, user: &str) -> ApiResult<()> {
-        self.admin_membership(group, user, true).await
+        self.admin_set_membership(group, user, true).await
     }
 
     async fn remove_group_member(&self, group: &str, user: &str) -> ApiResult<()> {
-        self.admin_membership(group, user, false).await
+        self.admin_set_membership(group, user, false).await
     }
 
     async fn space_role_mode(&self) -> ApiResult<RoleMode> {
-        self.admin_role_mode().await
+        self.fetch_role_mode().await
     }
 
     async fn space_permissions(&self, space_key: &str) -> ApiResult<Vec<SpacePermission>> {
-        self.admin_space_permissions(space_key).await
+        self.fetch_space_permissions(space_key).await
     }
 
     async fn grant_space_permissions(
@@ -1036,11 +1020,11 @@ impl AdminClient for CloudClient {
     }
 
     async fn space_roles(&self, space_key: &str) -> ApiResult<Vec<SpaceRole>> {
-        self.admin_space_roles(space_key).await
+        self.fetch_space_roles(space_key).await
     }
 
     async fn space_role_assignments(&self, space_key: &str) -> ApiResult<Vec<RoleAssignment>> {
-        self.admin_role_assignments(space_key).await
+        self.fetch_role_assignments(space_key).await
     }
 
     async fn set_space_role(
@@ -1078,7 +1062,6 @@ mod tests {
         c.remember_space("DOCS", "500");
         assert_eq!(c.cached_numeric("DOCS").as_deref(), Some("500"));
         assert_eq!(c.cached_key("500").as_deref(), Some("DOCS"));
-        // Empty halves are never cached.
         c.remember_space("", "600");
         assert!(c.cached_key("600").is_none());
     }
@@ -1090,12 +1073,9 @@ mod tests {
             key: "DOCS".into(),
             numeric: Some("500".into()),
         };
-        assert_eq!(c.numeric_space_id(&id).await.unwrap(), "500");
-        // …and it seeded the cache for the key-only form.
+        assert_eq!(c.find_space_id(&id).await.unwrap(), "500");
         assert_eq!(
-            c.numeric_space_id(&SpaceId::from_key("DOCS"))
-                .await
-                .unwrap(),
+            c.find_space_id(&SpaceId::from_key("DOCS")).await.unwrap(),
             "500"
         );
     }
