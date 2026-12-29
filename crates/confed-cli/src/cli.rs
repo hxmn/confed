@@ -46,6 +46,10 @@ pub struct GlobalArgs {
 
     #[expect(clippy::doc_markdown, reason = "a doc here is --help text")]
     /// Confluence base URL (Cloud: https://site.atlassian.net/wiki).
+    #[expect(
+        rustdoc::bare_urls,
+        reason = "the text is `--help` output, where markup would show"
+    )]
     #[arg(long, global = true, env = "CONFED_BASE_URL")]
     pub base_url: Option<String>,
 
