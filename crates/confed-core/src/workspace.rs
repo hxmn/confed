@@ -18,12 +18,11 @@ pub const IGNORED_FILES: &[&str] = &[
 
 const GITIGNORE_HEADER: &str = "# confed: local sync state and credentials";
 
+/// A directory bound to one Confluence space, with its open state database.
 #[derive(Debug)]
 pub struct Workspace {
     root: PathBuf,
     state: StateDb,
-    /// The conversion context, kept while the index it was built from has
-    /// not moved; see [`crate::sync::ConvertContext`].
     pub(crate) convert_cache: std::cell::RefCell<Option<crate::sync::CachedContext>>,
 }
 
@@ -31,11 +30,15 @@ pub struct Workspace {
 /// both (pages of the subtree with the label), or — both `None` — all of it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Scope {
+    /// The id of the page whose subtree is synced.
     pub root: Option<String>,
+    /// The label a page must carry to be synced.
     pub label: Option<String>,
 }
 
 impl Scope {
+    /// Whether nothing narrows the sync.
+    #[must_use]
     pub fn is_whole_space(&self) -> bool {
         self.root.is_none() && self.label.is_none()
     }
@@ -43,16 +46,25 @@ impl Scope {
 
 impl Workspace {
     /// Open the workspace rooted at `dir`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `dir` holds no workspace, or its database cannot be opened.
     pub fn open(dir: &Path) -> Result<Self> {
         let state = StateDb::open(dir)?;
         Ok(Self {
             root: dir.to_path_buf(),
             state,
-            convert_cache: Default::default(),
+            convert_cache: std::cell::RefCell::default(),
         })
     }
 
     /// Walk up from `start` looking for a `.state.db`, like git looks for `.git`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when neither `start` nor a directory above it is a workspace, when `start`
+    /// does not exist, or when the database found cannot be opened.
     pub fn discover(start: &Path) -> Result<Self> {
         let mut dir = start
             .canonicalize()
@@ -67,6 +79,11 @@ impl Workspace {
         }
     }
 
+    /// Create the workspace in `dir`, or open the one that is there.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the directory or the database cannot be created or opened.
     pub fn create(dir: &Path) -> Result<Self> {
         std::fs::create_dir_all(dir)
             .map_err(|e| ConfedError::io(format!("creating {}", dir.display()), e))?;
@@ -74,21 +91,27 @@ impl Workspace {
         Ok(Self {
             root: dir.to_path_buf(),
             state,
-            convert_cache: Default::default(),
+            convert_cache: std::cell::RefCell::default(),
         })
     }
 
+    /// The directory of the workspace, as it was given to [`Self::open`].
     pub fn root(&self) -> &Path {
         &self.root
     }
 
+    /// The state database.
     pub fn state(&self) -> &StateDb {
         &self.state
     }
 
-    /// Run `f` with every state write it makes in one transaction — see
-    /// [`StateDb::atomically`] — for work that needs the workspace itself, not
-    /// only its database.
+    /// Run `f` with all its state writes in one transaction. It is
+    /// [`StateDb::atomically`] for work that needs the workspace itself.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the error of `f`, or when the transaction cannot be opened or
+    /// committed.
     pub fn atomically<T>(
         &mut self,
         f: impl FnOnce(&mut Workspace) -> crate::Result<T>,
@@ -99,30 +122,57 @@ impl Workspace {
         result
     }
 
+    /// The state database, for calls that need it to themselves.
     pub fn state_mut(&mut self) -> &mut StateDb {
         &mut self.state
     }
 
+    /// Take the workspace's lock. Hold it for as long as files or the base change.
+    ///
+    /// # Errors
+    ///
+    /// Fails when another process holds the lock, or the lock file cannot be opened.
     pub fn lock(&self) -> Result<WorkspaceLock> {
         WorkspaceLock::acquire(&self.root)
     }
 
-    /// Content already downloaded, keyed by version. Losing it costs bandwidth,
-    /// not correctness, so failing to open it is not worth failing a command
-    /// over: callers fall back to fetching.
+    /// The cache of page bodies already downloaded. Losing it costs bandwidth only, so
+    /// callers go on without it when it does not open.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the cache cannot be opened or created.
     pub fn page_store(&self) -> Result<crate::pagestore::PageStore> {
         crate::pagestore::PageStore::open(&self.root)
     }
 
+    /// The workspace's own credential store, created when it is not there.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file cannot be created or opened, or when other users can read
+    /// it.
     pub fn session_store(&self) -> Result<SessionStore> {
         SessionStore::open(&self.root)
     }
 
+    /// Who this workspace signs in as; `None` before `confed init`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when [`Self::session_store`] does, or when the stored session cannot be
+    /// read.
     pub fn session(&self) -> Result<Option<Session>> {
         self.session_store()?.load()
     }
 
     /// The space this directory is bound to.
+    /// Its key, such as `DOCS`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the workspace is not bound to a space, or the database cannot be
+    /// read.
     pub fn space_key(&self) -> Result<String> {
         self.state.get_meta("space_key")?.ok_or_else(|| {
             ConfedError::state_with_hint(
@@ -132,19 +182,38 @@ impl Workspace {
         })
     }
 
+    /// The numeric id the server gives the space, when `init` or a fetch recorded it.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be read.
     pub fn space_numeric_id(&self) -> Result<Option<String>> {
         self.state.get_meta("space_id")
     }
 
+    /// The server's URL, `None` before `confed init`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be read.
     pub fn base_url(&self) -> Result<Option<String>> {
         self.state.get_meta("base_url")
     }
 
+    /// Which Confluence the workspace talks to, `None` before `confed init`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be read.
     pub fn flavor(&self) -> Result<Option<Flavor>> {
         Ok(self.state.get_meta("flavor")?.and_then(|f| f.parse().ok()))
     }
 
     /// The page whose content heads `CLAUDE.md` and `AGENTS.md`, if one is set.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be read.
     pub fn rules_page_id(&self) -> Result<Option<String>> {
         Ok(self
             .state
@@ -152,7 +221,11 @@ impl Workspace {
             .filter(|id| !id.is_empty()))
     }
 
-    /// The part of the space this workspace syncs, when it is not all of it.
+    /// The part of the space this workspace syncs.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be read.
     pub fn scope(&self) -> Result<Scope> {
         let get = |key: &str| -> Result<Option<String>> {
             Ok(self.state.get_meta(key)?.filter(|v| !v.trim().is_empty()))
@@ -179,6 +252,11 @@ impl Workspace {
     }
 
     /// Stored settings that feed the config resolver's third precedence step.
+    /// They are keyed by [`ValueSpec::key`](crate::config::ValueSpec::key).
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be read.
     pub fn stored_config(&self) -> Result<std::collections::BTreeMap<String, String>> {
         let mut out = std::collections::BTreeMap::new();
         for (key, value) in self.state.all_meta()? {
@@ -199,9 +277,11 @@ impl Workspace {
 
 /// Create or extend `.gitignore` so local state and credentials stay out of git.
 ///
-/// `.state.db` is ignored deliberately: it holds full page bodies, is rebuilt by
-/// `confed init` + `confed fetch`, and would conflict on every sync if committed.
 /// Returns the lines that were added.
+///
+/// # Errors
+///
+/// Fails when `.gitignore` cannot be written.
 pub fn ensure_gitignore(root: &Path) -> Result<Vec<String>> {
     let path = root.join(".gitignore");
     let existing = std::fs::read_to_string(&path).unwrap_or_default();
@@ -214,7 +294,7 @@ pub fn ensure_gitignore(root: &Path) -> Result<Vec<String>> {
                 .iter()
                 .any(|line| line == *f || line.trim_start_matches('/') == **f)
         })
-        .map(|f| f.to_string())
+        .map(ToString::to_string)
         .collect();
 
     if missing.is_empty() {
@@ -289,8 +369,7 @@ mod tests {
         assert!(content.contains("target/"), "existing entries must survive");
         assert!(content.contains(STATE_DB_FILENAME));
 
-        // Running again adds nothing.
-        assert!(ensure_gitignore(dir.path()).unwrap().is_empty());
+        assert_eq!(ensure_gitignore(dir.path()).unwrap(), [] as [String; 0]);
         assert_eq!(
             std::fs::read_to_string(dir.path().join(".gitignore")).unwrap(),
             content

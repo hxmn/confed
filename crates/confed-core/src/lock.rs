@@ -7,16 +7,13 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{Read, Seek, Write};
 use std::path::Path;
 
+/// The lock file's name, in the workspace root.
 pub const LOCK_FILENAME: &str = ".confed.lock";
 
 /// Held for the duration of a mutating command; released on drop.
 ///
-/// An operating-system lock on [`LOCK_FILENAME`] (`flock` on Unix,
-/// `LockFileEx` on Windows). The system releases it when the holder exits,
-/// however it exits, so there is no stale lock to judge or reclaim, and no
-/// window in which two processes both decide the old holder is gone. The file
-/// itself stays: removing it would let a process lock a fresh file while
-/// another still holds the old one.
+/// The operating system releases it however the holder exits, so a crash leaves nothing
+/// to clean up. The file stays behind and by itself locks nothing.
 #[derive(Debug)]
 pub struct WorkspaceLock {
     _file: File,
@@ -24,20 +21,23 @@ pub struct WorkspaceLock {
 
 impl WorkspaceLock {
     /// Take the lock, or explain who holds it.
+    ///
+    /// # Errors
+    ///
+    /// Fails when another process holds the lock, or the file cannot be opened or
+    /// locked.
     pub fn acquire(dir: &Path) -> Result<Self> {
         let path = dir.join(LOCK_FILENAME);
         let opened = OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
+            // never truncated or removed, so every process locks the same file (ADR-0021#d48)
             .truncate(false)
             .open(&path);
         let mut file =
             opened.map_err(|e| ConfedError::io(format!("opening {}", path.display()), e))?;
-        // A process another thread is spawning holds a copy of the descriptor
-        // until it execs, and with it the lock this process just let go.
-        // That lasts an instant, so a lock that is taken is tried a few more
-        // times before another confed is blamed for it.
+        // a child about to exec briefly keeps a copy of the lock (SPEC-0005#s8)
         let mut attempt = file.try_lock();
         for _ in 0..10 {
             if !matches!(attempt, Err(TryLockError::WouldBlock)) {
@@ -48,8 +48,6 @@ impl WorkspaceLock {
         }
         match attempt {
             Ok(()) => {
-                // Who holds it, for the message another run prints. Only a
-                // courtesy: the lock is what counts, not this number.
                 let _ = file.set_len(0);
                 let _ = file.rewind();
                 let _ = writeln!(file, "{}", std::process::id());
@@ -87,14 +85,14 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
-    /// Held by every test here. A process spawned while another test holds a
-    /// lock carries a copy of its descriptor until it execs, and keeps the
-    /// lock taken for that instant after the holder lets go.
+    // a child about to exec briefly keeps a copy of the lock (SPEC-0005#s8)
     static SERIAL: Mutex<()> = Mutex::new(());
 
     #[test]
     fn the_lock_is_exclusive_and_released_on_drop() {
-        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let _serial = SERIAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();
         let lock = WorkspaceLock::acquire(dir.path()).unwrap();
 
@@ -107,11 +105,11 @@ mod tests {
         assert!(WorkspaceLock::acquire(dir.path()).is_ok());
     }
 
-    /// A lock file left behind — a crash, a kill, an old confed that wrote
-    /// a pid — locks nothing: only a live holder does.
     #[test]
     fn a_leftover_lock_file_does_not_wedge_the_workspace() {
-        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let _serial = SERIAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();
         for leftover in ["0\n", "999999\n", "garbage", ""] {
             std::fs::write(dir.path().join(LOCK_FILENAME), leftover).unwrap();
@@ -122,28 +120,27 @@ mod tests {
         }
     }
 
-    /// Another process's lock — whoever owns it — is honoured.
     #[cfg(unix)]
     #[test]
     fn a_lock_held_by_another_process_is_refused_until_it_exits() {
-        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let _serial = SERIAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(LOCK_FILENAME);
         std::fs::write(&path, "").unwrap();
-        // flock(1) holds the lock until it exits; `-o` keeps the descriptor
-        // from its child, so killing flock is enough to release it.
+        // `-o` keeps the lock from the child `sleep` (SPEC-0005#s8)
         let Ok(mut holder) = std::process::Command::new("flock")
             .arg("-o")
             .arg(&path)
             .args(["sleep", "10"])
-            // Detached from the test's output, which the harness reads to
-            // the end: the `sleep` outlives the `flock` killed below.
+            // the harness waits for every holder of the test's output (SPEC-0005#s9)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
         else {
-            return; // no flock(1) on this machine
+            return;
         };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while WorkspaceLock::acquire(dir.path()).is_ok() {
@@ -158,8 +155,7 @@ mod tests {
 
         holder.kill().unwrap();
         holder.wait().unwrap();
-        // flock(1) hands its child the descriptor until the child closes it
-        // to exec; killed before then, the lock lives a moment longer.
+        // a child about to exec briefly keeps a copy of the lock (SPEC-0005#s8)
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while WorkspaceLock::acquire(dir.path()).is_err() {
             assert!(
