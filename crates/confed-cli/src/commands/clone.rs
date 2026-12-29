@@ -1,14 +1,13 @@
 //! `confed clone` — `init` plus a first `pull`, for one space or, with
 //! `--all`, for every space you can see.
 //!
-//! Like `init` it is split in two: [`prepare`] runs before the runtime starts
-//! (it may prompt, and it reads the OS keyring), then [`run`] does the network
-//! work.
+//! Like `init` it is split in two: [`prepare`] before the async runtime starts,
+//! since it may prompt and read the OS keyring, then [`run`].
 
 use crate::cli::CloneArgs;
 use crate::commands::init::{self, Borrowed, Connected, InitInput, Known};
 use crate::context::Context;
-use crate::output::{plural, Output};
+use crate::output::{plural, Output, Style};
 use crate::prompt;
 use confed_api::Space;
 use confed_core::config::{self, Source};
@@ -21,13 +20,18 @@ use serde_json::json;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
-/// Gather the credential: from flags and the environment, from `--from`'s
-/// workspace, or, at a terminal, from a lone workspace beside the target.
+/// Gather the server, space and credential: from flags and the environment, from
+/// `--from`'s workspace, or, at a terminal, from a lone workspace beside the target.
+/// Call it before entering the async runtime.
+///
+/// # Errors
+///
+/// `ConfedError::Usage` when `--from` is no workspace with a credential, or is of
+/// another server; and as [`init::prepare`].
 pub fn prepare(ctx: &mut Context, args: &CloneArgs) -> Result<InitInput> {
     let mut known = Known::default();
     if !args.all {
         let source = args.source.clone().unwrap_or_default();
-        // A space URL carries both the base URL and the key.
         match parse_space_url(&source) {
             Some((base_url, key)) => {
                 known.base_url = Some(base_url);
@@ -36,27 +40,23 @@ pub fn prepare(ctx: &mut Context, args: &CloneArgs) -> Result<InitInput> {
             None => known.space = Some(source),
         }
     }
-    known.from = match &args.from {
-        Some(path) => Some(Borrowed::load(&ctx.cwd.join(path))?),
-        None => {
-            let parent = match &known.space {
-                Some(key) => single_target(ctx, args, key)
-                    .parent()
-                    .map(Path::to_path_buf),
-                None => Some(all_root(ctx, args)),
-            };
-            match parent {
-                Some(parent) => offer_neighbour(ctx, &parent, known.base_url.as_deref())?,
-                None => None,
-            }
+    known.from = if let Some(path) = &args.from {
+        Some(Borrowed::load(&ctx.cwd.join(path))?)
+    } else {
+        let parent = match &known.space {
+            Some(key) => single_target(ctx, args, key)
+                .parent()
+                .map(Path::to_path_buf),
+            None => Some(all_root(ctx, args)),
+        };
+        match parent {
+            Some(parent) => offer_neighbour(ctx, &parent, known.base_url.as_deref())?,
+            None => None,
         }
     };
     init::prepare_with(ctx, &args.init, known)
 }
 
-/// Without `--from`, a workspace already beside the new one probably holds
-/// the credential. When it is the only one there for this instance, offer it;
-/// never take it unasked.
 fn offer_neighbour(
     ctx: &Context,
     parent: &Path,
@@ -89,10 +89,10 @@ fn offer_neighbour(
                 .is_none_or(|url| init::same_instance(url, &b.base_url))
         })
         .collect();
-    if found.len() != 1 {
+    // Only a lone neighbour is offered, and never taken unasked (ADR-0021#d122)
+    let (Some(candidate), true) = (found.pop(), found.is_empty()) else {
         return Ok(None);
-    }
-    let candidate = found.remove(0);
+    };
     let who = match &candidate.session.username {
         Some(user) => format!("{user} on {}", candidate.base_url),
         None => candidate.base_url.clone(),
@@ -104,9 +104,6 @@ fn offer_neighbour(
     Ok(prompt::confirm(&question, true)?.then_some(candidate))
 }
 
-/// Where a single space is cloned: DIRECTORY, or a folder named after the
-/// key — `@user` for a personal space `~user`, as `confed instance` names it:
-/// a shell reads a leading `~` as a home directory.
 fn single_target(ctx: &Context, args: &CloneArgs, key: &str) -> PathBuf {
     match &args.directory {
         Some(dir) => ctx.cwd.join(dir),
@@ -114,7 +111,6 @@ fn single_target(ctx: &Context, args: &CloneArgs, key: &str) -> PathBuf {
     }
 }
 
-/// The folder `--all` clones into: ROOT, or the current one.
 fn all_root(ctx: &Context, args: &CloneArgs) -> PathBuf {
     match &args.source {
         Some(root) => ctx.cwd.join(root),
@@ -122,6 +118,14 @@ fn all_root(ctx: &Context, args: &CloneArgs) -> PathBuf {
     }
 }
 
+/// Initialize a workspace and pull its space, or with `--all` do so for every
+/// space, going on past one that fails and reporting it.
+///
+/// # Errors
+///
+/// `ConfedError::State` when the directory is not empty, `ConfedError::Auth` when
+/// the server rejects the credential, `ConfedError::NotFound` when there is no such
+/// space or `--root` page, and whatever the first pull gives.
 pub async fn run(ctx: &mut Context, args: &CloneArgs, input: InitInput) -> Result<Output> {
     if args.all {
         return run_all(ctx, args, input).await;
@@ -160,8 +164,6 @@ pub async fn run(ctx: &mut Context, args: &CloneArgs, input: InitInput) -> Resul
     .warn_all(pull.warnings))
 }
 
-/// Store the part of the space `--root` and `--label` bind the workspace to,
-/// before the first pull: the page named, by id, URL or title.
 async fn bind_scope(
     ctx: &mut Context,
     client: &std::sync::Arc<dyn confed_api::ConfluenceClient>,
@@ -201,7 +203,6 @@ async fn bind_scope(
     Ok(json!({ "root": root, "label": args.label.as_ref().map(|l| l.trim().to_lowercase()) }))
 }
 
-/// What became of one space under `--all`.
 struct Entry {
     key: String,
     name: String,
@@ -211,9 +212,9 @@ struct Entry {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Status {
-    Cloned = 0,
-    Pulled = 1,
-    Skipped = 2,
+    Cloned,
+    Pulled,
+    Skipped,
 }
 
 impl Status {
@@ -226,13 +227,10 @@ impl Status {
     }
 }
 
-/// `clone --all`: every space, one after another. A space that fails is
-/// recorded and the rest still run; one that is already cloned is left as it
-/// is, or pulled with `--pull`, so an interrupted run can be resumed.
 async fn run_all(ctx: &mut Context, args: &CloneArgs, mut input: InitInput) -> Result<Output> {
     let root = all_root(ctx, args);
 
-    // One check up front: a rejected credential fails here, before any folder exists.
+    // A rejected credential must fail before any folder exists (ADR-0021#d131)
     let connected = init::connect(ctx, &input).await?;
     input.flavor_hint = Some(connected.flavor);
     let (chosen, unknown) = choose(connected.client.list_spaces(None).await?, args);
@@ -269,44 +267,7 @@ async fn run_all(ctx: &mut Context, args: &CloneArgs, mut input: InitInput) -> R
         });
     }
 
-    let style = &ctx.style;
-    let mut human = String::new();
-    let _ = writeln!(
-        human,
-        "Authenticated as {} on Confluence {}\n",
-        style.bold(&connected.user.display_name),
-        connected.flavor
-    );
-    let mut counts = [0usize; 4];
-    for entry in &entries {
-        let (label, detail) = match &entry.outcome {
-            Ok((status, pages)) => {
-                counts[*status as usize] += 1;
-                let pages = plural(*pages, "page", "pages");
-                let detail = match status {
-                    Status::Skipped => format!("{pages}, already cloned; --pull updates it"),
-                    _ => pages,
-                };
-                (status.as_str().to_string(), detail)
-            }
-            Err(e) => {
-                counts[3] += 1;
-                (style.red("failed"), error_text(e))
-            }
-        };
-        let _ = writeln!(human, "  {label:<8} {:<12} {detail}", entry.key);
-    }
-    if entries.is_empty() {
-        let _ = writeln!(human, "No spaces matched.");
-    } else {
-        let [cloned, pulled, skipped, failed] = counts;
-        let _ = writeln!(
-            human,
-            "\n{} in {}: {cloned} cloned, {pulled} pulled, {skipped} skipped, {failed} failed",
-            plural(entries.len(), "space", "spaces"),
-            root.display()
-        );
-    }
+    let human = summarize(&ctx.style, &connected, &root, &entries);
 
     let spaces: Vec<_> = entries
         .iter()
@@ -339,23 +300,67 @@ async fn run_all(ctx: &mut Context, args: &CloneArgs, mut input: InitInput) -> R
     });
 
     let mut output = Output::new(result, human).warn_all(warnings);
-    if counts[3] > 0 {
+    if entries.iter().any(|entry| entry.outcome.is_err()) {
         output = output.with_exit(ExitCode::Partial);
     }
     Ok(output)
 }
 
-/// The spaces `--all` takes: those named by `--include`, of any type, or else
-/// every space of `--type`; less `--exclude`. Also returns the included keys
-/// the server did not list.
+fn summarize(style: &Style, connected: &Connected, root: &Path, entries: &[Entry]) -> String {
+    let mut human = String::new();
+    let _ = writeln!(
+        human,
+        "Authenticated as {} on Confluence {}\n",
+        style.bold(&connected.user.display_name),
+        connected.flavor
+    );
+    let (mut cloned, mut pulled, mut skipped, mut failed) = (0, 0, 0, 0);
+    for entry in entries {
+        let (label, detail) = match &entry.outcome {
+            Ok((status, pages)) => {
+                match status {
+                    Status::Cloned => cloned += 1,
+                    Status::Pulled => pulled += 1,
+                    Status::Skipped => skipped += 1,
+                }
+                let pages = plural(*pages, "page", "pages");
+                let detail = match status {
+                    Status::Skipped => format!("{pages}, already cloned; --pull updates it"),
+                    _ => pages,
+                };
+                (status.as_str().to_string(), detail)
+            }
+            Err(e) => {
+                failed += 1;
+                (style.red("failed"), error_text(e))
+            }
+        };
+        let _ = writeln!(human, "  {label:<8} {:<12} {detail}", entry.key);
+    }
+    if entries.is_empty() {
+        let _ = writeln!(human, "No spaces matched.");
+    } else {
+        let _ = writeln!(
+            human,
+            "\n{} in {}: {cloned} cloned, {pulled} pulled, {skipped} skipped, {failed} failed",
+            plural(entries.len(), "space", "spaces"),
+            root.display()
+        );
+    }
+    human
+}
+
 fn choose(spaces: Vec<Space>, args: &CloneArgs) -> (Vec<Space>, Vec<String>) {
     let named = |list: &[String], key: &str| list.iter().any(|k| k.eq_ignore_ascii_case(key));
     let want_personal = args.space_type.as_deref() == Some("personal");
     let mut chosen: Vec<Space> = spaces
         .into_iter()
-        .filter(|s| match args.include.is_empty() {
-            true => is_personal(s) == want_personal,
-            false => named(&args.include, &s.id.key),
+        .filter(|s| {
+            if args.include.is_empty() {
+                is_personal(s) == want_personal
+            } else {
+                named(&args.include, &s.id.key)
+            }
         })
         .filter(|s| !named(&args.exclude, &s.id.key))
         .collect();
@@ -372,12 +377,10 @@ fn choose(spaces: Vec<Space>, args: &CloneArgs) -> (Vec<Space>, Vec<String>) {
     (chosen, unknown)
 }
 
-/// Personal spaces are typed so on both flavors, and keyed `~user`.
 fn is_personal(space: &Space) -> bool {
     space.kind.as_deref() == Some("personal") || space.id.key.starts_with('~')
 }
 
-/// Clone one space into `dir`, or deal with what is already there.
 async fn clone_one(
     ctx: &mut Context,
     args: &CloneArgs,
@@ -419,7 +422,6 @@ async fn clone_one(
         let mut input = input.clone();
         input.space = Some(key.to_string());
         let init_output = init::initialize(ctx, &args.init, input, dir).await?;
-        // Said once, not once per space.
         for warning in init_output.warnings {
             if !warnings.contains(&warning) {
                 warnings.push(warning);
@@ -448,12 +450,9 @@ async fn clone_one(
 }
 
 fn is_occupied(dir: &Path) -> bool {
-    dir.read_dir()
-        .map(|mut d| d.next().is_some())
-        .unwrap_or(false)
+    dir.read_dir().is_ok_and(|mut d| d.next().is_some())
 }
 
-/// A failure as one line: the message, and what to do about it.
 fn error_text(e: &ConfedError) -> String {
     match e.hint() {
         Some(hint) => format!("{e} ({hint})"),
@@ -461,8 +460,6 @@ fn error_text(e: &ConfedError) -> String {
     }
 }
 
-/// `https://site.atlassian.net/wiki/spaces/DOCS/...` → base URL + `DOCS`.
-/// Also handles Data Center's `/display/DOCS`.
 fn parse_space_url(source: &str) -> Option<(String, String)> {
     if !source.starts_with("http://") && !source.starts_with("https://") {
         return None;
@@ -474,7 +471,8 @@ fn parse_space_url(source: &str) -> Option<(String, String)> {
         .position(|s| *s == "spaces" || *s == "display")?;
     let key = segments.get(index + 1)?.to_string();
 
-    let context_path = segments[..index].join("/");
+    let context_path: Vec<&str> = segments.iter().copied().take(index).collect();
+    let context_path = context_path.join("/");
     let origin = format!("{}://{}", url.scheme(), url.host_str()?);
     let port = url.port().map(|p| format!(":{p}")).unwrap_or_default();
     let base = if context_path.is_empty() {
@@ -552,7 +550,7 @@ mod tests {
             ["DOCS", "ENG", "OPS"],
             "anything not personal, by key"
         );
-        assert!(unknown.is_empty());
+        assert_eq!(unknown, Vec::<String>::new());
 
         let (chosen, _) = choose(listed(), &args(&["--type", "personal"]));
         assert_eq!(keys(&chosen), ["~alice"]);
@@ -592,7 +590,7 @@ mod tests {
             ]),
         );
         assert!(chosen.is_empty());
-        assert!(unknown.is_empty());
+        assert_eq!(unknown, Vec::<String>::new());
 
         let (chosen, _) = choose(listed(), &args(&["--exclude", "OPS"]));
         assert_eq!(keys(&chosen), ["DOCS", "ENG"]);
