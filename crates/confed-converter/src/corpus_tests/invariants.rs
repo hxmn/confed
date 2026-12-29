@@ -5,7 +5,7 @@ use crate::{mdblock, pretty, storage_parse, storage_to_markdown};
 
 #[test]
 fn parser_survives_the_corpus_and_spans_reproduce_the_source() {
-    for f in corpus::load() {
+    for f in corpus::load().unwrap() {
         let doc = storage_parse::parse(&f.storage).unwrap_or_else(|e| panic!("{}: {e}", f.name));
         let mut prev_end = 0usize;
         for block in &doc.blocks {
@@ -31,7 +31,7 @@ fn parser_survives_the_corpus_and_spans_reproduce_the_source() {
 
 #[test]
 fn block_map_spans_are_valid_for_every_fixture() {
-    for f in corpus::load() {
+    for f in corpus::load().unwrap() {
         let c = storage_to_markdown(&f.storage, &corpus::options()).unwrap();
         c.block_map
             .validate_spans(&f.storage)
@@ -44,7 +44,7 @@ fn block_map_spans_are_valid_for_every_fixture() {
 
 #[test]
 fn rendered_markdown_re_splits_into_the_same_blocks() {
-    for f in corpus::load() {
+    for f in corpus::load().unwrap() {
         let c = storage_to_markdown(&f.storage, &corpus::options()).unwrap();
         let ranges = mdblock::split_blocks(&c.markdown);
         let expected: Vec<(usize, usize)> = c.block_map.blocks.iter().map(|b| b.md_span).collect();
@@ -58,7 +58,7 @@ fn rendered_markdown_re_splits_into_the_same_blocks() {
 
 #[test]
 fn block_hashes_match_the_markdown_they_describe() {
-    for f in corpus::load() {
+    for f in corpus::load().unwrap() {
         let c = storage_to_markdown(&f.storage, &corpus::options()).unwrap();
         for (i, entry) in c.block_map.blocks.iter().enumerate() {
             let text = c.block_map.block_markdown(i, &c.markdown).unwrap();
@@ -70,7 +70,7 @@ fn block_hashes_match_the_markdown_they_describe() {
 #[test]
 fn preserved_fences_hold_the_source_subtree() {
     let mut seen = 0usize;
-    for f in corpus::load() {
+    for f in corpus::load().unwrap() {
         let c = storage_to_markdown(&f.storage, &corpus::options()).unwrap();
         for (i, entry) in c.block_map.blocks.iter().enumerate() {
             if entry.kind != BlockKind::Preserved {
@@ -102,7 +102,7 @@ fn preserved_fences_hold_the_source_subtree() {
 
 #[test]
 fn formatting_preserves_the_document_and_is_a_fixed_point() {
-    for f in corpus::load() {
+    for f in corpus::load().unwrap() {
         let once = pretty::format(&f.storage);
         assert_eq!(
             pretty::minify(&once),
@@ -139,7 +139,7 @@ fn fence_body(md: &str) -> String {
 
 #[test]
 fn spans_plus_gaps_reconstruct_the_document() {
-    for f in corpus::load() {
+    for f in corpus::load().unwrap() {
         let c = storage_to_markdown(&f.storage, &corpus::options()).unwrap();
         let mut rebuilt = String::new();
         let mut cursor = 0usize;
@@ -155,7 +155,7 @@ fn spans_plus_gaps_reconstruct_the_document() {
 
 #[test]
 fn every_fixture_produces_at_least_one_block() {
-    for f in corpus::load() {
+    for f in corpus::load().unwrap() {
         let c = storage_to_markdown(&f.storage, &corpus::options()).unwrap();
         assert!(!c.block_map.is_empty(), "{}: no blocks", f.name);
         assert!(!c.markdown.trim().is_empty(), "{}: empty markdown", f.name);
@@ -166,7 +166,7 @@ fn every_fixture_produces_at_least_one_block() {
 fn the_corpus_covers_every_block_kind() {
     use std::collections::HashSet;
     let mut kinds: HashSet<String> = HashSet::new();
-    for f in corpus::load() {
+    for f in corpus::load().unwrap() {
         let c = storage_to_markdown(&f.storage, &corpus::options()).unwrap();
         for b in &c.block_map.blocks {
             kinds.insert(format!("{:?}", b.kind));

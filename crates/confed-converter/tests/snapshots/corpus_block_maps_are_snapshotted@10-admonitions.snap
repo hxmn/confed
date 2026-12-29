@@ -1,8 +1,0 @@
----
-source: crates/confed-converter/tests/golden.rs
----
-Admonition md 0..3 storage 0..156
-Admonition md 3..6 storage 157..370
-Admonition md 6..11 storage 371..602
-Admonition md 11..14 storage 603..763
-Admonition md 14..16 storage 764..971

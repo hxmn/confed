@@ -1,0 +1,15 @@
+---
+source: crates/confed-converter/tests/e2e/scenario_0004_corpus_rendering.rs
+---
+```confluence
+<ac:layout-section ac:type="two_equal">
+  <ac:layout-cell>
+    <p>Left column.</p>
+  </ac:layout-cell>
+  <ac:layout-cell>
+    <p>Right column.</p>
+  </ac:layout-cell>
+</ac:layout-section>
+```
+
+Full width footer.

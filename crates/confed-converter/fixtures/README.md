@@ -1,8 +1,9 @@
 # Conversion fixture corpus
 
-Storage-format documents used by the golden snapshot tests
-(`tests/golden.rs`) and by the block-patch property test
-(`tests/roundtrip.rs`).
+Storage-format documents used by the snapshot tests
+(`tests/e2e/scenario_0004_corpus_rendering.rs`), the block-patch property test
+(`tests/e2e/scenario_0005_edited_blocks.rs`), the round trips
+(`tests/e2e/scenario_0009_round_trip.rs`) and `src/corpus_tests`.
 
 ## Provenance
 

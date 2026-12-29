@@ -1,0 +1,10 @@
+---
+source: crates/confed-converter/tests/e2e/scenario_0004_corpus_rendering.rs
+---
+An inline card: [https://example.com/inline](https://example.com/inline) in a sentence.
+
+[https://example.com/block](https://example.com/block)
+
+[https://example.com/embed](https://example.com/embed)
+
+A plain [link](https://example.com/plain) beside them.

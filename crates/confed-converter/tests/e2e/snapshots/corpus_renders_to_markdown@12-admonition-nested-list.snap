@@ -1,0 +1,12 @@
+---
+source: crates/confed-converter/tests/e2e/scenario_0004_corpus_rendering.rs
+---
+> [!WARNING] Before you deploy
+> Check all of these:
+>
+> - migrations applied
+> - feature flag off
+>
+> ```bash
+> make check
+> ```

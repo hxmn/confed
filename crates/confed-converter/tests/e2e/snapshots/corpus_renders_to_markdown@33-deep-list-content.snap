@@ -1,0 +1,12 @@
+---
+source: crates/confed-converter/tests/e2e/scenario_0004_corpus_rendering.rs
+---
+- Item with a paragraph
+
+  and a second paragraph
+- Item with code
+
+  ```python
+  print("hi")
+  ```
+- Item with a link to [somewhere](https://example.test)

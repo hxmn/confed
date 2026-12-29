@@ -28,7 +28,7 @@ mod to_storage;
 #[cfg(test)]
 extern crate self as confed_converter;
 #[cfg(test)]
-#[path = "../tests/corpus.rs"]
+#[path = "../tests/e2e/corpus.rs"]
 mod corpus;
 #[cfg(test)]
 mod corpus_tests;

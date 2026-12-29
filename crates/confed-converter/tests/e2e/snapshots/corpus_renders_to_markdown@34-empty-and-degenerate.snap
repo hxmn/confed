@@ -1,0 +1,14 @@
+---
+source: crates/confed-converter/tests/e2e/scenario_0004_corpus_rendering.rs
+---
+```confluence
+<table>
+  <tbody></tbody>
+</table>
+```
+
+The only real content on the page.
+
+```
+
+```

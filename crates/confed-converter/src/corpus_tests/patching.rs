@@ -56,7 +56,7 @@ fn assert_untouched(
 
 #[test]
 fn no_edit_patch_reproduces_the_base_byte_for_byte() {
-    for f in corpus::load() {
+    for f in corpus::load().unwrap() {
         let c = storage_to_markdown(&f.storage, &corpus::options()).unwrap();
         let out = markdown_to_storage_patched(
             &f.storage,
@@ -77,7 +77,7 @@ fn no_edit_patch_reproduces_the_base_byte_for_byte() {
 #[test]
 fn editing_one_block_leaves_every_other_block_untouched() {
     let mut checked = 0usize;
-    for f in corpus::load() {
+    for f in corpus::load().unwrap() {
         let c = storage_to_markdown(&f.storage, &corpus::options()).unwrap();
         for i in editable(&c.block_map) {
             let new_md = perturb(&c, &[i]);
@@ -114,7 +114,7 @@ fn editing_a_random_subset_leaves_the_rest_untouched() {
             .wrapping_add(1_442_695_040_888_963_407);
         seed >> 33
     };
-    for f in corpus::load() {
+    for f in corpus::load().unwrap() {
         let c = storage_to_markdown(&f.storage, &corpus::options()).unwrap();
         let candidates = editable(&c.block_map);
         if candidates.is_empty() {
@@ -151,7 +151,7 @@ fn editing_a_random_subset_leaves_the_rest_untouched() {
 
 #[test]
 fn editing_every_block_still_produces_well_formed_storage() {
-    for f in corpus::load() {
+    for f in corpus::load().unwrap() {
         let c = storage_to_markdown(&f.storage, &corpus::options()).unwrap();
         let all = editable(&c.block_map);
         if all.is_empty() {
@@ -173,7 +173,7 @@ fn editing_every_block_still_produces_well_formed_storage() {
 
 #[test]
 fn deleting_a_block_removes_only_that_block() {
-    for f in corpus::load() {
+    for f in corpus::load().unwrap() {
         let c = storage_to_markdown(&f.storage, &corpus::options()).unwrap();
         if c.block_map.len() < 2 {
             continue;
@@ -215,7 +215,7 @@ fn deleting_a_block_removes_only_that_block() {
 
 #[test]
 fn inserting_a_block_does_not_disturb_its_neighbours() {
-    for f in corpus::load() {
+    for f in corpus::load().unwrap() {
         let c = storage_to_markdown(&f.storage, &corpus::options()).unwrap();
         for at in 0..=c.block_map.len() {
             let mut new_md = String::new();
@@ -247,7 +247,7 @@ fn inserting_a_block_does_not_disturb_its_neighbours() {
 
 #[test]
 fn a_stale_block_map_is_reported_rather_than_guessed_at() {
-    let f = &corpus::load()[0];
+    let f = &corpus::load().unwrap()[0];
     let c = storage_to_markdown(&f.storage, &corpus::options()).unwrap();
 
     let err = markdown_to_storage_patched(
@@ -275,7 +275,7 @@ fn a_stale_block_map_is_reported_rather_than_guessed_at() {
 
 #[test]
 fn a_corrupted_preserved_fence_fails_the_push() {
-    for f in corpus::load() {
+    for f in corpus::load().unwrap() {
         let c = storage_to_markdown(&f.storage, &corpus::options()).unwrap();
         let Some(i) = c
             .block_map

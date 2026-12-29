@@ -1,0 +1,10 @@
+---
+source: crates/confed-converter/tests/e2e/scenario_0004_corpus_rendering.rs
+---
+<!-- confed:toc -->
+
+## Overview
+
+```confluence
+<p>Migration is <ac:structured-macro ac:name="status" ac:schema-version="1"><ac:parameter ac:name="title">IN PROGRESS</ac:parameter><ac:parameter ac:name="colour">Yellow</ac:parameter></ac:structured-macro> as of today.</p>
+```
