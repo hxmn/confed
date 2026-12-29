@@ -10,12 +10,13 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+/// The database's file name, in the workspace root.
 pub const STATE_DB_FILENAME: &str = ".state.db";
+/// The schema this build reads and writes, kept in `meta`. A database with a higher one
+/// is refused.
 pub const SCHEMA_VERSION: u32 = 2;
 
-/// Adds the resolved-people cache and a fingerprint of everything a page's
-/// rendering depended on, so pull can re-render when any of it changes.
-const SCHEMA_V2: &str = r#"
+const SCHEMA_V2: &str = r"
 CREATE TABLE users (
   id            TEXT PRIMARY KEY,
   id_attr       TEXT NOT NULL,
@@ -26,12 +27,10 @@ CREATE TABLE users (
 );
 
 ALTER TABLE pages ADD COLUMN render_key TEXT NOT NULL DEFAULT '';
-"#;
+";
 
-/// Tables added since, in a form any build can live with: created when
-/// missing, and never looked at by a confed that does not know them. That is
-/// what lets them arrive without a schema version of their own.
-const SCHEMA_ADDITIONS: &str = r#"
+// no schema version of its own, so an older confed still opens it (ADR-0021#d52)
+const SCHEMA_ADDITIONS: &str = r"
 -- Attachments the server no longer lists, whose local copies a pull has yet to
 -- remove. `sha256` is the copy confed last wrote, so a file changed since is
 -- not taken for it.
@@ -41,9 +40,9 @@ CREATE TABLE IF NOT EXISTS removed_attachments (
   sha256   TEXT,
   PRIMARY KEY (page_id, filename)
 );
-"#;
+";
 
-const SCHEMA_V1: &str = r#"
+const SCHEMA_V1: &str = r"
 CREATE TABLE meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -134,45 +133,71 @@ CREATE TABLE sync_log (
   result       TEXT NOT NULL,
   detail       TEXT
 );
-"#;
+";
+const CONTEXT_SETTINGS: [&str; 3] = ["base_url", "flavor", "space_key"];
 
 /// The base record for a page: what the working file was materialized from.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PageRecord {
+    /// The page's id on the server.
     pub page_id: String,
+    /// Its title at the base version.
     pub title: String,
+    /// The file's name without `.md`; not always the slug of `title`, since a user may
+    /// choose it.
     pub slug: String,
+    /// The file's path relative to the workspace root, such as
+    /// `Handbook/Onboarding.md`.
     pub local_path: String,
+    /// The parent page's id, `None` for a page with no parent.
     pub parent_id: Option<String>,
+    /// The page's place among its siblings, when the server gives one.
     pub position: Option<i64>,
+    /// The base version: what a push sends as the version it edited.
     pub version: u32,
+    /// The server's status for the page: `current` for a live one.
     pub status: String,
+    /// Its labels at the base version.
     pub labels: Vec<String>,
+    /// Who the server names as the page's author.
     pub author: Option<String>,
+    /// When the page was created, as an ISO 8601 timestamp.
     pub created_at: Option<String>,
+    /// When the base version was written, as an ISO 8601 timestamp.
     pub updated_at: Option<String>,
     /// Storage-format body of the base version, uncompressed in memory.
     pub storage_body: String,
+    /// [`hash_str`] of `storage_body`.
     pub storage_hash: String,
+    /// Content hash of the file as the last sync wrote it. A file that hashes
+    /// differently has local edits.
     pub markdown_hash: String,
+    /// JSON map from storage blocks to Markdown blocks, for block-level pushes; `None`
+    /// when none was made.
     pub block_map: Option<String>,
+    /// Whether a merge conflict is waiting to be resolved in the file.
     pub sync_state: SyncState,
+    /// When the base was last written, as an ISO 8601 timestamp.
     pub synced_at: String,
-    /// Fingerprint of everything the Markdown on disk was rendered from: the
-    /// converter version and the people the page mentions. When it no longer
-    /// matches, the file is out of date even though neither side changed, and
-    /// pull re-renders it.
+    /// Fingerprint of what the Markdown was rendered from besides the page: the
+    /// converter's version and the people it mentions. When it no longer matches, pull
+    /// renders the file again.
     pub render_key: String,
 }
 
+/// Whether the last pull of a page left a conflict in its file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SyncState {
+    /// No conflict waiting. Says nothing about local edits.
     Clean,
+    /// The file has conflict markers from a merge.
     Conflicted,
 }
 
 impl SyncState {
+    /// The word stored in the database: `clean` or `conflicted`.
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             SyncState::Clean => "clean",
@@ -191,28 +216,48 @@ impl SyncState {
 /// What `fetch` last saw on the server.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RemotePage {
+    /// The page's id on the server.
     pub page_id: String,
+    /// Its current title.
     pub title: String,
+    /// The parent's id, which may be one confed has not listed.
     pub parent_id: Option<String>,
+    /// The page's place among its siblings, when the server gives one.
     pub position: Option<i64>,
+    /// The server's current version.
     pub version: u32,
+    /// The server's status for the page: `current` for a live one.
     pub status: String,
+    /// Its current labels.
     pub labels: Vec<String>,
+    /// Who the server names as the page's author.
     pub author: Option<String>,
+    /// When the page was created, as an ISO 8601 timestamp.
     pub created_at: Option<String>,
+    /// When this version was written, as an ISO 8601 timestamp.
     pub updated_at: Option<String>,
+    /// Storage-format body, `None` until it has been downloaded.
     pub storage_body: Option<String>,
+    /// [`hash_str`] of `storage_body`, `None` with it.
     pub storage_hash: Option<String>,
+    /// When fetch last saw the page, as an ISO 8601 timestamp.
     pub fetched_at: String,
+    /// Whether the page is gone from the server, or in its trash.
     pub deleted: bool,
 }
 
+/// An attachment of a page, as last listed, and the state of its local copy.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AttachmentRecord {
+    /// The attachment's id on the server.
     pub attachment_id: String,
+    /// The page it belongs to.
     pub page_id: String,
+    /// Its name, unique on the page.
     pub filename: String,
+    /// Its MIME type, when the server gives one.
     pub media_type: Option<String>,
+    /// Size in bytes of the server's version.
     pub file_size: Option<u64>,
     /// The server's version of the attachment, as last listed.
     pub version: u32,
@@ -227,25 +272,38 @@ pub struct AttachmentRecord {
 /// be in the sidecar.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RemovedAttachment {
+    /// The page it was on.
     pub page_id: String,
+    /// Its name in the page's sidecar.
     pub filename: String,
     /// Hash of the copy confed last wrote, if it ever wrote one.
     pub sha256: Option<String>,
 }
 
+/// A comment as the server last had it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CommentRecord {
+    /// The comment's id on the server.
     pub comment_id: String,
+    /// The page it is on.
     pub page_id: String,
+    /// The comment it answers, `None` for the start of a thread.
     pub parent_comment_id: Option<String>,
+    /// `footer` or `inline`.
     pub kind: String,
+    /// Who wrote it, as the server names them.
     pub author: Option<String>,
+    /// When it was written, as an ISO 8601 timestamp.
     pub created_at: Option<String>,
+    /// The text in storage format, when the server gave it.
     pub body_storage: Option<String>,
+    /// The text as Markdown.
     pub body_markdown: String,
+    /// Whether the thread is resolved.
     pub resolved: bool,
     /// JSON-encoded `InlineAnchor` for inline comments.
     pub anchor: Option<String>,
+    /// When it was last read from the server, as an ISO 8601 timestamp.
     pub synced_at: Option<String>,
 }
 
@@ -254,60 +312,84 @@ pub struct CommentRecord {
 pub struct UserRecord {
     /// The id as it appears in page markup.
     pub id: String,
-    /// Which `ri:user` attribute carried it.
+    /// Which `ri:user` attribute carried it: `account-id`, `userkey` or `username`.
     pub id_attr: String,
+    /// The login name, when the server gives one.
     pub username: Option<String>,
+    /// The name a mention shows.
     pub display_name: String,
+    /// Where a mention links to.
     pub profile_url: String,
+    /// When the person was looked up, as an ISO 8601 timestamp.
     pub fetched_at: String,
 }
 
+/// One line of the audit log, as `confed log --local` shows it.
 #[derive(Clone, Debug)]
 pub struct SyncLogEntry {
+    /// Rises with every entry.
     pub id: i64,
+    /// When it happened, as an ISO 8601 timestamp.
     pub ts: String,
+    /// What was done: `pull-merge`, `push-update`, `resolve`.
     pub op: String,
+    /// The page it was done to, `None` for the workspace as a whole.
     pub page_id: Option<String>,
+    /// The page's version before.
     pub from_version: Option<u32>,
+    /// The page's version after.
     pub to_version: Option<u32>,
+    /// How it went: `ok`, `merged`, or a word for what is wrong, such as `conflict`.
     pub result: String,
+    /// More about it, when there is more to say.
     pub detail: Option<String>,
 }
 
 /// A base page without its body. See [`StateDb::page_index`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct PageEntry {
+    /// The page's id on the server.
     pub page_id: String,
+    /// Its title at the base version.
     pub title: String,
+    /// The file's path relative to the workspace root.
     pub local_path: String,
+    /// The parent page's id, `None` for a page with no parent.
     pub parent_id: Option<String>,
+    /// The base version.
     pub version: u32,
 }
 
 /// A remote page without its body. See [`StateDb::remote_index`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct RemoteEntry {
+    /// The page's id on the server.
     pub page_id: String,
+    /// Its current title.
     pub title: String,
+    /// The parent's id, which may be one confed has not listed.
     pub parent_id: Option<String>,
+    /// The server's current version.
     pub version: u32,
+    /// Whether the page is gone from the server, or in its trash.
     pub deleted: bool,
 }
 
+/// An open `.state.db`.
 #[derive(Debug)]
 pub struct StateDb {
     conn: Connection,
     path: PathBuf,
-    /// Moves whenever something a page's conversion context is built from
-    /// may have changed — a page's title, path or parent, a remote page's
-    /// title or deletion, the people cache — and not otherwise, so the
-    /// context can be kept across a push of many pages. See
-    /// [`Self::index_generation`].
     index_generation: std::cell::Cell<u64>,
 }
 
 impl StateDb {
     /// Open an existing state DB, or fail with the "not initialized" error.
+    ///
+    /// # Errors
+    ///
+    /// Fails when there is no `.state.db` in `dir`, when a newer confed wrote it, or
+    /// when it cannot be opened or migrated.
     pub fn open(dir: &Path) -> Result<Self> {
         let path = dir.join(STATE_DB_FILENAME);
         if !path.exists() {
@@ -320,17 +402,26 @@ impl StateDb {
     }
 
     /// Create the state DB, or open it if it already exists.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file cannot be created or made private, or when an existing one
+    /// cannot be opened or migrated.
     pub fn create(dir: &Path) -> Result<Self> {
         let path = dir.join(STATE_DB_FILENAME);
         let conn = Connection::open(&path)?;
-        // It holds page bodies and comments: the user's alone, as the
-        // credential file is.
+        // it holds page bodies and comments, so only its owner may read it (ADR-0021#d53)
         crate::session::restrict_permissions(&path)?;
         let db = Self::configure(conn, path)?;
         db.migrate()?;
         Ok(db)
     }
 
+    /// A database that lives as long as the value, for tests.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `SQLite` cannot create the schema.
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
         let db = Self::configure(conn, PathBuf::from(":memory:"))?;
@@ -349,21 +440,33 @@ impl StateDb {
         })
     }
 
+    /// Where the database is; `:memory:` for one that has no file.
     pub fn path(&self) -> &Path {
         &self.path
     }
 
+    /// The connection itself, for statements this type has no method for.
     pub fn conn(&self) -> &Connection {
         &self.conn
     }
 
+    /// Start a transaction that rolls back unless it is committed. It does not join an
+    /// open one: use [`Self::atomically`] for that.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a transaction is open already or the database is locked.
     pub fn transaction(&mut self) -> Result<Transaction<'_>> {
         Ok(self.conn.transaction()?)
     }
 
     /// Run `f` as one transaction: every write it makes lands, or none does.
-    /// Inside another, it joins that one, so a function can be atomic on its
-    /// own and still part of a larger whole.
+    /// Inside another transaction it joins that one.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the error of `f`, or when the transaction cannot be opened or
+    /// committed.
     pub fn atomically<T>(&self, f: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
         let began = self.begin()?;
         let result = f(self);
@@ -372,20 +475,27 @@ impl StateDb {
     }
 
     /// Open a transaction unless one is open already, saying which. Pair it
-    /// with [`Self::finish`]; [`Self::atomically`] does both, for code that
-    /// does not need the workspace while the transaction is open.
+    /// with [`Self::finish`]. [`Self::atomically`] does both; use this pair when the
+    /// workspace itself is needed while the transaction is open.
+    ///
+    /// # Errors
+    ///
+    /// Fails when another process holds the write lock for longer than five seconds.
     pub fn begin(&self) -> Result<bool> {
         if !self.conn.is_autocommit() {
             return Ok(false);
         }
-        // IMMEDIATE takes the write lock now, so a second confed waits here
-        // (busy_timeout) instead of failing at the first write.
+        // takes the write lock now, so a second confed waits instead of failing (SPEC-0005#s10)
         self.conn.execute_batch("BEGIN IMMEDIATE")?;
         Ok(true)
     }
 
     /// Commit what [`Self::begin`] opened when `ok`, roll it back otherwise.
     /// Does nothing when `began` is false: the outer transaction decides.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot commit or roll back.
     pub fn finish(&self, began: bool, ok: bool) -> Result<()> {
         if !began {
             return Ok(());
@@ -393,19 +503,15 @@ impl StateDb {
         if ok {
             self.conn.execute_batch("COMMIT")?;
         } else {
-            // What the rolled-back writes said may have been read meanwhile.
+            // what the undone writes said may have been read meanwhile (ADR-0021#d54)
             self.touch_index();
             self.conn.execute_batch("ROLLBACK")?;
         }
         Ok(())
     }
 
-    /// Bring the schema up to this build's, as one transaction: a migration
-    /// stopped halfway — a crash, a disk filling up — leaves the database
-    /// as it was, not with some tables of the new schema and a version that
-    /// claims all of them. Taken with the write lock, so a second confed
-    /// opening the same database waits and then finds it done.
     fn migrate(&self) -> Result<()> {
+        // a migration stopped halfway leaves the database as it was (ADR-0021#d55)
         self.atomically(|db| {
             let has_meta: bool = db.conn.query_row(
                 "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta')",
@@ -441,14 +547,22 @@ impl StateDb {
     }
 
     /// Cheap corruption check, used by `confed doctor`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the check itself cannot run. Corruption is described in the text,
+    /// which is `ok` when there is none.
     pub fn integrity_check(&self) -> Result<String> {
         Ok(self
             .conn
             .query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))?)
     }
 
-    // ---- meta -------------------------------------------------------------
-
+    /// One setting or bookmark of the workspace, such as `space_key`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be read.
     pub fn get_meta(&self, key: &str) -> Result<Option<String>> {
         Ok(self
             .conn
@@ -458,9 +572,13 @@ impl StateDb {
             .optional()?)
     }
 
+    /// Store one setting, replacing what was there.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be written.
     pub fn set_meta(&self, key: &str, value: &str) -> Result<()> {
-        // The settings a conversion context is built from.
-        if matches!(key, "base_url" | "flavor" | "space_key") {
+        if CONTEXT_SETTINGS.contains(&key) {
             self.touch_index();
         }
         self.conn.execute(
@@ -471,8 +589,13 @@ impl StateDb {
         Ok(())
     }
 
+    /// Remove one setting; nothing happens when it is not there.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be written.
     pub fn delete_meta(&self, key: &str) -> Result<()> {
-        if matches!(key, "base_url" | "flavor" | "space_key") {
+        if CONTEXT_SETTINGS.contains(&key) {
             self.touch_index();
         }
         self.conn
@@ -480,6 +603,11 @@ impl StateDb {
         Ok(())
     }
 
+    /// Every setting, ordered by key.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be read.
     pub fn all_meta(&self) -> Result<Vec<(String, String)>> {
         let mut stmt = self
             .conn
@@ -488,8 +616,11 @@ impl StateDb {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
-    // ---- base pages -------------------------------------------------------
-
+    /// Store the base of a page, replacing the one it had.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be written or the body cannot be compressed.
     pub fn upsert_page(&self, page: &PageRecord) -> Result<()> {
         let before: Option<(String, String, Option<String>)> = self
             .conn
@@ -510,8 +641,9 @@ impl StateDb {
         upsert_page_on(&self.conn, page)
     }
 
-    /// See the field: how many times the index a conversion context is
-    /// built from may have changed. Equal values mean nothing has.
+    /// Changes whenever something a conversion context is built from may have changed:
+    /// a page's title, path or parent, a remote page's title or deletion, the people
+    /// cache, the workspace's server. While it stays the same, a context can be reused.
     pub fn index_generation(&self) -> u64 {
         self.index_generation.get()
     }
@@ -520,6 +652,11 @@ impl StateDb {
         self.index_generation.set(self.index_generation.get() + 1);
     }
 
+    /// The base of a page, `None` when the page was never synced.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be read or the stored body is corrupt.
     pub fn get_page(&self, page_id: &str) -> Result<Option<PageRecord>> {
         Ok(self
             .conn
@@ -534,6 +671,12 @@ impl StateDb {
             .optional()?)
     }
 
+    /// The base of the page whose file is at `local_path`, relative to the workspace
+    /// root.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be read or the stored body is corrupt.
     pub fn get_page_by_path(&self, local_path: &str) -> Result<Option<PageRecord>> {
         Ok(self
             .conn
@@ -548,6 +691,12 @@ impl StateDb {
             .optional()?)
     }
 
+    /// The base of every page, ordered by path. Use [`Self::all_pages_meta`] or
+    /// [`Self::page_index`] when the bodies are not needed: reading them is slow.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be read or a stored body is corrupt.
     pub fn all_pages(&self) -> Result<Vec<PageRecord>> {
         let mut stmt = self.conn.prepare(
             "SELECT page_id, title, slug, local_path, parent_id, position, version, status,
@@ -560,8 +709,11 @@ impl StateDb {
     }
 
     /// [`Self::all_pages`] without the bodies and block maps, which are left
-    /// empty: for what compares hashes and versions only, such as `status`.
-    /// Decompressing every body of a large space costs most of a scan.
+    /// empty. For what compares hashes and versions only, such as `status`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be read.
     pub fn all_pages_meta(&self) -> Result<Vec<PageRecord>> {
         let mut stmt = self.conn.prepare(
             "SELECT page_id, title, slug, local_path, parent_id, position, version, status,
@@ -573,8 +725,12 @@ impl StateDb {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
-    /// [`Self::all_remote`] the same way: a stored body reads as `Some("")`,
-    /// one still owed as `None`.
+    /// [`Self::all_remote`] without the bodies: one that is stored reads as `Some("")`,
+    /// one still to be downloaded as `None`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be read.
     pub fn all_remote_meta(&self) -> Result<Vec<RemotePage>> {
         let mut stmt = self.conn.prepare(
             "SELECT page_id, title, parent_id, position, version, status, labels, author,
@@ -589,6 +745,10 @@ impl StateDb {
 
     /// Every page's identity and place, without its body: for what needs the
     /// whole space but none of its content (links, titles, paths).
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be read.
     pub fn page_index(&self) -> Result<Vec<PageEntry>> {
         let mut stmt = self.conn.prepare(
             "SELECT page_id, title, local_path, parent_id, version FROM pages ORDER BY local_path",
@@ -606,6 +766,10 @@ impl StateDb {
     }
 
     /// [`Self::page_index`] for what fetch last saw.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be read.
     pub fn remote_index(&self) -> Result<Vec<RemoteEntry>> {
         let mut stmt = self.conn.prepare(
             "SELECT page_id, title, parent_id, version, deleted FROM remote_pages ORDER BY page_id",
@@ -622,6 +786,11 @@ impl StateDb {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
+    /// Forget the base of a page, with its attachments and comments.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be written.
     pub fn delete_page(&self, page_id: &str) -> Result<()> {
         self.touch_index();
         self.atomically(|db| {
@@ -641,6 +810,11 @@ impl StateDb {
         })
     }
 
+    /// Mark a page as conflicted, or as resolved.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be written.
     pub fn set_sync_state(&self, page_id: &str, state: SyncState) -> Result<()> {
         self.conn.execute(
             "UPDATE pages SET sync_state = ?2 WHERE page_id = ?1",
@@ -649,8 +823,12 @@ impl StateDb {
         Ok(())
     }
 
-    // ---- remote pages -----------------------------------------------------
-
+    /// Store what the server has for a page. Without a body, one stored earlier is
+    /// kept.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be written or the body cannot be compressed.
     pub fn upsert_remote(&self, page: &RemotePage) -> Result<()> {
         let before: Option<(String, i32)> = self
             .conn
@@ -660,12 +838,17 @@ impl StateDb {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        if before != Some((page.title.clone(), page.deleted as i32)) {
+        if before != Some((page.title.clone(), i32::from(page.deleted))) {
             self.touch_index();
         }
         upsert_remote_on(&self.conn, page)
     }
 
+    /// What fetch last saw of a page, `None` when it never did.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be read or the stored body is corrupt.
     pub fn get_remote(&self, page_id: &str) -> Result<Option<RemotePage>> {
         Ok(self
             .conn
@@ -679,6 +862,11 @@ impl StateDb {
             .optional()?)
     }
 
+    /// What fetch last saw of every page, deleted ones included, ordered by id.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be read or a stored body is corrupt.
     pub fn all_remote(&self) -> Result<Vec<RemotePage>> {
         let mut stmt = self.conn.prepare(
             "SELECT page_id, title, parent_id, position, version, status, labels, author,
@@ -689,6 +877,11 @@ impl StateDb {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
+    /// Record that the page is gone from the server. What was last seen of it is kept.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be written.
     pub fn mark_remote_deleted(&self, page_id: &str) -> Result<()> {
         self.touch_index();
         self.conn.execute(
@@ -698,6 +891,11 @@ impl StateDb {
         Ok(())
     }
 
+    /// Forget what fetch saw of a page.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be written.
     pub fn delete_remote(&self, page_id: &str) -> Result<()> {
         self.touch_index();
         self.conn.execute(
@@ -707,8 +905,12 @@ impl StateDb {
         Ok(())
     }
 
-    // ---- attachments ------------------------------------------------------
-
+    /// Store an attachment, replacing what was recorded under its id.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be written, or when another attachment of the
+    /// page has the name.
     pub fn upsert_attachment(&self, a: &AttachmentRecord) -> Result<()> {
         self.conn.execute(
             "INSERT INTO attachments
@@ -724,15 +926,20 @@ impl StateDb {
                 a.page_id,
                 a.filename,
                 a.media_type,
-                a.file_size.map(|v| v as i64),
+                a.file_size.map(u64::cast_signed),
                 a.version,
                 a.sha256,
-                a.downloaded as i32,
+                i32::from(a.downloaded),
             ],
         )?;
         Ok(())
     }
 
+    /// The attachments of a page, ordered by name.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be read.
     pub fn page_attachments(&self, page_id: &str) -> Result<Vec<AttachmentRecord>> {
         let mut stmt = self.conn.prepare(
             "SELECT attachment_id, page_id, filename, media_type, file_size, version, sha256, downloaded
@@ -744,7 +951,7 @@ impl StateDb {
                 page_id: r.get(1)?,
                 filename: r.get(2)?,
                 media_type: r.get(3)?,
-                file_size: r.get::<_, Option<i64>>(4)?.map(|v| v as u64),
+                file_size: r.get::<_, Option<i64>>(4)?.map(i64::cast_unsigned),
                 version: r.get(5)?,
                 sha256: r.get(6)?,
                 downloaded: r.get::<_, i32>(7)? != 0,
@@ -753,6 +960,11 @@ impl StateDb {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
+    /// Forget one attachment.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be written.
     pub fn delete_attachment(&self, attachment_id: &str) -> Result<()> {
         self.conn.execute(
             "DELETE FROM attachments WHERE attachment_id = ?1",
@@ -761,6 +973,11 @@ impl StateDb {
         Ok(())
     }
 
+    /// Forget every attachment of a page.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be written.
     pub fn clear_page_attachments(&self, page_id: &str) -> Result<()> {
         self.conn.execute(
             "DELETE FROM attachments WHERE page_id = ?1",
@@ -771,6 +988,10 @@ impl StateDb {
 
     /// Remember that the server no longer has this attachment, so the next
     /// pull removes the copy in the sidecar and a push does not upload it back.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be written.
     pub fn note_removed_attachment(
         &self,
         page_id: &str,
@@ -785,6 +1006,12 @@ impl StateDb {
         Ok(())
     }
 
+    /// The attachments of a page whose removal is still to be dealt with, ordered by
+    /// name.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be read.
     pub fn removed_attachments(&self, page_id: &str) -> Result<Vec<RemovedAttachment>> {
         let mut stmt = self.conn.prepare(
             "SELECT page_id, filename, sha256 FROM removed_attachments
@@ -800,7 +1027,11 @@ impl StateDb {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
-    /// The removal was dealt with, or the name is an attachment again.
+    /// Drop the note: the removal was dealt with, or the name is an attachment again.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be written.
     pub fn forget_removed_attachment(&self, page_id: &str, filename: &str) -> Result<()> {
         self.conn.execute(
             "DELETE FROM removed_attachments WHERE page_id = ?1 AND filename = ?2",
@@ -809,8 +1040,11 @@ impl StateDb {
         Ok(())
     }
 
-    // ---- comments ---------------------------------------------------------
-
+    /// Store a comment, replacing what was recorded under its id.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be written or the body cannot be compressed.
     pub fn upsert_comment(&self, c: &CommentRecord) -> Result<()> {
         self.conn.execute(
             "INSERT INTO comments
@@ -832,7 +1066,7 @@ impl StateDb {
                 c.created_at,
                 c.body_storage.as_ref().map(|b| compress(b)).transpose()?,
                 c.body_markdown,
-                c.resolved as i32,
+                i32::from(c.resolved),
                 c.anchor,
                 c.synced_at,
             ],
@@ -840,8 +1074,11 @@ impl StateDb {
         Ok(())
     }
 
-    /// The page a comment is on, by the comment's id: one lookup, where
-    /// scanning every page's comments costs the whole space.
+    /// The page a comment is on, `None` when the comment is not known.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be read.
     pub fn comment_page(&self, comment_id: &str) -> Result<Option<String>> {
         Ok(self
             .conn
@@ -853,6 +1090,11 @@ impl StateDb {
             .optional()?)
     }
 
+    /// The comments of a page, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be read.
     pub fn page_comments(&self, page_id: &str) -> Result<Vec<CommentRecord>> {
         let mut stmt = self.conn.prepare(
             "SELECT comment_id, page_id, parent_comment_id, kind, author, created_at,
@@ -878,6 +1120,11 @@ impl StateDb {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
+    /// Forget one comment.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be written.
     pub fn delete_comment(&self, comment_id: &str) -> Result<()> {
         self.conn.execute(
             "DELETE FROM comments WHERE comment_id = ?1",
@@ -886,15 +1133,22 @@ impl StateDb {
         Ok(())
     }
 
+    /// Forget every comment of a page.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be written.
     pub fn clear_page_comments(&self, page_id: &str) -> Result<()> {
         self.conn
             .execute("DELETE FROM comments WHERE page_id = ?1", params![page_id])?;
         Ok(())
     }
 
-    // ---- resolved people --------------------------------------------------
-
     /// Remember a person so their mentions render without another lookup.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be written.
     pub fn upsert_user(&self, user: &UserRecord) -> Result<()> {
         self.touch_index();
         self.conn.execute(
@@ -916,6 +1170,11 @@ impl StateDb {
         Ok(())
     }
 
+    /// Everybody confed has looked up.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be read.
     pub fn all_users(&self) -> Result<Vec<UserRecord>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, id_attr, username, display_name, profile_url, fetched_at FROM users",
@@ -933,12 +1192,21 @@ impl StateDb {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
+    /// The person with this id in page markup, `None` when nobody looked them up.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be read.
     pub fn get_user(&self, id: &str) -> Result<Option<UserRecord>> {
         Ok(self.all_users()?.into_iter().find(|u| u.id == id))
     }
 
-    // ---- fetch queue ------------------------------------------------------
-
+    /// Ask for parts of a page (`body`, `attachments`, `comments`) to be downloaded,
+    /// replacing what was asked for before. Entries survive an interrupted fetch.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be written.
     pub fn enqueue_fetch(&self, page_id: &str, needs: &[&str]) -> Result<()> {
         self.conn.execute(
             "INSERT INTO fetch_queue (page_id, needs, done) VALUES (?1, ?2, 0)
@@ -949,6 +1217,10 @@ impl StateDb {
     }
 
     /// Ask for more of a page without dropping what is already owed for it.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be read or written.
     pub fn enqueue_fetch_also(&self, page_id: &str, needs: &[&str]) -> Result<()> {
         let owed = self.pending_fetch(page_id)?.unwrap_or_default();
         let mut all: Vec<&str> = owed.iter().map(String::as_str).collect();
@@ -956,6 +1228,11 @@ impl StateDb {
         self.enqueue_fetch(page_id, &all)
     }
 
+    /// The pages still to be downloaded, each with the parts it needs, ordered by id.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be read.
     pub fn pending_fetches(&self) -> Result<Vec<(String, Vec<String>)>> {
         let mut stmt = self
             .conn
@@ -972,6 +1249,11 @@ impl StateDb {
         Ok(out)
     }
 
+    /// Settle a page's entry: everything it asked for has been read.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be written.
     pub fn mark_fetch_done(&self, page_id: &str) -> Result<()> {
         self.conn.execute(
             "UPDATE fetch_queue SET done = 1 WHERE page_id = ?1",
@@ -981,6 +1263,10 @@ impl StateDb {
     }
 
     /// What is still owed for one page, if anything is.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be read.
     pub fn pending_fetch(&self, page_id: &str) -> Result<Option<Vec<String>>> {
         let needs: Option<String> = self
             .conn
@@ -993,10 +1279,13 @@ impl StateDb {
         Ok(needs.map(|needs| serde_json::from_str(&needs).unwrap_or_default()))
     }
 
-    /// Part of what a page's entry asked for was read — its `attachments`, its
-    /// `comments` — without the page itself: take that off the entry, and
-    /// settle it once nothing is left. An entry still waiting for the body
-    /// stays whole, or the page would never be fetched.
+    /// Take the parts that were `read` (`attachments`, `comments`) off a page's entry,
+    /// and settle it once nothing is left. An entry still waiting for the body stays
+    /// whole.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be read or written.
     pub fn mark_fetched(&self, page_id: &str, read: &[&str]) -> Result<()> {
         let Some(needs) = self.pending_fetch(page_id)? else {
             return Ok(());
@@ -1017,29 +1306,45 @@ impl StateDb {
     }
 
     /// [`Self::mark_fetched`] for a page's comments.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be read or written.
     pub fn mark_comments_fetched(&self, page_id: &str) -> Result<()> {
         self.mark_fetched(page_id, &["comments"])
     }
 
+    /// Drop every entry, settled or not.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be written.
     pub fn clear_fetch_queue(&self) -> Result<()> {
         self.conn.execute("DELETE FROM fetch_queue", [])?;
         Ok(())
     }
 
+    /// How many entries are settled, and how many there are in all.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be read.
     pub fn fetch_queue_len(&self) -> Result<(usize, usize)> {
-        let total: i64 = self
-            .conn
-            .query_row("SELECT COUNT(*) FROM fetch_queue", [], |r| r.get(0))?;
-        let done: i64 =
-            self.conn
-                .query_row("SELECT COUNT(*) FROM fetch_queue WHERE done = 1", [], |r| {
-                    r.get(0)
-                })?;
-        Ok((done as usize, total as usize))
+        let count = |sql: &str| -> Result<usize> {
+            let rows: i64 = self.conn.query_row(sql, [], |r| r.get(0))?;
+            Ok(usize::try_from(rows).unwrap_or(usize::MAX))
+        };
+        let total = count("SELECT COUNT(*) FROM fetch_queue")?;
+        let done = count("SELECT COUNT(*) FROM fetch_queue WHERE done = 1")?;
+        Ok((done, total))
     }
 
-    // ---- audit log --------------------------------------------------------
-
+    /// Add a line to the audit log, dated now. The parameters are the fields of
+    /// [`SyncLogEntry`].
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be written.
     pub fn log(
         &self,
         op: &str,
@@ -1057,6 +1362,12 @@ impl StateDb {
         Ok(())
     }
 
+    /// The last `limit` lines of the audit log, newest first, of one page when
+    /// `page_id` is given.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be read.
     pub fn recent_log(&self, limit: usize, page_id: Option<&str>) -> Result<Vec<SyncLogEntry>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, ts, op, page_id, from_version, to_version, result, detail
@@ -1064,7 +1375,8 @@ impl StateDb {
              WHERE (?1 IS NULL OR page_id = ?1)
              ORDER BY id DESC LIMIT ?2",
         )?;
-        let rows = stmt.query_map(params![page_id, limit as i64], |r| {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let rows = stmt.query_map(params![page_id, limit], |r| {
             Ok(SyncLogEntry {
                 id: r.get(0)?,
                 ts: r.get(1)?,
@@ -1080,7 +1392,12 @@ impl StateDb {
     }
 }
 
-/// Upsert usable inside a transaction as well as on the connection.
+/// [`StateDb::upsert_page`] on a bare connection, for a transaction. It does not move
+/// [`StateDb::index_generation`].
+///
+/// # Errors
+///
+/// Fails when the database cannot be written or the body cannot be compressed.
 pub fn upsert_page_on(conn: &Connection, page: &PageRecord) -> Result<()> {
     conn.execute(
         "INSERT INTO pages
@@ -1122,6 +1439,12 @@ pub fn upsert_page_on(conn: &Connection, page: &PageRecord) -> Result<()> {
     Ok(())
 }
 
+/// [`StateDb::upsert_remote`] on a bare connection, for a transaction. It does not move
+/// [`StateDb::index_generation`].
+///
+/// # Errors
+///
+/// Fails when the database cannot be written or the body cannot be compressed.
 pub fn upsert_remote_on(conn: &Connection, page: &RemotePage) -> Result<()> {
     conn.execute(
         "INSERT INTO remote_pages
@@ -1153,7 +1476,7 @@ pub fn upsert_remote_on(conn: &Connection, page: &RemotePage) -> Result<()> {
                 .transpose()?,
             page.storage_hash,
             page.fetched_at,
-            page.deleted as i32,
+            i32::from(page.deleted),
         ],
     )?;
     Ok(())
@@ -1209,19 +1532,17 @@ fn remote_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<RemotePage> {
     })
 }
 
-/// A stored body that will not decompress. Reading it as empty would make
-/// the page look emptied — and a push would send that.
+// read as empty, the page would look emptied and a push would send that (ADR-0021#d56)
 fn corrupt_body(column: usize, e: ConfedError) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Blob, Box::new(e))
 }
 
-/// Bodies are stored compressed: a space of a few thousand pages is mostly XHTML.
 fn compress(text: &str) -> Result<Vec<u8>> {
     zstd::encode_all(text.as_bytes(), 3).map_err(|e| ConfedError::io("compressing page body", e))
 }
 
 fn decompress(bytes: &[u8]) -> Result<String> {
-    // What the `*_meta` queries select in a body's place.
+    // the `*_meta` queries select `X''` in a body's place (ADR-0021#d56)
     if bytes.is_empty() {
         return Ok(String::new());
     }
@@ -1229,10 +1550,14 @@ fn decompress(bytes: &[u8]) -> Result<String> {
     String::from_utf8(raw).map_err(|e| ConfedError::Other(format!("stored body is not UTF-8: {e}")))
 }
 
+/// The current time as confed stores it: UTC, ISO 8601, to the second.
+#[must_use]
 pub fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
+/// The SHA-256 of a text as lowercase hex, the form every stored hash has.
+#[must_use]
 pub fn hash_str(text: &str) -> String {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
@@ -1240,7 +1565,6 @@ pub fn hash_str(text: &str) -> String {
     hex(&h.finalize())
 }
 
-/// Lowercase hex, the form every stored hash has always been written in.
 pub(crate) fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
     bytes
@@ -1257,7 +1581,6 @@ mod tests {
 
     #[test]
     fn hashes_are_stored_as_lowercase_hex() {
-        // Stored hashes are compared with fresh ones, so their form must never change.
         assert_eq!(
             hash_str("abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
@@ -1265,7 +1588,6 @@ mod tests {
         assert_eq!(hex(&[0x00, 0x0f, 0xa0, 0xff]), "000fa0ff");
     }
 
-    /// The state database holds page bodies: only its owner may read it.
     #[cfg(unix)]
     #[test]
     fn the_state_database_is_private() {
@@ -1311,8 +1633,6 @@ mod tests {
         }
     }
 
-    /// A failure anywhere in an atomic run leaves nothing of it behind, and a
-    /// run inside another becomes part of it rather than committing early.
     #[test]
     fn atomic_runs_commit_whole_or_not_at_all_and_nest() {
         let db = StateDb::open_in_memory().unwrap();
@@ -1328,7 +1648,6 @@ mod tests {
 
         let outer: Result<()> = db.atomically(|db| {
             db.upsert_page(&sample_page("1002"))?;
-            // delete_page is atomic on its own; here it joins the outer run.
             db.delete_page("1002")?;
             db.upsert_page(&sample_page("1003"))?;
             Err(ConfedError::Other("stopped".into()))
@@ -1345,8 +1664,6 @@ mod tests {
         assert_eq!(db.page_index().unwrap()[0].page_id, "1004");
     }
 
-    /// A body that will not decompress is an error. Read as empty, it would
-    /// look like a page emptied on purpose — and push would send that.
     #[test]
     fn a_corrupt_stored_body_is_an_error_not_an_empty_page() {
         let db = StateDb::open_in_memory().unwrap();
@@ -1359,7 +1676,6 @@ mod tests {
             .unwrap();
         assert!(db.get_page("1001").is_err());
         assert!(db.all_pages().is_err());
-        // What needs no body still reads.
         assert_eq!(db.page_index().unwrap().len(), 1);
     }
 
@@ -1384,7 +1700,6 @@ mod tests {
             page
         );
 
-        // Upsert is idempotent and updates in place.
         let mut updated = page;
         updated.version = 8;
         updated.storage_body = "<p>changed</p>".into();
@@ -1430,9 +1745,15 @@ mod tests {
             .unwrap();
 
         db.delete_page("1").unwrap();
-        assert!(db.page_attachments("1").unwrap().is_empty());
-        assert!(db.removed_attachments("1").unwrap().is_empty());
-        assert!(db.page_comments("1").unwrap().is_empty());
+        assert_eq!(
+            db.page_attachments("1").unwrap(),
+            [] as [AttachmentRecord; 0]
+        );
+        assert_eq!(
+            db.removed_attachments("1").unwrap(),
+            [] as [RemovedAttachment; 0]
+        );
+        assert_eq!(db.page_comments("1").unwrap(), [] as [CommentRecord; 0]);
     }
 
     #[test]
@@ -1443,7 +1764,6 @@ mod tests {
         db.note_removed_attachment("1", "never-downloaded.png", None)
             .unwrap();
         db.note_removed_attachment("2", "other.png", None).unwrap();
-        // Noted twice, it is still one removal, with the later hash.
         db.note_removed_attachment("1", "old.png", Some("def"))
             .unwrap();
 
@@ -1471,7 +1791,10 @@ mod tests {
                 .unwrap();
         }
         let db = StateDb::open(dir.path()).unwrap();
-        assert!(db.removed_attachments("1").unwrap().is_empty());
+        assert_eq!(
+            db.removed_attachments("1").unwrap(),
+            [] as [RemovedAttachment; 0]
+        );
         assert_eq!(
             db.get_meta("schema_version").unwrap().as_deref(),
             Some(SCHEMA_VERSION.to_string().as_str()),
@@ -1520,7 +1843,6 @@ mod tests {
         };
         db.upsert_remote(&remote).unwrap();
 
-        // A listing pass has no body; it must not wipe the one we already have.
         remote.storage_body = None;
         remote.storage_hash = None;
         remote.version = 4;
@@ -1544,11 +1866,9 @@ mod tests {
         assert_eq!(pending[0].0, "2");
         assert_eq!(db.fetch_queue_len().unwrap(), (1, 2));
 
-        // Re-enqueueing a done page resets it (its version changed again).
         db.enqueue_fetch("1", &["body"]).unwrap();
         assert_eq!(db.pending_fetches().unwrap().len(), 2);
 
-        // Reading a page's comments settles only an entry that wanted no more.
         db.enqueue_fetch("3", &["comments"]).unwrap();
         db.mark_comments_fetched("1").unwrap();
         db.mark_comments_fetched("3").unwrap();
@@ -1560,7 +1880,6 @@ mod tests {
             .collect();
         assert_eq!(pending, ["1", "2"], "the body of page 1 is still owed");
 
-        // Half of what was asked for leaves the other half owed.
         db.enqueue_fetch("4", &["attachments", "comments"]).unwrap();
         db.mark_fetched("4", &["attachments"]).unwrap();
         assert_eq!(
@@ -1576,7 +1895,6 @@ mod tests {
         );
         db.mark_fetched("nobody", &["comments"]).unwrap();
 
-        // Asking for more of a page keeps what it was already owed.
         db.enqueue_fetch("5", &["comments"]).unwrap();
         db.enqueue_fetch_also("5", &["attachments", "comments"])
             .unwrap();
@@ -1634,14 +1952,7 @@ mod tests {
         let err = StateDb::open(dir.path()).unwrap_err();
         assert!(err.to_string().contains("newer confed"));
     }
-}
 
-#[cfg(test)]
-mod migration_tests {
-    use super::*;
-
-    /// A migration that fails partway leaves the database as it found it:
-    /// still version 1, with none of version 2 applied.
     #[test]
     fn a_failed_migration_changes_nothing() {
         let dir = tempfile::tempdir().unwrap();
@@ -1653,8 +1964,6 @@ mod migration_tests {
                 [],
             )
             .unwrap();
-            // Version 2 creates `users`, then adds this column — which is
-            // already there, so its second step fails after its first worked.
             conn.execute_batch("ALTER TABLE pages ADD COLUMN render_key TEXT")
                 .unwrap();
         }
@@ -1682,13 +1991,10 @@ mod migration_tests {
         );
     }
 
-    /// A database written by an older confed is migrated in place, keeping the
-    /// pages it already knows about.
     #[test]
     fn a_v1_database_gains_the_v2_tables_without_losing_pages() {
         let dir = tempfile::tempdir().unwrap();
         {
-            // Build the schema as version 1 left it.
             let conn = Connection::open(dir.path().join(STATE_DB_FILENAME)).unwrap();
             conn.execute_batch(SCHEMA_V1).unwrap();
             conn.execute(
@@ -1723,7 +2029,6 @@ mod migration_tests {
         );
         assert_eq!(page.storage_body, "<p>Kept.</p>");
 
-        // The people cache exists and works.
         db.upsert_user(&UserRecord {
             id: "key-1".into(),
             id_attr: "userkey".into(),

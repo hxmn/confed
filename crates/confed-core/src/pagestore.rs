@@ -1,25 +1,18 @@
 //! `.pages.db` — content confed has already downloaded, keyed by version.
 //!
-//! A page body at a given version never changes, so it only ever needs to be
-//! downloaded once. Keeping it here rather than in `.state.db` means the cache
-//! survives everything that rebuilds sync state — a fresh clone of a repository
-//! that tracks the Markdown but not the state, a `confed init` over an existing
-//! tree, a version that goes back to one seen before — and `fetch` degenerates
-//! to asking which versions exist and which attachments and comments changed.
-//!
-//! Nothing here is authoritative. Deleting the file costs bandwidth, not
-//! correctness.
+//! A page body at a given version never changes, so it is downloaded once. The cache is
+//! apart from `.state.db`, so it outlives a state that is rebuilt. Nothing here is
+//! authoritative: deleting the file costs bandwidth, not correctness.
 
 use crate::error::{ConfedError, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+/// The cache's file name, in the workspace root.
 pub const PAGES_DB_FILENAME: &str = ".pages.db";
 
-/// Versions kept per page. Enough that flipping between a couple of recent
-/// versions stays free, without growing without bound.
-const KEEP_VERSIONS_PER_PAGE: usize = 5;
+const KEEP_VERSIONS_PER_PAGE: u32 = 5;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS page_versions (
@@ -59,10 +52,13 @@ const ATTACHMENTS_CHECKED_AT: &str = "attachments_checked_at";
 /// Attachment and comment snapshots for one page, as JSON.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PageExtras {
+    /// The attachments, as a JSON array.
     pub attachments: String,
+    /// The comments, as a JSON array.
     pub comments: String,
 }
 
+/// An open `.pages.db`.
 #[derive(Debug)]
 pub struct PageStore {
     conn: Connection,
@@ -70,11 +66,16 @@ pub struct PageStore {
 }
 
 impl PageStore {
+    /// Open the cache of the workspace at `dir`, creating it when it is not there.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file cannot be created, made private or read as a database.
     pub fn open(dir: &Path) -> Result<Self> {
         let path = dir.join(PAGES_DB_FILENAME);
         let new = !path.exists();
         let conn = Connection::open(&path)?;
-        // Page bodies: the user's alone.
+        // it holds page bodies, so only its owner may read it (ADR-0021#d53)
         if new {
             crate::session::restrict_permissions(&path)?;
         }
@@ -84,6 +85,11 @@ impl PageStore {
         Ok(Self { conn, path })
     }
 
+    /// A cache that lives as long as the value, for tests.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `SQLite` cannot create the tables.
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch(SCHEMA)?;
@@ -93,11 +99,16 @@ impl PageStore {
         })
     }
 
+    /// Where the cache is; `:memory:` for one that has no file.
     pub fn path(&self) -> &Path {
         &self.path
     }
 
     /// The body of a page at a version, if it has ever been downloaded.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the cache cannot be read or the stored body is corrupt.
     pub fn body(&self, page_id: &str, version: u32) -> Result<Option<String>> {
         let stored: Option<Vec<u8>> = self
             .conn
@@ -110,6 +121,12 @@ impl PageStore {
         stored.map(|bytes| decompress(&bytes)).transpose()
     }
 
+    /// Keep the body of a page at a version. Only the newest few versions of a page
+    /// stay.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the cache cannot be written or the body cannot be compressed.
     pub fn put_body(&self, page_id: &str, version: u32, storage: &str) -> Result<()> {
         self.conn.execute(
             "INSERT INTO page_versions (page_id, version, storage_body, storage_hash, fetched_at)
@@ -130,7 +147,6 @@ impl PageStore {
         Ok(())
     }
 
-    /// Drop all but the newest few versions of one page.
     fn prune(&self, page_id: &str) -> Result<()> {
         self.conn.execute(
             "DELETE FROM page_versions
@@ -138,12 +154,16 @@ impl PageStore {
                  SELECT version FROM page_versions WHERE page_id = ?1
                  ORDER BY version DESC LIMIT ?2
              )",
-            params![page_id, KEEP_VERSIONS_PER_PAGE as i64],
+            params![page_id, KEEP_VERSIONS_PER_PAGE],
         )?;
         Ok(())
     }
 
     /// Attachment and comment snapshots, if they were captured at this version.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the cache cannot be read.
     pub fn extras(&self, page_id: &str, version: u32) -> Result<Option<PageExtras>> {
         Ok(self
             .conn
@@ -161,6 +181,12 @@ impl PageStore {
             .optional()?)
     }
 
+    /// Keep the attachment and comment snapshots of a page, replacing those of any
+    /// version.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the cache cannot be written.
     pub fn put_extras(&self, page_id: &str, version: u32, extras: &PageExtras) -> Result<()> {
         self.conn.execute(
             "INSERT INTO page_extras (page_id, version, attachments, comments, fetched_at)
@@ -179,11 +205,14 @@ impl PageStore {
         Ok(())
     }
 
-    /// Replace the comment snapshot taken at this version, leaving the
-    /// attachments beside it alone. Without a snapshot at this version there is
-    /// nothing to bring up to date, and nothing is written: half a snapshot
-    /// would restore as "this page has no attachments".
+    /// Replace the comment snapshot taken at this version, leaving the attachments
+    /// beside it alone. Without a snapshot at this version nothing is written.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the cache cannot be written.
     pub fn put_comments(&self, page_id: &str, version: u32, comments: &str) -> Result<()> {
+        // half a snapshot would restore as "this page has no attachments" (ADR-0021#d57)
         self.conn.execute(
             "UPDATE page_extras SET comments = ?3, fetched_at = ?4
              WHERE page_id = ?1 AND version = ?2",
@@ -192,9 +221,12 @@ impl PageStore {
         Ok(())
     }
 
-    /// Record the attachments seen at this version when the comments beside
-    /// them could not be read: the comments already cached are kept, as the
-    /// ones in the state are, until [`Self::put_comments`] replaces them.
+    /// Record the attachments seen at this version when the comments could not be read.
+    /// The comments already cached are kept until [`Self::put_comments`] replaces them.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the cache cannot be written.
     pub fn put_attachments(&self, page_id: &str, version: u32, attachments: &str) -> Result<()> {
         self.conn.execute(
             "INSERT INTO page_extras (page_id, version, attachments, comments, fetched_at)
@@ -207,9 +239,12 @@ impl PageStore {
         Ok(())
     }
 
-    /// Replace the attachment snapshot taken at this version, leaving the
-    /// comments beside it alone — [`Self::put_comments`] the other way round,
-    /// and as careful not to write half a snapshot.
+    /// Replace the attachment snapshot taken at this version, leaving the comments
+    /// beside it alone. Without a snapshot at this version nothing is written.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the cache cannot be written.
     pub fn refresh_attachments(
         &self,
         page_id: &str,
@@ -225,19 +260,38 @@ impl PageStore {
     }
 
     /// When the cached comments were last known to be current, if ever.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the cache cannot be read.
     pub fn comments_checked_at(&self) -> Result<Option<String>> {
         self.meta(COMMENTS_CHECKED_AT)
     }
 
+    /// Record when the cached comments were known to be current: an ISO 8601 timestamp.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the cache cannot be written.
     pub fn set_comments_checked_at(&self, when: &str) -> Result<()> {
         self.set_meta(COMMENTS_CHECKED_AT, when)
     }
 
     /// When the cached attachment lists were last known to be current, if ever.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the cache cannot be read.
     pub fn attachments_checked_at(&self) -> Result<Option<String>> {
         self.meta(ATTACHMENTS_CHECKED_AT)
     }
 
+    /// Record when the cached attachment lists were known to be current: an ISO 8601
+    /// timestamp.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the cache cannot be written.
     pub fn set_attachments_checked_at(&self, when: &str) -> Result<()> {
         self.set_meta(ATTACHMENTS_CHECKED_AT, when)
     }
@@ -262,11 +316,13 @@ impl PageStore {
         Ok(())
     }
 
-    /// How many page versions are cached, for `doctor` and tests.
-    /// Copy everything cached for these pages into `other` — every version
-    /// of the body and the attachment and comment snapshot — keeping what
-    /// `other` already has. A page moved to another space keeps its cache, so
-    /// the destination never downloads what the source already had.
+    /// Copy everything cached for these pages into `other`, keeping what `other`
+    /// already has. Use it when pages move to another space, so nothing is downloaded
+    /// again.
+    ///
+    /// # Errors
+    ///
+    /// Fails when this cache cannot be read or `other` cannot be written.
     pub fn copy_pages_to(&self, other: &PageStore, page_ids: &[String]) -> Result<()> {
         for page_id in page_ids {
             let mut stmt = self.conn.prepare(
@@ -320,6 +376,10 @@ impl PageStore {
     }
 
     /// Drop everything cached for these pages.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the cache cannot be written.
     pub fn forget_pages(&self, page_ids: &[String]) -> Result<()> {
         for page_id in page_ids {
             self.conn.execute(
@@ -335,6 +395,10 @@ impl PageStore {
     }
 
     /// Versions cached for a page, newest first.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the cache cannot be read.
     pub fn versions(&self, page_id: &str) -> Result<Vec<u32>> {
         let mut stmt = self.conn.prepare(
             "SELECT version FROM page_versions WHERE page_id = ?1 ORDER BY version DESC",
@@ -343,18 +407,32 @@ impl PageStore {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
+    /// How many page versions are cached, for `doctor`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the cache cannot be read.
     pub fn len(&self) -> Result<usize> {
         let count: i64 = self
             .conn
             .query_row("SELECT COUNT(*) FROM page_versions", [], |r| r.get(0))?;
-        Ok(count as usize)
+        Ok(usize::try_from(count).unwrap_or(usize::MAX))
     }
 
+    /// Whether no page version is cached.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the cache cannot be read.
     pub fn is_empty(&self) -> Result<bool> {
         Ok(self.len()? == 0)
     }
 
     /// Forget everything. The next fetch downloads it again.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the cache cannot be written.
     pub fn clear(&self) -> Result<()> {
         self.conn.execute("DELETE FROM page_versions", [])?;
         self.conn.execute("DELETE FROM page_extras", [])?;
@@ -397,7 +475,6 @@ mod tests {
         store.put_body("1", 7, "<p>seven</p>").unwrap();
         store.put_body("1", 8, "<p>eight</p>").unwrap();
 
-        // A page reverted on the server costs nothing to pull again.
         assert_eq!(store.body("1", 7).unwrap().as_deref(), Some("<p>seven</p>"));
         assert_eq!(store.body("1", 8).unwrap().as_deref(), Some("<p>eight</p>"));
     }
@@ -411,7 +488,7 @@ mod tests {
                 .unwrap();
         }
 
-        assert_eq!(store.len().unwrap(), KEEP_VERSIONS_PER_PAGE);
+        assert_eq!(store.len().unwrap(), KEEP_VERSIONS_PER_PAGE as usize);
         assert!(store.body("1", 12).unwrap().is_some(), "the newest is kept");
         assert!(
             store.body("1", 1).unwrap().is_none(),
@@ -452,7 +529,6 @@ mod tests {
             "the attachments are left alone"
         );
 
-        // Attachments seen at a new version, the comments unread: those stay.
         store.put_attachments("1", 8, "[\"a\",\"b\"]").unwrap();
         let stored = store.extras("1", 8).unwrap().unwrap();
         assert_eq!(
@@ -462,13 +538,11 @@ mod tests {
         store.put_extras("1", 7, &extras).unwrap();
         store.put_comments("1", 7, "[1,2]").unwrap();
 
-        // No snapshot at that version, or none at all: nothing to update.
         store.put_comments("1", 8, "[9]").unwrap();
         store.put_comments("2", 1, "[9]").unwrap();
         assert_eq!(store.extras("1", 7).unwrap().unwrap().comments, "[1,2]");
         assert!(store.extras("2", 1).unwrap().is_none());
 
-        // And the same the other way round, for attachments listed again.
         store.refresh_attachments("1", 7, "[\"a\",\"c\"]").unwrap();
         store.refresh_attachments("1", 8, "[]").unwrap();
         store.refresh_attachments("2", 1, "[\"z\"]").unwrap();
@@ -495,7 +569,6 @@ mod tests {
             Some("2026-02-02T00:00:00Z")
         );
 
-        // The attachments have a mark of their own.
         assert_eq!(store.attachments_checked_at().unwrap(), None);
         store
             .set_attachments_checked_at("2026-03-03T00:00:00Z")
