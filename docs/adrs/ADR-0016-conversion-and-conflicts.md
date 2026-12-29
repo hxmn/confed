@@ -1,4 +1,4 @@
-# 03 — Conversion & Conflict Strategy
+# ADR-0016: Conversion & Conflict Strategy
 
 Status: design of record — where the implementation differs, the user documentation in `docs/` and the code are what is current
 
@@ -79,7 +79,7 @@ Never lossy: blocks the user didn't touch, and preserved `confluence` fences.
 
 **Decision: sidecar with anchor text + context (option 2), not invisible in-body markers.**
 
-> **Revised by [design 06](06-inline-comment-marks.md):** open inline threads are now
+> **Revised by [ADR-0017](ADR-0017-inline-comment-marks.md):** open inline threads are now
 > also shown in the body as a stripped *mark layer* (`<!--c ID …-->…<!--/c ID-->`),
 > placed from the storage marker rather than by text search. The sidecar, the anchor
 > record and the re-anchoring rules below all stay; re-anchoring becomes the fallback.
@@ -94,7 +94,7 @@ The sidecar costs "you don't see comments while reading the page body" — mitig
 
 Anchor record (in `comments.anchor` and the sidecar):
 `{ text, context_before (32 chars), context_after (32 chars), marker_ref }` (the planned
-`block_hash` was dropped: a comment is placed by its marker ref, design 06 §4)
+`block_hash` was dropped: a comment is placed by its marker ref, ADR-0017 §4)
 where `marker_ref` is Confluence's own inline-marker reference (Cloud provides it; DC v1
 exposes the marker inside the stored body).
 

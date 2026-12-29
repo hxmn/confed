@@ -1,6 +1,6 @@
 # ADR-0012: Cloud credentials: classic API tokens only
 
-Status: accepted. Was Q12 of design 05.
+Status: accepted. Was Q12 of ADR-0014.
 
 *Decided 2026-12-01* (#112).
 Atlassian now also issues scoped API tokens, which work only through its gateway,

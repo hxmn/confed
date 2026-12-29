@@ -13,15 +13,15 @@ Milestone: workspace builds & is clippy-clean; `confed --help`, `confed config -
   - **Accept:** `cargo build --workspace && cargo clippy --workspace -- -D warnings` pass; deps flow only `confed → core → {api, convert}`.
 - [x] CI skeleton (GitHub Actions): fmt + clippy + test on linux; cache setup.
   - **Accept:** green run on a PR touching each crate.
-- [x] Error model: `ConfedError` enum in `confed-core` with variants mapped 1:1 to the exit-code table (design 04); `anyhow` only at the binary edge.
+- [x] Error model: `ConfedError` enum in `confed-core` with variants mapped 1:1 to the exit-code table (PLAN-0012); `anyhow` only at the binary edge.
   - **Accept:** unit test asserts every variant → documented exit code; codes match design table.
 
 ## CLI skeleton & output layer
 
-- [x] `clap` (derive) skeleton: all commands from design 04 registered as stubs (`unimplemented` → exit 1 with "not yet implemented"); global flags (`--json`, `--non-interactive`, `--base-url`, `--token`, `--user`, `--space`, `--flavor`, `--concurrency`, `-C`, `-v/-q/--log`, `--yes`) parsed globally.
+- [x] `clap` (derive) skeleton: all commands from PLAN-0012 registered as stubs (`unimplemented` → exit 1 with "not yet implemented"); global flags (`--json`, `--non-interactive`, `--base-url`, `--token`, `--user`, `--space`, `--flavor`, `--concurrency`, `-C`, `-v/-q/--log`, `--yes`) parsed globally.
   - **Accept:** `confed --help` and `confed <cmd> --help` render for every command; `trycmd` golden tests for help output.
 - [x] Output layer: `Report` type rendering either human text or the JSON envelope (`confed.schema=1`, `ok`, `exit_code`, `result`, `errors[]`, `warnings[]`); `--json` implies `--non-interactive`; NDJSON `--stream` plumbing (used later).
-  - **Accept:** snapshot tests of envelope for ok/error cases; envelope matches design 04 exactly.
+  - **Accept:** snapshot tests of envelope for ok/error cases; envelope matches PLAN-0012 exactly.
 - [x] `tracing` init: stderr only, `CONFED_LOG`/`-v` control; `Secret<String>` newtype with redacted Debug/Display used for all credentials.
   - **Accept:** test proves a formatted request log containing a `Secret` renders `***`.
 
@@ -34,11 +34,11 @@ Milestone: workspace builds & is clippy-clean; `confed --help`, `confed config -
 
 ## Storage layer
 
-- [x] `.session.db` module: create with explicit `0600`; refuse group/world-readable existing file (exit 7); schema from design 02 §3; single-row enforcement.
+- [x] `.session.db` module: create with explicit `0600`; refuse group/world-readable existing file (exit 7); schema from ADR-0015 §3; single-row enforcement.
   - **Accept:** unit tests incl. permission check (unix); schema matches design doc.
 - [x] Keyring integration: store/load/delete via `keyring` crate (`confed` / `<base_url>|<user>`); automatic fallback to sqlite backend when keyring unavailable, recorded in `secret_backend`.
   - **Accept:** mockable backend trait; tests for fallback path; manual smoke on Linux Secret Service.
-- [x] `.state.db` module: full schema from design 02 §4 (meta, pages, remote_pages, attachments, comments, fetch_queue, sync_log), WAL, foreign keys, `schema_version` in meta + migration runner (v1 = create).
+- [x] `.state.db` module: full schema from ADR-0015 §4 (meta, pages, remote_pages, attachments, comments, fetch_queue, sync_log), WAL, foreign keys, `schema_version` in meta + migration runner (v1 = create).
   - **Accept:** `PRAGMA integrity_check` clean after create; migration runner test (v0→v1); zstd body compression round-trip test.
 - [x] Advisory lock: `.confed.lock` file lock acquired by mutating commands; friendly exit 7 when held (shows holder pid).
   - **Accept:** test with two processes.

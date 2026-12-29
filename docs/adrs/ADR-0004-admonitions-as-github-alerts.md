@@ -1,6 +1,6 @@
 # ADR-0004: Admonition mapping: GitHub alerts (`> [!NOTE]`) — recommended — vs preserved `confluence` fences
 
-Status: accepted. Was Q4 of design 05.
+Status: accepted. Was Q4 of ADR-0014.
 
 Alerts are readable/editable everywhere but GitHub-specific;
 fences are lossless but ugly for the most common macro. Configurable later if needed.

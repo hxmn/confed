@@ -2,4 +2,4 @@
 
 Area: Instance roots.
 
-`instance cp` ([design 07](../design/07-instance-roots.md) §8): designed, not built.
+`instance cp` ([ADR-0018](../adrs/ADR-0018-instance-roots.md) §8): designed, not built.

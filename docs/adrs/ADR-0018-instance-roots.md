@@ -1,4 +1,4 @@
-# 07 — Instance roots and moves between spaces
+# ADR-0018: Instance roots and moves between spaces
 
 Status: implemented in 0.11.0 (`confed instance`, alias `confed i`); the move API
 findings in §5.1 corrected in 0.12.0; moves verified on a live Data Center in 0.14.1.

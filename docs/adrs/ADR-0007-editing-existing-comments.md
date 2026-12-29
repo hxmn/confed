@@ -1,6 +1,6 @@
 # ADR-0007: Editing existing comment bodies
 
-Status: accepted. Was Q7 of design 05.
+Status: accepted. Was Q7 of ADR-0014.
 
 out of scope for v1 (only add/reply/resolve).
 Confluence permits editing your *own* comments; supporting it means tracking comment

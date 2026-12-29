@@ -1,8 +1,8 @@
-# 06 — Inline comments in the page body
+# ADR-0017: Inline comments in the page body
 
 Status: implemented (plan 10); all open questions answered (§11). `mkdocs`/`export`
 and TUI highlighting of marks (§7) are not built yet.
-Supersedes the "sidecar only" half of design 03 §4; the sidecar itself, the
+Supersedes the "sidecar only" half of ADR-0016 §4; the sidecar itself, the
 `confed comment` commands and the re-anchoring engine all stay.
 
 ## 1. Problem
@@ -54,7 +54,7 @@ agents read, shows the threads in place.
 
 ## 3. The rule that makes it safe: marks are a layer, not content
 
-Design 03 §4 rejected in-body markers because (a) they make every commented paragraph
+ADR-0016 §4 rejected in-body markers because (a) they make every commented paragraph
 look modified to the block differ, (b) editors and agents mangle invisible comments,
 (c) they can break CommonMark inline parsing, and (d) push would have to strip them
 perfectly or leak them into the page. All four fall to one rule:

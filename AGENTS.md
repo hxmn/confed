@@ -95,12 +95,13 @@ Every change that reaches the binary is a release:
 
 Pushing the tag runs `.github/workflows/release.yml`, which checks the tagged commit
 (`ci.yml`: the tests on Linux, macOS and Windows, the lints, the minimum Rust version,
-the audits), builds `confed` for Linux (x86_64, aarch64), macOS (x86_64, aarch64) and
+the dependency rules and advisories), builds `confed` for Linux (x86_64, aarch64), macOS (x86_64, aarch64) and
 Windows (x86_64), and attaches the archives and their SHA-256 sums to a GitHub release
 whose notes are the version's `CHANGELOG.md` section.
 
-That is the only time GitHub runs the checks: a push to `main` and a pull request are
-not checked there. `make ci` before pushing is all that checks `main`, and it runs on
+That is the only time GitHub runs the checks, except for the security advisories, which
+`.github/workflows/audit.yml` checks daily: a push to `main` and a pull request are not
+checked there. `make ci` before pushing is all that checks `main`, and it runs on
 one system — a failure that only macOS or Windows shows is first seen at the tag. To
 try a commit on all three before tagging it, run the release workflow by hand (Actions
 → Release → Run workflow): it checks and builds without releasing.

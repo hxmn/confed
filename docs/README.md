@@ -60,29 +60,29 @@ The `CLAUDE.md` / `AGENTS.md` files that `confed init` writes into a workspace a
 contract for coding agents working *inside* that directory: what is safe to edit, what is
 tool-managed, and which commands to run. They are generated per workspace (they name the
 space and the server), so they are not duplicated here — read the copy in your own
-workspace, or `crates/confed-cli/src/commands/agent_docs.rs` for the template. A space
+workspace, or `crates/confed-core/src/agent_docs.rs` for the template. A space
 can put rules of its own at the top of both files by naming a Confluence page:
 [`confed config --set rules_page_id`](commands.md#rules-for-agents-rules_page_id).
 
-## Design documents
+## For developers
 
-The [`design/`](design/) directory holds the design notes:
-[architecture](design/01-architecture.md), [data design](design/02-data-design.md),
-[conversion and conflicts](design/03-conversion-and-conflicts.md),
-[risks](design/05-risks.md),
-[inline comment marks](design/06-inline-comment-marks.md) and
-[instance roots](design/07-instance-roots.md). They describe intent, which is not always
-what shipped. Where the two disagree, the documents in this directory describe the
-implementation and say so explicitly. The first command reference draft is in
-[`design/archive/`](design/archive/04-command-reference.md); [commands.md](commands.md)
-replaced it. Decisions are in
-[`adrs/`](adrs/), observed server behaviour in [`specs/`](specs/), finished plans in
-[`plans/`](plans/README.md), end-to-end scenarios in [`scenarios/`](scenarios/), and what is
-still to build in [`backlog/`](backlog/). [TERMS.md](TERMS.md) defines the words used, and
-[CONVENTIONS.md](CONVENTIONS.md) the rules for changing the repository.
+[CONVENTIONS.md](CONVENTIONS.md) has the rules for changing the repository, and
+[TERMS.md](TERMS.md) defines the words used. The rest is numbered, and referred to by number:
+
+| Directory | What it holds |
+|---|---|
+| [`adrs/`](adrs/) | decisions: [architecture](adrs/ADR-0014-architecture.md), [data design](adrs/ADR-0015-data-design.md), [conversion and conflicts](adrs/ADR-0016-conversion-and-conflicts.md), [inline comment marks](adrs/ADR-0017-inline-comment-marks.md), [instance roots](adrs/ADR-0018-instance-roots.md) and the smaller ones |
+| [`specs/`](specs/) | how Confluence and the other systems confed depends on behave |
+| [`scenarios/`](scenarios/) | what each end-to-end test covers, and [the live Cloud suite](scenarios/SCENARIO-0001-live-cloud.md) |
+| [`plans/`](plans/README.md) | implementation plans, all finished |
+| [`backlog/`](backlog/) | open work |
+| [`choices/`](choices/) | questions answered without asking, for the maintainer to confirm |
+
+The older design documents describe intent, which is not always what shipped. Where they
+disagree with the documents in this directory, those describe the implementation.
 
 ## Reading the space as a website
 
 `confed mkdocs` generates an MkDocs site over the pulled Markdown — see
-[commands.md](commands.md#confed-mkdocs). It links to the pages rather than copying them,
-so `confed pull` is all it takes to update the site.
+`confed mkdocs --help`. It links to the pages rather than copying them, so `confed pull` is
+all it takes to update the site.

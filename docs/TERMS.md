@@ -38,3 +38,27 @@ in code or docs.
 | **orphaned** | Said of a comment whose anchor is no longer on the page |
 | **journal** | The record of a move between spaces that lets it be resumed |
 | **contract** | The generated `CLAUDE.md` and `AGENTS.md` of a workspace |
+| **page state** | How base, local and remote relate: `unchanged`, `modified`, `behind`, `diverged` and so on |
+| **page standing** | One page's state with what led to it: versions, changed fields, a moved file (`PageStanding`) |
+| **page status** | What Confluence says of a page: current, archived, draft, trashed (`PageStatus`) |
+| **placement** | The path a page's file gets from its title and its ancestors |
+| **refiled** | Said of a page whose file changed path in its workspace, because its title or parent changed |
+| **move** | Taking pages to another space on the server, and their files with them |
+| **step** | One finished stage of a move, as the journal records it |
+| **blocker** | Something that stops a move before anything is written |
+| **tampering** | A managed block changed by hand |
+| **page store** | `.pages.db`, the cache of page versions already downloaded |
+| **session** | The server and credential a workspace uses: `.session.db` or the OS keyring |
+| **rules** | The Confluence page copied to the top of the contract |
+| **span** | A half-open range: of bytes in storage, of lines in Markdown |
+| **patching** | Writing a page back with only its edited blocks regenerated |
+| **loss** | Something an edited block had in storage that its Markdown cannot carry back |
+| **corpus** | The storage documents the converter is tested with, each a **fixture** |
+| **re-anchoring** | Finding an anchor again after the page around it changed |
+| **content activity** | Comment or attachment changes found by searching, since they leave the page's version alone |
+| **capabilities** | What a server can do, so an unsupported action fails before a request |
+| **principal** | A user or group a permission can be granted to |
+| **refusal** | A "no" confed names in `errors[].kind`, such as `key_taken` |
+| **fan-out** | Running one command in every member |
+| **envelope** | The versioned JSON object every command prints with `--json` |
+| **hint** | The next step an error suggests |

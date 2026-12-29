@@ -11,7 +11,7 @@ for every mapped element; fuzz/property tests green.
 
 - [x] Storage parser: `quick-xml` lenient reader → block tree (top-level blocks: p, h1–6, lists, task-lists, tables, code/admonition macros, images, layouts, unknown-macro, raw-passthrough); keeps exact source byte spans per block.
   - **Accept:** parser survives the corpus (below) without panic; spans reproduce original bytes exactly (`&src[span] == block.raw`).
-- [x] Fixture corpus: `crates/confed-convert/fixtures/` — ≥25 real-world storage docs covering every element in design 03 §2 table + nasty cases (nested macros, layouts, CDATA in code blocks, emoticons, colspan tables, page/user/external links, images w/ attrs).
+- [x] Fixture corpus: `crates/confed-convert/fixtures/` — ≥25 real-world storage docs covering every element in ADR-0016 §2 table + nasty cases (nested macros, layouts, CDATA in code blocks, emoticons, colspan tables, page/user/external links, images w/ attrs).
   - **Accept:** corpus checked in with provenance notes; loader iterates all in tests.
 
 ## Storage → Markdown
@@ -26,18 +26,18 @@ for every mapped element; fuzz/property tests green.
   - **Accept:** golden fixtures; unresolvable page link falls back to absolute URL (test).
 - [x] Preserved blocks: unknown macros/layouts → ```` ```confluence ```` fence with exact original bytes.
   - **Accept:** fence body byte-equals source subtree for all corpus unknowns.
-- [x] Block map emission: ordered `{storage_span, md_span, kind, hash}` JSON per design 03 §2.
+- [x] Block map emission: ordered `{storage_span, md_span, kind, hash}` JSON per ADR-0016 §2.
   - **Accept:** invariants tested — spans cover whole doc, non-overlapping, monotonic; serde round-trip.
 
 ## Markdown → Storage (block patching)
 
-- [x] Markdown block parser + base-block alignment (LCS over block hashes) per design 03 §3.
+- [x] Markdown block parser + base-block alignment (LCS over block hashes) per ADR-0016 §3.
   - **Accept:** unit tests: unchanged doc → all aligned; insert/delete/edit/move cases classified correctly.
 - [x] Storage generation for changed/new blocks (inverse of every mapping above), incl. `confluence` fence → verbatim bytes + XML well-formedness validation (invalid → `ConfedError::State` naming the block/line).
   - **Accept:** golden `md → storage` fixtures; invalid-fence test.
 - [x] Patch assembler: unchanged blocks emit original base bytes; output validated well-formed.
   - **Accept:** **key property test (proptest):** for random corpus doc + random subset of blocks perturbed, all *unperturbed* blocks byte-identical in output; full no-edit round-trip storage→md→storage byte-identical modulo insignificant whitespace (documented normalization).
-- [ ] Frontmatter module: serialize/parse per design 02 §2; canonicalization for `markdown_hash`; managed-block tamper detection (diff of `confed:` keys vs state).
+- [ ] Frontmatter module: serialize/parse per ADR-0015 §2; canonicalization for `markdown_hash`; managed-block tamper detection (diff of `confed:` keys vs state).
   - **Accept:** round-trip + tamper-detection tests; unknown user keys preserved.
 
 ## Hardening
@@ -49,14 +49,14 @@ for every mapped element; fuzz/property tests green.
 
 ## Milestone check
 
-- [ ] All golden + property + fuzz-smoke tests green; a README table in `confed-convert` documents mapped elements & accepted lossiness matching design 03.
+- [ ] All golden + property + fuzz-smoke tests green; a README table in `confed-convert` documents mapped elements & accepted lossiness matching ADR-0016.
   - Golden (35 fixtures × 2 snapshots), property and invariant suites are green;
     `crates/confed-convert/README.md` documents the mapping and lossiness.
     Fuzz-smoke is the only part outstanding.
 
 ### Notes on what is still open
 
-- **Frontmatter module** — belongs with the on-disk layout (design 02 §2); not
+- **Frontmatter module** — belongs with the on-disk layout (ADR-0015 §2); not
   built here so the converter stays free of file-format concerns.
 - **Fuzz target** — needs a `fuzz/` crate at the workspace root. The parser is
   already total over the corpus and never slices on a non-char boundary

@@ -9,7 +9,7 @@ against the wiremock server for both flavors, including merges, conflicts, and r
 
 ## Status computation
 
-- [x] Worktree scanner: walk directory, parse frontmatter, canonical-hash files, join with `pages`/`remote_pages` → per-page `SyncStatus` per the state table in design 01 §3 (incl. LocalNew/RemoteNew/LocalDeleted/RemoteDeleted/Conflicted).
+- [x] Worktree scanner: walk directory, parse frontmatter, canonical-hash files, join with `pages`/`remote_pages` → per-page `SyncStatus` per the state table in ADR-0014 §3 (incl. LocalNew/RemoteNew/LocalDeleted/RemoteDeleted/Conflicted).
   - **Accept:** table-driven tests covering all 4×2 hash/version combinations + the six special states; renamed-file re-association by page_id test.
 - [x] `confed status`: human (grouped, colored, stale-fetch warning), `--short` porcelain, `--json`, `--exit-code`, `--fetch`.
   - **Accept:** JSON snapshot; porcelain golden; offline run touches no network.
@@ -35,13 +35,13 @@ against the wiremock server for both flavors, including merges, conflicts, and r
 ## 3-way merge & conflicts
 
 - [x] Merge engine: regenerate base-md from stored storage+block_map; `diffy` 3-way (base/ours/theirs-md); frontmatter field-wise merge (labels set-merge; title/parent one-side-wins, both-sides→conflict); `confluence` fences never auto-merged (always conflict on overlap).
-  - **Accept:** unit tests: clean merge advances base & keeps local dirt; each conflict kind produces markers exactly as design 03 §5 (golden); labels set-merge cases.
+  - **Accept:** unit tests: clean merge advances base & keeps local dirt; each conflict kind produces markers exactly as ADR-0016 §5 (golden); labels set-merge cases.
 - [x] Conflict lifecycle: `Conflicted` persisted in `pages.sync_state`; `status`/`diff` surface it; `confed resolve [--ours|--theirs|--list]` verifies markers gone, advances base.
   - **Accept:** e2e: diverge → pull (exit 4) → hand-edit → resolve → status shows Modified → (push in phase 05).
 
 ## Diff
 
-- [x] `confed diff`: base⇄local default; `--remote` (uses `remote_pages`, with `--fetch`); `--base` 3-pane text output; `--storage` (via patch assembler); `--stat`, `--name-only`, `--exit-code`; `similar`-rendered colored hunks; JSON hunks per design 04.
+- [x] `confed diff`: base⇄local default; `--remote` (uses `remote_pages`, with `--fetch`); `--base` 3-pane text output; `--storage` (via patch assembler); `--stat`, `--name-only`, `--exit-code`; `similar`-rendered colored hunks; JSON hunks per PLAN-0012.
   - **Accept:** golden human output; JSON snapshot; exit-code 10 behavior test.
 
 ## Milestone check

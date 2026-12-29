@@ -1,6 +1,6 @@
-# 04 — Command Reference (draft)
+# PLAN-0012: Command Reference (draft)
 
-> **Archived 2026-12-05 — superseded by [`docs/commands.md`](../../commands.md)**, the
+> **Archived 2026-12-05 — superseded by [`docs/commands.md`](../commands.md)**, the
 > reference for every command, flag and exit code as shipped (and its "Known gaps"
 > section for what this draft promised and confed does not do). This draft predates
 > most of the command set: it lacks `restore`, `tree`, `mkdocs`, `version`, `space`,
@@ -137,7 +137,7 @@ Fetch (skippable with `--no-fetch`) + materialize files/hierarchy/attachments/co
 
 - Scope: positional paths/globs, `--page <id>`, `--label <l>`, `--cql '<query>'`.
 - **Safety rule**: pages that are locally dirty and remotely changed are 3-way merged by
-  default (`--merge`, see design 03 §5); with `--no-merge`, or for non-mergeable clobber
+  default (`--merge`, see ADR-0016 §5); with `--no-merge`, or for non-mergeable clobber
   (e.g. remote-deleted + locally-modified), pull **stops before writing anything in
   scope**, prints highlighted diffs of what would be lost, exits 7. `--force` overwrites
   local (after listing). Merge conflicts → markers in file, exit 4.
@@ -260,7 +260,7 @@ JSON: `{ "page_id", "attached": [{"file","size","sha256"}…] }`.
 
 ### `confed comment <subcommand>`
 
-Primary store is the sidecar (`.<slug>/comments.md`, design 02 §5); these commands are
+Primary store is the sidecar (`.<slug>/comments.md`, ADR-0015 §5); these commands are
 structured accessors over it. All write ops edit the sidecar; `--push` syncs immediately.
 
 - `list <page> [--unresolved] [--inline] [--refresh]` — threads with anchors/context, from
@@ -353,7 +353,7 @@ JSON: `{ "version", "global_flags": [flag…], "commands": [{"name","path","abou
 One workspace per space of one instance, under an instance root
 (`.confed-instance.db`): `init`, `adopt`, `spaces`, `clone`, `add`, `remove`, the
 fan-out `status`/`fetch`/`pull`/`push`/`doctor`, `search`, and moves between spaces with
-`mv`, `resume` and `abort`. See [07-instance-roots.md](../07-instance-roots.md).
+`mv`, `resume` and `abort`. See [07-instance-roots.md](../adrs/ADR-0018-instance-roots.md).
 
 ### `confed tui`
 

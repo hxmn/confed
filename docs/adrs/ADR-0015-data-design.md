@@ -1,4 +1,4 @@
-# 02 — Data Design
+# ADR-0015: Data Design
 
 Status: design of record — where the implementation differs, the user documentation in `docs/` and the code are what is current · Schema version: 1
 (state schema 2 since; the tables below are abridged — `crates/confed-core/src/state.rs` is
@@ -221,7 +221,7 @@ formatting noise, CRLF and realigned tables don't produce false "modified".
 
 Human- and agent-editable. *As shipped:* threads, replies and resolves go through it, but
 new inline comments are written as marks in the page body by default
-([design 06](06-inline-comment-marks.md)), `comment edit`/`rm` act on the server at once,
+([ADR-0017](ADR-0017-inline-comment-marks.md)), `comment edit`/`rm` act on the server at once,
 and resolving is a `<!-- confed:resolve id=… -->` line rather than `resolved=true` (see
 [format.md](../format.md) for the format as shipped). Format is Markdown with one HTML metadata
 comment per entry (machine-parseable, invisible in rendered view):

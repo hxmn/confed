@@ -9,7 +9,7 @@ CI; `docs/` user documentation complete.
 
 ## Generated agent contracts
 
-- [x] Template engine for `CLAUDE.md` + `AGENTS.md` (same content, both filenames), rendered at `init` (and `confed doctor --fix` regenerates if missing/stale via embedded content-hash comment). Sections: what this directory is (space, base URL, flavor); frontmatter contract (writable vs managed table from design 02 §2, "never edit `confed:` block / `.state.db` / `.confed.lock`"); command cheat-sheet with `--json` examples for status/diff/pull/push/comment; conflict workflow (status→pull→resolve→push with exit-code table); comment conventions (sidecar format, `confed:new`); do/don't list.
+- [x] Template engine for `CLAUDE.md` + `AGENTS.md` (same content, both filenames), rendered at `init` (and `confed doctor --fix` regenerates if missing/stale via embedded content-hash comment). Sections: what this directory is (space, base URL, flavor); frontmatter contract (writable vs managed table from ADR-0015 §2, "never edit `confed:` block / `.state.db` / `.confed.lock`"); command cheat-sheet with `--json` examples for status/diff/pull/push/comment; conflict workflow (status→pull→resolve→push with exit-code table); comment conventions (sidecar format, `confed:new`); do/don't list.
   - **Accept:** golden rendered file for a fixture binding; stale-detection test; `--no-agent-docs` skips.
   - Implemented in `crates/confed/src/commands/agent_docs.rs`, with unit tests covering
     content, both flavors, every exit code, and identical output for both filenames.
@@ -61,9 +61,9 @@ CI; `docs/` user documentation complete.
     under `reference/`, which now holds only the JSON schemas.
   - **Remaining:** no `confed docs-dump` hidden command and no generated section, so the
     flag tables are hand-maintained and can drift from clap. A "Known gaps" section at the
-    end lists every flag that parses but does nothing and every design-04 feature that has
+    end lists every flag that parses but does nothing and every PLAN-0012 feature that has
     not shipped.
-- [x] `docs/format.md` — frontmatter spec, slug rules, hierarchy/sidecar layout, preserved `confluence` fences, accepted lossiness (from design 02/03, kept as the single user-facing source).
+- [x] `docs/format.md` — frontmatter spec, slug rules, hierarchy/sidecar layout, preserved `confluence` fences, accepted lossiness (from ADR-0015/03, kept as the single user-facing source).
   - **Accept:** cross-links resolve; examples validated by frontmatter parser test.
   - The frontmatter example is the shape `crates/confed-core/src/frontmatter.rs` parses in
     its own tests; the lossiness table is cross-checked against
@@ -92,7 +92,7 @@ Reported, not fixed, because they live in `crates/*/src/`:
    `pull_refuses_to_overwrite_an_untracked_file` in `crates/confed/tests/cli.rs` and
    `pull_refuses_to_overwrite_a_page_it_has_no_record_of` in the core scenarios.
 2. **`confed diff --base` is accepted but never read**, so it silently produces the
-   ordinary base-vs-local diff instead of the three-way view design 04 describes.
+   ordinary base-vs-local diff instead of the three-way view PLAN-0012 describes.
 3. **`-y` / `--yes` is accepted but never read.** Nothing prompts for confirmation except
    `push --interactive`, which ignores it.
 4. **The "world-readable `.session.db`" error suggests a fix that cannot work.** Its hint

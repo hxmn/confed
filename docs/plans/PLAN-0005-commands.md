@@ -22,7 +22,7 @@ attachments, clone, log, export; full JSON coverage.
 
 ## Local CRUD commands
 
-- [x] `confed new` (scaffold per design 04; `--template`, `--push`).
+- [x] `confed new` (scaffold per PLAN-0012; `--template`, `--push`).
   - **Accept:** scaffold golden; push-create e2e.
 - [x] `confed mv` (file+title+parent+position; sidecar moved; `--push`).
   - **Accept:** rename/move/reorder tests incl. parent-dir restructure (page gains children dir).

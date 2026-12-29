@@ -3,13 +3,13 @@
 > **Archived 2026-12-05 — history, not a to-do list.** Done. `marks` lives in `confed-converter`, `PageFile` is `MarkdownFile`; Data Center posts `new` marks too, and markers others add without a new version are taken in (CM-4, 0.25.0). Still open: `mkdocs`/`export --comments highlight` and TUI highlighting.
 > Open work lives in [the backlog](../backlog/).
 
-Depends on: 07 (sidecar, comment snapshots, re-anchoring). Design: [design 06](../design/06-inline-comment-marks.md).
+Depends on: 07 (sidecar, comment snapshots, re-anchoring). Design: [ADR-0017](../adrs/ADR-0017-inline-comment-marks.md).
 Milestone: open inline threads visible at their span in every pulled page; a `new` mark
 pushes as an inline comment; no page ever shows `Modified` because of a mark.
 
 ## The layer
 
-- [x] `confed-core::marks`: `strip(body) -> (clean, Vec<Mark>)` and `apply(clean, &[PlacedMark]) -> body` per design 06 §3/§8; grammar with numeric and `new` ids, id-carrying closers, stack matching for `new`, malformed numeric marks tolerated with a warning.
+- [x] `confed-core::marks`: `strip(body) -> (clean, Vec<Mark>)` and `apply(clean, &[PlacedMark]) -> body` per ADR-0017 §3/§8; grammar with numeric and `new` ids, id-carrying closers, stack matching for `new`, malformed numeric marks tolerated with a warning.
   - **Accept:** property tests `strip(apply(clean, marks)) == (clean, marks)`; `strip` is identity on mark-free bodies; overlapping numeric spans round-trip; unterminated `new` reported with its line.
 - [x] `PageFile::parse` strips the layer; `body` is always clean, `marks` is a new field; `content_hash` unchanged in signature and therefore mark-blind.
   - **Accept:** a page differing from base only by marks is `Clean`; existing `worktree` tests pass untouched.
@@ -40,7 +40,7 @@ pushes as an inline comment; no page ever shows `Modified` because of a mark.
 - [x] `comment list`: `placed`, `line`; `comment add --anchor` writes a body mark, `--occurrence N`, `--sidecar` for the old behavior; ambiguous → exit 7 listing occurrences with lines.
 - [x] Config `comments.marks = full | ids | off`; `pull --no-comments` covers marks.
 - [ ] `mkdocs`/`export --comments highlight` renders spans as `<mark title="…">`; TUI highlights spans and jumps between them.
-- [x] Docs: `format.md` (a "Marks" section under Comments), `commands.md`, `sync.md` (layer is stripped before status/diff/merge), `troubleshooting.md` (exit 7 cases), generated `CLAUDE.md`/`AGENTS.md`, JSON schemas for the new fields; design 03 §4 points at design 06.
+- [x] Docs: `format.md` (a "Marks" section under Comments), `commands.md`, `sync.md` (layer is stripped before status/diff/merge), `troubleshooting.md` (exit 7 cases), generated `CLAUDE.md`/`AGENTS.md`, JSON schemas for the new fields; ADR-0016 §4 points at ADR-0017.
 
 ### Notes on what shipped
 
@@ -57,4 +57,4 @@ highlight rendering and TUI highlighting.
 ## Milestone check
 
 - [x] Scenario e2e (both flavors): pull page with two inline threads → marks in body, status clean → edit inside one span, wrap a new span with `new` → status shows 1 draft, page `Modified` only because of the text edit → push → uploaded storage keeps the edited marker, new comment created at the right occurrence, file rewritten with its id → remote user resolves the first → pull removes its mark, keeps the second → DC path renders marks and refuses `new` with exit 9.
-- [x] Open question 1 in design 06 answered against a real Cloud tenant and recorded there (2026-12-01: yes, with the caveat that confed must know the marker — design 06 §6, §11).
+- [x] Open question 1 in ADR-0017 answered against a real Cloud tenant and recorded there (2026-12-01: yes, with the caveat that confed must know the marker — ADR-0017 §6, §11).

@@ -1126,7 +1126,7 @@ a second:
 ## Known gaps
 
 Places where the accepted command line is ahead of the behaviour, or where
-[design 04](design/archive/04-command-reference.md), the archived draft of this page, describes something that has not shipped:
+[PLAN-0012](plans/PLAN-0012-command-reference.md), the archived draft of this page, describes something that has not shipped:
 
 - **`confed doctor --fix`** repairs `.gitignore` and the agent contract files. It cannot
   repair `.session.db` permissions: it opens the session file itself, so a too-permissive
@@ -1135,16 +1135,16 @@ Places where the accepted command line is ahead of the behaviour, or where
   `rm --push` (skips the "delete on the server?" confirmation), to `comment rm`, and to
   `admin user delete`, `admin group delete` and `admin perms revoke`. Nothing else
   prompts, so it has no effect elsewhere.
-- **`push --force-version`** (design 04) does not exist. There is no way to push over a
+- **`push --force-version`** (PLAN-0012) does not exist. There is no way to push over a
   newer remote version; pull and merge instead.
-- **`--json --stream`** NDJSON output (design 04) does not exist.
+- **`--json --stream`** NDJSON output (PLAN-0012) does not exist.
 - **`spaces --mine`**, **`open --space` / `--comment`**, **`comment add --editor`**,
   **`export --format pdf`** and **`config --set default-labels`** are described in
-  design 04 but are not implemented.
+  PLAN-0012 but are not implemented.
 - **`confed --version`** prints only the binary version; `confed version` is the one
   that reports the JSON-schema and state-schema versions too.
 - **`errors[]` entries carry `code`, `message` and `hint` only** — the `page_id` and
-  `path` fields sketched in design 04 are not emitted.
+  `path` fields sketched in PLAN-0012 are not emitted.
 
 ## confed instance
 
@@ -1153,7 +1153,7 @@ one Confluence, marked by `.confed-instance.db`. Each workspace in it is an ordi
 workspace and keeps working on its own. The root adds three things: one shared
 credential, commands that run in every space, and moves between spaces. Run these from
 the root, or from anywhere inside it: confed finds the root by walking up, as it finds a
-workspace. Design: [docs/design/07-instance-roots.md](design/07-instance-roots.md).
+workspace. Design: [ADR-0018](adrs/ADR-0018-instance-roots.md).
 
 ```
 wiki/

@@ -203,8 +203,8 @@ modelled in `MockClient` (Cloud mode) with a test.
 
 ## WP2 — Inline-comment markers (P0)
 
-Background: design 06 §6. Answers from the live run, to record in
-`docs/design/06-inline-comment-marks.md` §11 (and check off its Q1/Q2):
+Background: ADR-0017 §6. Answers from the live run, to record in
+`docs/adrs/ADR-0017-inline-comment-marks.md` §11 (and check off its Q1/Q2):
 
 - **Q1:** yes — Cloud keeps an `ac:inline-comment-marker` that confed re-inserts into a
   regenerated block; the thread stays `open` (checked on a confed-created page and an
@@ -226,7 +226,7 @@ Background: design 06 §6. Answers from the live run, to record in
   "textSelectionMatchIndex":0}}'`; `confed pull` (reports nothing or `ops:["comments"]`);
   edit an unrelated paragraph; `confed push`; the `<h5>` on the server has no marker.
 - **Cause:** `crates/confed-core/src/sync/push.rs:1235-1238` builds from
-  `base_record.storage_body`; the pull `comments` op never refreshes it. Design 06 §6 step 4
+  `base_record.storage_body`; the pull `comments` op never refreshes it. ADR-0017 §6 step 4
   names this gap ("markers added by other people … are not detected").
 - **Fix (both, belt and braces):**
   1. `fetch`/`pull`: when a page's comment set changed (`comments_changed`, or any new inline
@@ -242,7 +242,7 @@ Background: design 06 §6. Answers from the live run, to record in
   version bump (as Cloud does); a "remote user adds inline comment" helper for scenarios.
 - **Tests:** scenario: remote inline comment on an untouched block → local edit elsewhere →
   push → marker still in the mock's body. Same with no fetch in between (push-time guard).
-- **Done when:** both tests pass; design 06 §6 step 4 and `docs/sync.md` describe the refresh.
+- **Done when:** both tests pass; ADR-0017 §6 step 4 and `docs/sync.md` describe the refresh.
 
 ### CM-9 — `comments.marks off` / `pull --no-comments` make push delete markers  **P0**
 
@@ -851,7 +851,7 @@ Background: design 06 §6. Answers from the live run, to record in
 
 - [ ] `MockClient` (Cloud mode) models every item of "What Cloud does that the mock does not"
   that a fix above relies on, each with a unit test in `mock.rs`.
-- [ ] `docs/design/06-inline-comment-marks.md` §11: record Q1 (yes, with the CM-4/CM-9
+- [ ] `docs/adrs/ADR-0017-inline-comment-marks.md` §11: record Q1 (yes, with the CM-4/CM-9
   caveat) and Q2 (no version bump on Cloud); `docs/plans/PLAN-0010-inline-marks.md` milestone item
   checked.
 - [ ] `docs/adrs/ADR-0003-storage-format-on-cloud.md`: record that storage works on Cloud for

@@ -206,7 +206,7 @@ so nothing is copied. It carries each page's file, sidecar and state into the ot
 workspace, and fixes the links that change meaning when a page changes space. Every step
 is journaled, so an interrupted move is finished by `confed instance resume`. Details are
 in [docs/commands.md](https://github.com/hxmn/confed/blob/main/docs/commands.md#confed-instance) and
-[design 07](https://github.com/hxmn/confed/blob/main/docs/design/07-instance-roots.md).
+[ADR-0018](https://github.com/hxmn/confed/blob/main/docs/adrs/ADR-0018-instance-roots.md).
 
 ## 📁 Layout on disk
 
@@ -234,8 +234,9 @@ whose managed block was hand-edited. Details in [docs/format.md](https://github.
 - [Sync model](https://github.com/hxmn/confed/blob/main/docs/sync.md) — fetch, pull, push and the conflict workflow
 - [Troubleshooting](https://github.com/hxmn/confed/blob/main/docs/troubleshooting.md) — symptoms, causes, fixes
 
-Design documents live in [docs/design](https://github.com/hxmn/confed/blob/main/docs/design/01-architecture.md), and the
-implementation plans in [docs/plans](https://github.com/hxmn/confed/blob/main/docs/plans/README.md).
+The design and the decisions behind it are in [docs/adrs](https://github.com/hxmn/confed/tree/main/docs/adrs), the terms in
+[docs/TERMS.md](https://github.com/hxmn/confed/blob/main/docs/TERMS.md), the finished plans in [docs/plans](https://github.com/hxmn/confed/blob/main/docs/plans/README.md), and the
+open work in [docs/backlog](https://github.com/hxmn/confed/tree/main/docs/backlog).
 
 ## 🛠️ Development
 

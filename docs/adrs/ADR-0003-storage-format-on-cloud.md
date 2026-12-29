@@ -1,6 +1,6 @@
 # ADR-0003: Sync format on Cloud: storage vs ADF
 
-Status: accepted. Was Q3 of design 05.
+Status: accepted. Was Q3 of ADR-0014.
 
 Recommended: **storage everywhere** — one converter, one merge-base format, DC parity.
 Risk: Atlassian is ADF-first on Cloud; some new elements may round-trip poorly through

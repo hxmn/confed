@@ -1,8 +1,8 @@
 # ADR-0001: Is `.state.db` git-ignored?
 
-Status: accepted. Was Q1 of design 05.
+Status: accepted. Was Q1 of ADR-0014.
 
-Recommended: **yes** (see design 02 §4: derived cache, merge-hostile, rebuildable via
+Recommended: **yes** (see ADR-0015 §4: derived cache, merge-hostile, rebuildable via
 `init` + `fetch`). Alternative: a committed lightweight manifest (`.confed/manifest.yml`
 with page ids/versions, no bodies) so a fresh git clone knows the base versions without
 network. Could be added later without breaking anything.

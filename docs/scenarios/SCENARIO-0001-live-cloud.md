@@ -5,6 +5,25 @@ suite checks those against Atlassian's real servers. It runs **locally**, by han
 a release that touches `confed-cloud`, `confed-api` or the converter, and whenever Cloud is
 suspected of having changed. Nothing runs it on a schedule.
 
+## What it covers
+
+The tests are in `crates/confed/tests/live/` and `crates/confed-cloud/tests/live/`. "Someone
+else" is the same account acting without confed, and what is on the server is always read
+without confed.
+
+- `connection`: `init` stores a token from a flag or the environment and never prints it; each way of
+  getting connected wrong has its documented exit code.
+- `page_changes`, `labels`, `attachments`: pages, labels and files make the round trip, and someone
+  else's renames, moves and deletions meet local edits. Drafts, trashed and archived pages stay out.
+- `comments`: a comment is added, replied to, edited, resolved and deleted; an inline comment lands on
+  the occurrence asked for; one that somebody else adds is found by a later fetch.
+- `converter`: every element the Cloud editor makes, and every kind of link, survives an edit.
+- `spaces`, `admin`: a page moved to another space keeps its links, and groups and roles change as
+  asked. The site must use space roles for the role test; user commands are left to the organization.
+- `scale`: a clone of about 600 pages and 200 attachments gets through the rate limit, each page once,
+  and a fetch after one edit reads one page. It runs only with `CONFED_LIVE_CLOUD_SCALE=1`, and keeps
+  its space, `CFTSCALE`, for the next run.
+
 ## The rules
 
 - **A throwaway site, used by nothing else.** No real content, no real people on it.

@@ -1,6 +1,6 @@
 # Phase 07 — Comments
 
-> **Archived 2026-12-05 — history, not a to-do list.** Done; most of it was carried further by phase 10 and design 06. Stale here: Data Center does inline create, reply and resolve since 0.5.0 (only resolving a footer comment exits 9); `comment add --inline` became `--anchor`, and an ambiguous anchor exits 2. `block_hash` was replaced by placing comments by marker ref. Still open (see the backlog): `comment add --editor`, a warning when a sidecar body is hand-edited, a doctor check for orphaned comments, the perturbed-corpus re-anchoring property test.
+> **Archived 2026-12-05 — history, not a to-do list.** Done; most of it was carried further by phase 10 and ADR-0017. Stale here: Data Center does inline create, reply and resolve since 0.5.0 (only resolving a footer comment exits 9); `comment add --inline` became `--anchor`, and an ambiguous anchor exits 2. `block_hash` was replaced by placing comments by marker ref. Still open (see the backlog): `comment add --editor`, a warning when a sidecar body is hand-edited, a doctor check for orphaned comments, the perturbed-corpus re-anchoring property test.
 > Open work lives in [the backlog](../backlog/).
 
 Depends on: 05 (comment snapshots already land in `.state.db` during 04's fetch).
@@ -10,14 +10,14 @@ everywhere; inline create/resolve on Cloud with capability gating on DC.
 
 ## Sidecar format
 
-- [x] Sidecar writer: `comments` table → `.<slug>/comments.md` per design 02 §5 (threaded indentation, `confed:comment` metadata comments, resolved markers, inline entries with anchor+context); generated during pull when a page has comments.
+- [x] Sidecar writer: `comments` table → `.<slug>/comments.md` per ADR-0015 §5 (threaded indentation, `confed:comment` metadata comments, resolved markers, inline entries with anchor+context); generated during pull when a page has comments.
   - **Accept:** golden sidecar fixtures (threads, resolved, inline, orphaned); regeneration idempotent.
 - [x] Sidecar parser: read sidecar → structured model; recognize `confed:new` drafts (with optional `reply-to`), `resolved=true` additions; ignore (with warning) edits to existing bodies; tolerate hand-formatting noise.
   - **Accept:** parser round-trips writer output; draft/resolve extraction tests; malformed-marker → warning not error.
 
 ## Commands (sidecar-primary; CLI edits the sidecar, `--push` syncs)
 
-- [x] `confed comment list` (`--unresolved`, `--inline`; anchors shown with context; JSON per design 04).
+- [x] `confed comment list` (`--unresolved`, `--inline`; anchors shown with context; JSON per PLAN-0012).
   - **Accept:** JSON snapshot; human golden.
 - [x] `confed comment add` / `reply` (`-m`/`--editor`; writes `confed:new` entry; `--push` posts then rewrites entry with real id).
   - **Accept:** e2e wiremock both flavors; sidecar rewritten-in-place test; draft-without-push then later `confed push` picks it up.
@@ -30,7 +30,7 @@ everywhere; inline create/resolve on Cloud with capability gating on DC.
 
 - [ ] Anchor capture on fetch: extract inline-comment markers/refs from Cloud v2 API and DC body `inlineProperties`; store `{text, context_before/after, marker_ref, block_hash}`.
   - **Accept:** fixture tests both flavors produce identical anchor records.
-- [x] Re-anchoring engine per design 03 §4: exact context match → unique text → fuzzy (`similar` ≥0.75) within mapped block → else `orphaned=true`; runs on pull and before push.
+- [x] Re-anchoring engine per ADR-0016 §4: exact context match → unique text → fuzzy (`similar` ≥0.75) within mapped block → else `orphaned=true`; runs on pull and before push.
   - **Accept:** table-driven tests: moved paragraph, edited-inside-anchor, deleted anchor, duplicated text; orphan never mis-anchors (property test on perturbed corpus).
 - [x] `confed comment add --inline --anchor "<text>"` (Cloud): unique-match validation (exit 7 with candidate list otherwise), v2 inline-create payload.
   - **Accept:** e2e wiremock; ambiguous-anchor error golden; DC → exit 9.

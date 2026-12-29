@@ -9,7 +9,7 @@ against wiremock mocks of *both* flavors and at least one real instance of each.
 
 ## Trait & shared HTTP stack
 
-- [ ] Define `ConfluenceClient` trait + domain types (`Page`, `PageSummary`, `Attachment`, `Comment`, `InlineComment`, `Capabilities`, ids as newtypes) per design 01 §2.
+- [ ] Define `ConfluenceClient` trait + domain types (`Page`, `PageSummary`, `Attachment`, `Comment`, `InlineComment`, `Capabilities`, ids as newtypes) per ADR-0014 §2.
   - **Accept:** compiles behind `#[async_trait]`; a `MockClient` (in-memory) implements it for core tests.
 - [ ] HTTP stack: `reqwest` client factory (TLS, UA `confed/<ver>`, timeouts) + retry layer: exp backoff w/ full jitter (250ms·2ⁿ, cap 30s, 6 attempts) on 429/502/503/504/connect; honor `Retry-After` (seconds + http-date); POST/PUT retried only on connect-before-send.
   - **Accept:** wiremock tests: 429-with-Retry-After timing respected (tokio test clock), give-up → `ConfedError::Network`, POST not retried after send.
@@ -44,7 +44,7 @@ against wiremock mocks of *both* flavors and at least one real instance of each.
 
 - [ ] `confed init` (auth + space binding parts; agent-docs generation stubbed until 08): detect flavor (host heuristic + probes), verify via whoami, persist session (keyring→sqlite fallback), space selection (`--space` or TTY list picker), create `.state.db`, extend/create `.gitignore`.
   - **Accept:** e2e test against wiremock for both flavors, interactive + `--json` non-interactive paths; `.gitignore` idempotency test (no duplicate lines on re-init).
-- [ ] `confed whoami`, `confed spaces`, `confed search`, `confed open` (URL construction per flavor, `--print`), per design 04.
+- [ ] `confed whoami`, `confed spaces`, `confed search`, `confed open` (URL construction per flavor, `--print`), per PLAN-0012.
   - **Accept:** JSON snapshots; `search` streams paginated results.
 - [ ] `confed doctor` v1: connectivity, auth, flavor, keyring, session perms, state schema, gitignore checks (+`--fix` for perms/gitignore).
   - **Accept:** each check unit-tested via injected failures; JSON snapshot.

@@ -1,6 +1,6 @@
 # confed — Plans
 
-Design docs: [`docs/design/`](../design/01-architecture.md). `CHANGELOG.md` says what each
+Design: [ADR-0014](../adrs/ADR-0014-architecture.md). `CHANGELOG.md` says what each
 release added.
 
 The first eleven plans ran from the first workspace in August 2026 to the fixes from the
@@ -31,6 +31,7 @@ TUI demo, a release "sanity checklist".
 | [09 Testing & release](PLAN-0009-testing-release.md) | partly done, partly superseded (`MockClient`, `release.yml`) |
 | [10 Inline marks](PLAN-0010-inline-marks.md) | done; highlighting not built |
 | [11 Cloud fixes](PLAN-0011-cloud-fixes.md) | done in 0.25.0; L3 reverted |
+| [Command reference draft](PLAN-0012-command-reference.md) | superseded by [commands.md](../commands.md) |
 
 ## Working on the backlog
 

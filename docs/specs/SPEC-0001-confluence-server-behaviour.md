@@ -1,5 +1,9 @@
 # SPEC-0001: Confluence server behaviour
 
+Status: superseded by [SPEC-0002](SPEC-0002-confluence-cloud-api.md),
+[SPEC-0003](SPEC-0003-confluence-data-center-api.md) and
+[SPEC-0004](SPEC-0004-confluence-storage-format.md). The code no longer links here.
+
 What Confluence Cloud and Data Center do that their documentation does not say, or that
 confed has to work around. The code carries the bold line and a link here, as in
 `SPEC-0001#s7`. Append new entries at the end and never renumber.

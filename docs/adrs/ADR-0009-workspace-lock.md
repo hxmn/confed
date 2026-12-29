@@ -1,6 +1,6 @@
 # ADR-0009: Concurrent-writer protection
 
-Status: accepted. Was Q9 of design 05.
+Status: accepted. Was Q9 of ADR-0014.
 
 advisory `.confed.lock` per directory
 (recommended) — protects against two confed processes, not against editors writing

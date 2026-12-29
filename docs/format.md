@@ -353,7 +353,7 @@ Agreed, I will add it.
 ### Inline comments in the page body
 
 Open inline threads are also shown *in the page*, at the text they are about, as a pair
-of HTML comments — the mark layer of [design 06](design/06-inline-comment-marks.md):
+of HTML comments — the mark layer of [ADR-0017](adrs/ADR-0017-inline-comment-marks.md):
 
 ```markdown
 Complete your <!--c 77120 Alice Ng: Link the checklist template?-->first week

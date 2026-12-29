@@ -1,6 +1,6 @@
 # ADR-0010: Minimum supported DC version
 
-Status: accepted. Was Q10 of design 05.
+Status: accepted. Was Q10 of ADR-0014.
 
 recommended 8.x+ (PAT support landed in 7.9;
 8.x simplifies testing matrix).

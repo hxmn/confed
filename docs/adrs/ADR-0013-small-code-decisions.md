@@ -1,6 +1,6 @@
 # ADR-0013: Small code decisions
 
-Status: accepted.
+Status: superseded by [ADR-0021](ADR-0021-small-decisions.md). The code no longer links here.
 
 Each entry is one small technical decision and why it matters. The code carries the bold
 line and a link here, as in `ADR-0013#d7`. Append new entries at the end and never
@@ -874,7 +874,7 @@ a task — so the block is kept as it is.
 
 span, ac:inline-comment-marker, ac:link-body, anything else we recognised: render the
 children and drop the wrapper. This is the "unmapped inline styling is accepted lossiness"
-of design 03 §3.
+of ADR-0016 §3.
 
 ### D112
 
