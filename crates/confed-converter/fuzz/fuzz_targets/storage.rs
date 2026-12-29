@@ -1,6 +1,5 @@
-//! Any storage body a server could send. Whatever the converter makes of it,
-//! it must not panic, and what it accepts it must describe correctly: a block
-//! map that fits the body, and an unedited patch that gives the body back.
+//! Any storage body a server could send. Converting it must not panic, and what is accepted
+//! must get a block map that fits and patch to itself unedited.
 
 #![no_main]
 

@@ -1,7 +1,5 @@
-//! Anything a person could type into a page file. Converting it must not
-//! panic, and what it writes must behave as storage from the server does:
-//! it renders, with a block map that fits, an unedited push sends it back
-//! unchanged, and the Markdown it renders to converts again.
+//! Anything a person could type into a page file. Converting it must not panic, and what it
+//! writes must render, patch to itself unedited, and convert again.
 
 #![no_main]
 

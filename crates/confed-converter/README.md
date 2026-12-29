@@ -3,12 +3,13 @@
 Confluence storage format (XHTML + `ac:`/`ri:` macros) ⇄ Markdown, with
 block-level patching on the way back.
 
-Implements [design 03](https://github.com/hxmn/confed/blob/main/docs/design/03-conversion-and-conflicts.md).
+Implements [ADR-0016](https://github.com/hxmn/confed/blob/main/docs/adrs/ADR-0016-conversion-and-conflicts.md).
 
 ## The two guarantees
 
 1. **Nothing is lost.** Anything the converter cannot model is preserved
-   byte-for-byte inside a ` ```confluence ` fence and re-emitted unchanged.
+   inside a ` ```confluence ` fence, laid out for reading, and goes back up as
+   the fence holds it.
 2. **Only edited blocks are regenerated.** `markdown_to_storage_patched` diffs
    the new Markdown against the base at top-block granularity and copies the
    *original storage bytes* for every block whose Markdown is unchanged. The
@@ -19,11 +20,14 @@ Both are enforced by tests, not by convention:
 
 | Test | Guarantee |
 |---|---|
-| `tests/invariants.rs` | block spans reproduce the source; spans + gaps reconstruct the document; the block map's line ranges survive a re-split of the Markdown |
-| `tests/patching.rs` | identity patch reproduces the base byte-for-byte; editing / deleting / inserting any block leaves every other block's bytes untouched |
-| `tests/property.rs` | the same, for random *subsets* of edited blocks (proptest, shrinking) |
-| `tests/roundtrip.rs` | `confluence` fences survive md → storage byte-identically; rendering is a fixed point; a corrupted fence is refused |
-| `tests/golden.rs` | insta snapshots of Markdown + block map for all 39 corpus fixtures |
+| `src/corpus_tests/invariants.rs` | block spans reproduce the source; spans + gaps reconstruct the document; the block map's line ranges survive a re-split of the Markdown |
+| `src/corpus_tests/patching.rs` | identity patch reproduces the base byte-for-byte; editing / deleting / inserting any block leaves every other block's bytes untouched |
+| `scenario_0005_edited_blocks` | the same, for random *subsets* of edited blocks (proptest, shrinking) |
+| `scenario_0009_round_trip` | `confluence` fences survive md → storage byte-identically; rendering is a fixed point; a corrupted fence is refused |
+| `scenario_0004_corpus_rendering` | insta snapshots of Markdown + block map for all 39 corpus fixtures |
+
+The scenarios are in `tests/e2e`, described in
+[`docs/scenarios`](https://github.com/hxmn/confed/tree/main/docs/scenarios).
 
 ## Mapped elements
 
@@ -41,11 +45,12 @@ Both are enforced by tests, not by convention:
 | `br` | `\` + newline (hard break) | |
 | `hr` | `---` | |
 | `ul` / `ol` / `li` | `- ` / `1. `, nested | `ol start` is honoured |
-| `ac:task-list` | `- [ ]` / `- [x]` | `ac:task-id` is dropped (the server reassigns it) |
+| `ac:task-list` | `- [ ]` / `- [x]` | an edited task keeps its `ac:task-id` |
 | `blockquote` | `> …` | |
 | `table` (simple) | GFM table | first row becomes the header row |
 | `ac:structured-macro name=code`/`noformat` | fenced block with `language` | |
-| `info`, `note` | `> [!NOTE]` | |
+| `info` | `> [!NOTE]` | |
+| `note` | `> [!IMPORTANT]` | |
 | `tip` | `> [!TIP]` | |
 | `warning` | `> [!WARNING]` | |
 | `panel` | `> [!NOTE]` | a panel is a box, not a severity |
@@ -57,7 +62,7 @@ Both are enforced by tests, not by convention:
 | `ac:image` → `ri:url` | `![alt](url)` | |
 | `ac:link` → `ri:page` in `page_links` | relative `.md` link | matched by content-id, then title, then `SPACE:title` |
 | `ac:link` → `ri:page` elsewhere | `{base_url}/display/{SPACE}/{Title}` | |
-| `ac:link` → `ri:user` | `{base_url}/display/~{account-id}` | |
+| `ac:link` → `ri:user` | `[@Name](profile URL)` | a person not in `users` keeps the block as a fence |
 | `ac:link` → `ri:attachment` | `<attachment_dir>/file` | |
 | `ac:link` → `ri:url`, `a href` | plain Markdown link | |
 | `ac:link ac:anchor` | `#anchor` appended | |
@@ -107,7 +112,7 @@ anything inside it — cannot be said in Markdown without losing information:
   cannot be preserved
 - XML comments and processing instructions at the top level
 
-The fence body is the exact source bytes. Users and agents may edit inside it
+The fence body is the source, laid out across lines. Users and agents may edit inside it
 if they know storage format, or delete the whole fence to delete the element;
 a fence that stops being well-formed XML fails the push with
 `ConvertError::InvalidPreservedBlock` naming the line, rather than uploading a
@@ -115,7 +120,7 @@ broken macro.
 
 ## Accepted lossiness
 
-Per design 03 §3, all of this applies **only inside blocks the user edited** —
+Per ADR-0016 §3, all of this applies **only inside blocks the user edited** —
 untouched blocks are copied byte-for-byte and preserved fences are never
 re-serialised.
 
@@ -125,13 +130,10 @@ re-serialised.
 | `<b>`/`<i>`/`<s>` | normalised to `<strong>`/`<em>`/`<del>` | Markdown has one spelling |
 | `&nbsp;` | becomes a plain space | invisible in Markdown, and it breaks every diff and hash |
 | other named entities | expanded to the character (`&mdash;` → —), invisible ones too (`&zwnj;`, `&shy;`, `&lrm;`): every HTML 4 entity and the HTML5 spacing ones | unknown ones are left literal rather than dropped |
-| `info` vs `note` | both render `> [!NOTE]`; an edited one comes back as `info` | GitHub has no second "informational" keyword |
 | `panel` | renders `> [!NOTE]`; an edited one comes back as `info` | a panel has no severity |
-| table styling, column widths, `<colgroup>` | dropped on an edited table | not expressible in GFM |
+| cell styling and colours | dropped from an edited row; other rows, column widths and the table's own attributes stay | not expressible in GFM |
 | table header row | the first row always becomes the GFM header | GFM requires one |
 | `<p>` wrappers inside table cells | normalised (one `<p>` per cell on the way back) | |
-| `ac:task-id` | dropped; the server reassigns | |
-| `expand` body | blank lines removed | a blank line would end the HTML block and split one storage block into three Markdown blocks, breaking the block map |
 | `toc` parameters | dropped | the marker comment only carries the fact that a TOC was there |
 | whitespace / pretty-printing in the source | not reproduced for regenerated blocks | untouched blocks keep theirs exactly |
 
@@ -143,7 +145,7 @@ so sibling storage lists stay distinct blocks. The one case this cannot cover:
 if you **delete a block that sat between two lists of the same type**, the lists
 become adjacent and genuinely fuse into one Markdown block, so both get
 regenerated rather than copied. The result is correct, just not byte-identical.
-`tests/patching.rs::deleting_a_block_removes_only_that_block` asserts exactly
+`src/corpus_tests/patching.rs::deleting_a_block_removes_only_that_block` asserts exactly
 this boundary.
 
 **Stale block maps.** `patch` re-splits the base Markdown and checks it against
