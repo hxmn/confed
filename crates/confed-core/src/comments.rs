@@ -1,8 +1,7 @@
 //! The comment sidecar: `.<slug>/comments.md`.
 //!
-//! The sidecar is the primary store, and `confed comment …` is a structured
-//! accessor over it. That keeps comments offline-first and editable with plain
-//! file tools (including by agents), which a CLI-only design would not.
+//! The file is the primary store and `confed comment` is a structured accessor over it,
+//! so comments work offline and with plain file tools.
 //!
 //! Each entry is introduced by an HTML comment carrying its metadata, so the
 //! file renders cleanly anywhere while staying machine-parseable. Users add new
@@ -11,16 +10,26 @@
 use crate::error::Result;
 use crate::state::CommentRecord;
 use confed_api::InlineAnchor;
+use std::collections::HashMap;
+use std::fmt::Write;
+use std::iter::Peekable;
+use std::str::Chars;
 
+/// The sidecar's file name, inside a page's sidecar directory.
 pub const COMMENTS_FILENAME: &str = "comments.md";
 
+/// What a comment is attached to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SidecarKind {
+    /// The page as a whole.
     Footer,
+    /// A selection of the page's text.
     Inline,
 }
 
 impl SidecarKind {
+    /// The word the database and `--json` use: `footer` or `inline`.
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             SidecarKind::Footer => "footer",
@@ -29,43 +38,60 @@ impl SidecarKind {
     }
 }
 
+/// One comment of a sidecar, on the server or still a draft.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SidecarComment {
     /// `None` for a draft that has not been pushed yet.
     pub id: Option<String>,
+    /// Whether it is on the page or on a selection of it.
     pub kind: SidecarKind,
+    /// The id of the comment this one answers; `None` for the start of a thread.
     pub reply_to: Option<String>,
+    /// Who wrote it, as the server names them; `None` for a draft.
     pub author: Option<String>,
+    /// When it was written, as an ISO 8601 timestamp; `None` for a draft.
     pub date: Option<String>,
+    /// Whether the thread is resolved on the server. Drafts are never resolved.
     pub resolved: bool,
+    /// The selection an inline comment is on; `None` for a footer comment.
     pub anchor: Option<InlineAnchor>,
+    /// The comment's text as Markdown, without the indentation of its thread.
     pub body: String,
 }
 
 impl SidecarComment {
+    /// Whether the comment is still to be pushed.
+    #[must_use]
     pub fn is_draft(&self) -> bool {
         self.id.is_none()
     }
 }
 
+/// What a page's `comments.md` holds.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Sidecar {
+    /// The page's id, from the heading; empty when the file has none.
     pub page_id: String,
+    /// The page's title, from the heading; empty when the file has none.
     pub title: String,
+    /// Every comment in the file, in its order, drafts included.
     pub comments: Vec<SidecarComment>,
     /// Ids the user asked to resolve, via `<!-- confed:resolve id=… -->`.
     pub resolve_requests: Vec<String>,
 }
 
 impl Sidecar {
+    /// The comments still to be pushed.
     pub fn drafts(&self) -> impl Iterator<Item = &SidecarComment> {
         self.comments.iter().filter(|c| c.is_draft())
     }
 
+    /// The comments not marked resolved, drafts included.
     pub fn unresolved(&self) -> impl Iterator<Item = &SidecarComment> {
         self.comments.iter().filter(|c| !c.resolved)
     }
 
+    /// The inline comments whose text is no longer in the page.
     pub fn orphaned(&self) -> impl Iterator<Item = &SidecarComment> {
         self.comments
             .iter()
@@ -76,11 +102,10 @@ impl Sidecar {
 /// Whether a sidecar already shows the server's comments as `records` has them:
 /// the same threads, with the same text and resolved state.
 ///
-/// This is what tells a pull that a page's comments changed. It compares what
-/// a reader sees, not bytes: anchor context and layout are confed's own, and
-/// drafts and resolve requests are local work, not the server's.
+/// Use it to tell whether a pull has to rewrite the sidecar. Drafts, resolve requests,
+/// anchor context and layout do not count: only the server's comments do.
+#[must_use]
 pub fn is_current(sidecar: &Sidecar, records: &[CommentRecord]) -> bool {
-    // Indentation is the thread's depth and is not kept on the way back in.
     let text = |body: &str| body.lines().map(str::trim).collect::<Vec<_>>().join("\n");
     let mut shown: Vec<_> = sidecar
         .comments
@@ -120,8 +145,9 @@ pub fn is_current(sidecar: &Sidecar, records: &[CommentRecord]) -> bool {
 
 /// Render the sidecar file for a page.
 ///
-/// `drafts` are unpushed local entries, appended after the server threads so a
-/// refresh from `pull` never loses them.
+/// `drafts` are the unpushed local entries, put after the server's threads so a refresh
+/// does not lose them.
+#[must_use]
 pub fn render(
     page_id: &str,
     title: &str,
@@ -129,7 +155,7 @@ pub fn render(
     drafts: &[SidecarComment],
 ) -> String {
     let mut out = String::new();
-    out.push_str(&format!("# Comments — {title} (page {page_id})\n"));
+    let _ = writeln!(out, "# Comments — {title} (page {page_id})");
 
     if comments.is_empty() && drafts.is_empty() {
         out.push_str("\nNo comments yet. Add one under a `confed:new` marker, or run\n");
@@ -137,7 +163,6 @@ pub fn render(
         return out;
     }
 
-    // Roots first, each followed by its replies, so threads read top to bottom.
     let roots: Vec<&CommentRecord> = comments
         .iter()
         .filter(|c| c.parent_comment_id.is_none())
@@ -148,7 +173,6 @@ pub fn render(
         write_replies(&mut out, comments, &root.comment_id, 1);
     }
 
-    // Records whose parent is missing from this snapshot still need to appear.
     for record in comments {
         let orphaned_reply = record
             .parent_comment_id
@@ -168,9 +192,9 @@ pub fn render(
     out
 }
 
-/// [`render`], followed by the resolve requests still waiting to be pushed.
-/// Every rewrite of a sidecar goes through here, so queued work is never
-/// dropped by one.
+/// [`render`], followed by the resolve requests still waiting to be pushed. Every
+/// rewrite of a sidecar goes through here, so queued work is not dropped.
+#[must_use]
 pub fn render_with_requests(
     page_id: &str,
     title: &str,
@@ -180,7 +204,7 @@ pub fn render_with_requests(
 ) -> String {
     let mut out = render(page_id, title, comments, drafts);
     for id in resolve_requests {
-        out.push_str(&format!("\n<!-- confed:resolve id={id} -->\n"));
+        let _ = writeln!(out, "\n<!-- confed:resolve id={id} -->");
     }
     out
 }
@@ -230,7 +254,7 @@ fn write_record(out: &mut String, record: &CommentRecord, depth: usize) {
         }
     }
 
-    out.push_str(&format!("{indent}<!-- {tag} {} -->\n", attrs.join(" ")));
+    let _ = writeln!(out, "{indent}<!-- {tag} {} -->", attrs.join(" "));
     for line in record.body_markdown.trim().lines() {
         out.push_str(indent.as_str());
         out.push_str(line);
@@ -245,7 +269,6 @@ fn write_draft(out: &mut String, draft: &SidecarComment) {
     }
     if let Some(anchor) = &draft.anchor {
         attrs.push(format!("anchor={}", quote(&anchor.text)));
-        // Which of several occurrences, 1-based as `--occurrence` takes it.
         if let Some(index) = anchor.match_index {
             attrs.push(format!("occurrence={}", index + 1));
         }
@@ -255,7 +278,7 @@ fn write_draft(out: &mut String, draft: &SidecarComment) {
     } else {
         format!(" {}", attrs.join(" "))
     };
-    out.push_str(&format!("<!-- confed:new{suffix} -->\n"));
+    let _ = writeln!(out, "<!-- confed:new{suffix} -->");
     out.push_str(draft.body.trim());
     out.push('\n');
 }
@@ -264,9 +287,8 @@ fn parse_anchor(json: &str) -> Option<InlineAnchor> {
     serde_json::from_str(json).ok()
 }
 
-/// A marker is one line, so a line break inside a value — the text around an
-/// anchor at the end of its paragraph has one — is written as `\n`.
 fn quote(value: &str) -> String {
+    // a marker is one line, so breaks inside a value are escaped (ADR-0021#d50)
     let escaped = value
         .replace('\\', "\\\\")
         .replace('"', "\\\"")
@@ -275,7 +297,11 @@ fn quote(value: &str) -> String {
     format!("\"{escaped}\"")
 }
 
-/// Parse a sidecar file back into structured comments.
+/// Read a sidecar file back into comments. Text outside confed's markers is ignored.
+///
+/// # Errors
+///
+/// Never fails today: a file with no markers reads as an empty sidecar.
 pub fn parse(text: &str) -> Result<Sidecar> {
     let mut sidecar = Sidecar::default();
 
@@ -317,7 +343,6 @@ pub fn parse(text: &str) -> Result<Sidecar> {
         sidecar.comments.push(comment);
     }
 
-    // A body-less draft marker is noise, not a comment to post.
     sidecar
         .comments
         .retain(|c| !(c.is_draft() && c.body.is_empty()));
@@ -347,7 +372,7 @@ fn parse_marker(line: &str) -> Option<Marker> {
                 context_before: attrs.get("context-before").cloned().unwrap_or_default(),
                 context_after: attrs.get("context-after").cloned().unwrap_or_default(),
                 marker_ref: attrs.get("marker-ref").cloned(),
-                orphaned: attrs.get("orphaned").map(|v| v == "true").unwrap_or(false),
+                orphaned: attrs.get("orphaned").is_some_and(|v| v == "true"),
                 match_index: attrs
                     .get("occurrence")
                     .and_then(|n| n.parse::<usize>().ok())
@@ -364,7 +389,7 @@ fn parse_marker(line: &str) -> Option<Marker> {
                 reply_to: attrs.get("reply-to").cloned(),
                 author: attrs.get("author").cloned(),
                 date: attrs.get("date").cloned(),
-                resolved: attrs.get("resolved").map(|v| v == "true").unwrap_or(false),
+                resolved: attrs.get("resolved").is_some_and(|v| v == "true"),
                 anchor,
                 body: String::new(),
             })))
@@ -373,57 +398,44 @@ fn parse_marker(line: &str) -> Option<Marker> {
     }
 }
 
-/// `key=value` / `key="quoted value"` pairs from a marker.
-fn parse_attrs(input: &str) -> std::collections::HashMap<String, String> {
-    let mut out = std::collections::HashMap::new();
-    let chars: Vec<char> = input.chars().collect();
-    let mut i = 0;
-
-    while i < chars.len() {
-        while i < chars.len() && chars[i].is_whitespace() {
-            i += 1;
+fn parse_attrs(input: &str) -> HashMap<String, String> {
+    let mut attrs = HashMap::new();
+    let mut rest = input.chars().peekable();
+    loop {
+        take_while(&mut rest, char::is_whitespace);
+        let key = take_while(&mut rest, |c| c != '=' && !c.is_whitespace());
+        if key.is_empty() {
+            return attrs;
         }
-        let key_start = i;
-        while i < chars.len() && chars[i] != '=' && !chars[i].is_whitespace() {
-            i += 1;
-        }
-        if key_start == i {
-            break;
-        }
-        let key: String = chars[key_start..i].iter().collect();
-        if i >= chars.len() || chars[i] != '=' {
-            out.insert(key, String::new());
-            continue;
-        }
-        i += 1; // skip '='
-
-        let value = if i < chars.len() && chars[i] == '"' {
-            i += 1;
-            let mut value = String::new();
-            while i < chars.len() && chars[i] != '"' {
-                let escaped = chars[i] == '\\' && i + 1 < chars.len();
-                if escaped {
-                    i += 1;
-                }
-                value.push(match chars[i] {
-                    'n' if escaped => '\n',
-                    'r' if escaped => '\r',
-                    other => other,
-                });
-                i += 1;
-            }
-            i += 1; // closing quote
-            value
+        let value = if rest.next_if_eq(&'=').is_none() {
+            String::new()
+        } else if rest.next_if_eq(&'"').is_some() {
+            take_quoted(&mut rest)
         } else {
-            let start = i;
-            while i < chars.len() && !chars[i].is_whitespace() {
-                i += 1;
-            }
-            chars[start..i].iter().collect()
+            take_while(&mut rest, |c| !c.is_whitespace())
         };
-        out.insert(key, value);
+        attrs.insert(key, value);
     }
-    out
+}
+
+fn take_while(rest: &mut Peekable<Chars<'_>>, accept: impl Fn(char) -> bool) -> String {
+    std::iter::from_fn(|| rest.next_if(|&c| accept(c))).collect()
+}
+
+fn take_quoted(rest: &mut Peekable<Chars<'_>>) -> String {
+    let mut value = String::new();
+    while let Some(c) = rest.next().filter(|&c| c != '"') {
+        value.push(match c {
+            '\\' => match rest.next() {
+                Some('n') => '\n',
+                Some('r') => '\r',
+                Some(escaped) => escaped,
+                None => '\\',
+            },
+            plain => plain,
+        });
+    }
+    value
 }
 
 #[cfg(test)]
@@ -633,7 +645,6 @@ mod tests {
     fn a_sidecar_is_current_while_it_shows_what_the_server_has() {
         let comments = vec![
             record("98211", None, "Question?", "footer"),
-            // A reply is indented in the file; a code block inside it more so.
             record(
                 "98230",
                 Some("98211"),
@@ -645,7 +656,6 @@ mod tests {
         let sidecar = parse(&render("163842", "Onboarding", &comments, &[])).unwrap();
         assert!(is_current(&sidecar, &comments));
 
-        // An edit, a resolved thread, a new comment and a deleted one all show.
         let mut edited = comments.clone();
         edited[0].body_markdown = "Another question?".into();
         assert!(!is_current(&sidecar, &edited));
@@ -659,21 +669,18 @@ mod tests {
         assert!(!is_current(&sidecar, &added));
         assert!(!is_current(&sidecar, &comments[..2]));
 
-        // Local work is not the server's: a draft and a resolve request change nothing.
         let text = format!(
             "{}\n<!-- confed:new -->\nMine.\n\n<!-- confed:resolve id=77120 -->\n",
             render("163842", "Onboarding", &comments, &[])
         );
         assert!(is_current(&parse(&text).unwrap(), &comments));
 
-        // No file and no comments agree with each other.
         assert!(is_current(&Sidecar::default(), &[]));
         assert!(!is_current(&Sidecar::default(), &comments));
     }
 
     #[test]
     fn a_reply_whose_parent_is_missing_still_brings_its_own_replies() {
-        // What is left of a thread when its first comments are not listed.
         let comments = vec![
             record("3", Some("2"), "Left without a parent.", "footer"),
             record("4", Some("3"), "A reply to it.", "footer"),
@@ -700,7 +707,7 @@ mod tests {
         let text = render("1", "Onboarding", &[], &[]);
         assert!(text.contains("No comments yet"));
         assert!(text.contains("confed:new"));
-        assert!(parse(&text).unwrap().comments.is_empty());
+        assert_eq!(parse(&text).unwrap().comments, [] as [SidecarComment; 0]);
     }
 
     #[test]

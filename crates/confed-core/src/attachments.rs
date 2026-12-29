@@ -7,20 +7,21 @@ use crate::state::AttachmentRecord;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-/// Suffix on confed's own half-finished downloads. A pull that dies mid-stream
-/// can leave one behind in the sidecar directory, so every reader of that
-/// directory has to know it is scratch, not content.
+/// The suffix of confed's own unfinished downloads. An interrupted pull can leave one
+/// in a sidecar, so whoever reads that directory has to skip them.
 pub use confed_api::PARTIAL_SUFFIX;
 
-/// Is this one of confed's own scratch files rather than a page attachment?
+/// Whether this is one of confed's own unfinished downloads, not a page attachment.
+#[must_use]
 pub fn is_partial(name: &str) -> bool {
     name.ends_with(PARTIAL_SUFFIX)
 }
 
-/// Is this a name confed can keep an attachment under in a sidecar?
+/// Whether confed can keep an attachment under this name in a sidecar.
 ///
-/// The name is the server's, and it becomes a path: one that would leave the
-/// sidecar, or that is one of confed's own files in it, is not followed there.
+/// Names come from the server and become paths. One that would leave the sidecar, that
+/// is a file of confed's own there, or that this system refuses is not storable.
+#[must_use]
 pub fn is_storable(name: &str) -> bool {
     !name.is_empty()
         && name != "."
@@ -32,9 +33,9 @@ pub fn is_storable(name: &str) -> bool {
         && (!cfg!(windows) || windows_allows(name))
 }
 
-/// Can Windows keep a file of this name? Not with `<>:"|?*` or a control
-/// character in it, a trailing dot or space, or a device name (`CON`,
-/// `aux.txt`).
+/// Whether Windows can keep a file of this name: no `<>:"|?*`, no control character, no
+/// trailing dot or space, and no device name (`CON`, `aux.txt`).
+#[must_use]
 pub fn windows_allows(name: &str) -> bool {
     if name
         .chars()
@@ -49,16 +50,17 @@ pub fn windows_allows(name: &str) -> bool {
         .unwrap_or(name)
         .trim_end()
         .to_ascii_uppercase();
-    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (stem.len() == 4
-            && (stem.starts_with("COM") || stem.starts_with("LPT"))
-            && stem.as_bytes()[3].is_ascii_digit()
-            && stem.as_bytes()[3] != b'0');
+    let is_port = |prefix: &str| {
+        stem.strip_prefix(prefix)
+            .is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9']))
+    };
+    let device =
+        matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || is_port("COM") || is_port("LPT");
     !device
 }
 
-/// Whether this system's files tell `A.png` from `a.png`: not on Windows or
-/// macOS (by default), where two such attachments would be one file.
+/// Whether this system tells `A.png` from `a.png`. Where it does not (Windows, and
+/// macOS by default), two such attachments would be one file.
 pub const NAMES_ARE_CASE_SENSITIVE: bool = !cfg!(any(windows, target_os = "macos"));
 
 /// Delete stale partial downloads left in a sidecar directory by an interrupted
@@ -80,25 +82,33 @@ pub fn remove_stale_partials(sidecar_dir: &Path) -> usize {
     removed
 }
 
-/// Content hash of a file on disk, used to decide whether to re-upload.
-/// Streamed in chunks: an attachment can be larger than the memory confed
-/// should take for it.
+/// The SHA-256 of a file's content as lowercase hex, to tell whether it has to be
+/// uploaded again.
+///
+/// # Errors
+///
+/// Fails when the file cannot be opened or read.
 pub fn file_sha256(path: &Path) -> Result<String> {
-    use std::io::Read;
+    use std::io::BufRead;
     let read_error = |e| ConfedError::io(format!("reading {}", path.display()), e);
-    let mut file = std::fs::File::open(path).map_err(read_error)?;
+    let file = std::fs::File::open(path).map_err(read_error)?;
+    // in chunks: an attachment can be larger than the memory to spare (ADR-0021#d58)
+    let mut file = std::io::BufReader::with_capacity(64 * 1024, file);
     let mut hasher = Sha256::new();
-    let mut buffer = vec![0u8; 64 * 1024];
     loop {
-        let read = file.read(&mut buffer).map_err(read_error)?;
-        if read == 0 {
+        let chunk = file.fill_buf().map_err(read_error)?;
+        if chunk.is_empty() {
             break;
         }
-        hasher.update(&buffer[..read]);
+        hasher.update(chunk);
+        let read = chunk.len();
+        file.consume(read);
     }
     Ok(crate::state::hex(&hasher.finalize()))
 }
 
+/// A file's size in bytes, `None` when it cannot be read.
+#[must_use]
 pub fn file_size(path: &Path) -> Option<u64> {
     std::fs::metadata(path).ok().map(|m| m.len())
 }
@@ -108,24 +118,33 @@ pub fn file_size(path: &Path) -> Option<u64> {
 pub enum AttachmentAction {
     /// New file in the sidecar directory.
     Upload {
+        /// The file's name in the sidecar.
         filename: String,
     },
     /// Existing attachment whose bytes changed.
     Reupload {
+        /// The attachment that gets a new version.
         attachment_id: String,
+        /// The file's name in the sidecar.
         filename: String,
     },
     /// Recorded on the server but gone locally.
     Delete {
+        /// The attachment to remove from the server.
         attachment_id: String,
+        /// The name its file had.
         filename: String,
     },
+    /// The file is the server's current version.
     Unchanged {
+        /// The file's name in the sidecar.
         filename: String,
     },
 }
 
 impl AttachmentAction {
+    /// The attachment's file name, whatever is to be done with it.
+    #[must_use]
     pub fn filename(&self) -> &str {
         match self {
             AttachmentAction::Upload { filename }
@@ -135,21 +154,19 @@ impl AttachmentAction {
         }
     }
 
+    /// Whether push has anything to do for it.
+    #[must_use]
     pub fn is_change(&self) -> bool {
         !matches!(self, AttachmentAction::Unchanged { .. })
     }
 }
 
-/// Compare the sidecar directory against what the server has.
+/// What a push of the sidecar would send: [`diff_attachments`] without the files that
+/// are as they were pulled.
 ///
-/// Files whose hash matches the recorded one are left alone; changed files are
-/// re-uploaded as a new version; recorded attachments with no local file are
-/// deletions — once their current version has been here to delete. One the
-/// server has that was never downloaded, or has replaced since, is missing
-/// because no pull brought it, not because anybody removed it. Files confed
-/// cannot read are skipped rather than fatal.
-/// What a push of the sidecar would send: [`diff_attachments`] less the
-/// files that are as they were pulled.
+/// # Errors
+///
+/// Fails when the sidecar cannot be listed or a recorded file in it cannot be read.
 pub fn unpushed_attachments(
     sidecar_dir: &Path,
     recorded: &[AttachmentRecord],
@@ -160,6 +177,15 @@ pub fn unpushed_attachments(
         .collect())
 }
 
+/// Compare a sidecar directory with the attachments confed has recorded, one action for
+/// each.
+///
+/// A recorded attachment with no local file is a deletion only when its current version
+/// had been downloaded: otherwise no pull has brought it yet.
+///
+/// # Errors
+///
+/// Fails when the sidecar cannot be listed or a recorded file in it cannot be read.
 pub fn diff_attachments(
     sidecar_dir: &Path,
     recorded: &[AttachmentRecord],
@@ -178,9 +204,7 @@ pub fn diff_attachments(
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            // confed's own sidecar files are never attachments. Partial
-            // downloads are filtered here rather than in the uploader so that
-            // `push --dry-run` does not offer them either.
+            // filtered here, so `push --dry-run` does not offer them either (ADR-0021#d59)
             if name == crate::comments::COMMENTS_FILENAME
                 || name == crate::paths::STORAGE_FILENAME
                 || name.starts_with('.')
@@ -215,8 +239,7 @@ pub fn diff_attachments(
     }
 
     for record in recorded {
-        // Asked of the disk, not of the scan above: a file the scan leaves out
-        // — a dot-file — is there all the same.
+        // asks the disk, since the scan above leaves dot-files out (ADR-0021#d59)
         if record.downloaded && !sidecar_dir.join(&record.filename).is_file() {
             actions.push(AttachmentAction::Delete {
                 attachment_id: record.attachment_id.clone(),
@@ -228,11 +251,9 @@ pub fn diff_attachments(
     Ok(actions)
 }
 
-/// Frontmatter entries for a page's attachments.
-///
-/// The hash is given once the copy in the sidecar is the server's current
-/// version: until then the recorded one describes an older file than the size
-/// beside it.
+/// The frontmatter entries of a page's attachments. A hash is given only when the copy
+/// in the sidecar is the server's current version, the one the size describes.
+#[must_use]
 pub fn to_refs(records: &[AttachmentRecord]) -> Vec<AttachmentRef> {
     records
         .iter()
@@ -249,7 +270,6 @@ pub fn to_refs(records: &[AttachmentRecord]) -> Vec<AttachmentRef> {
 mod tests {
     use super::*;
 
-    /// The streamed hash is the hash of the whole file, across chunk edges.
     #[test]
     fn a_file_is_hashed_whole_in_chunks() {
         let dir = tempfile::tempdir().unwrap();
@@ -320,7 +340,6 @@ mod tests {
         }
     }
 
-    /// A file as it was pulled is nothing to push.
     #[test]
     fn a_pulled_file_is_not_unpushed() {
         let dir = tempfile::tempdir().unwrap();
@@ -332,9 +351,10 @@ mod tests {
             1,
             "listed unchanged"
         );
-        assert!(unpushed_attachments(dir.path(), &recorded)
-            .unwrap()
-            .is_empty());
+        assert_eq!(
+            unpushed_attachments(dir.path(), &recorded).unwrap(),
+            [] as [AttachmentAction; 0]
+        );
         std::fs::write(dir.path().join("b.txt"), b"new").unwrap();
         assert_eq!(
             unpushed_attachments(dir.path(), &recorded).unwrap().len(),
@@ -394,11 +414,9 @@ mod tests {
     #[test]
     fn an_attachment_that_never_came_down_is_not_one_somebody_deleted() {
         let dir = tempfile::tempdir().unwrap();
-        // Listed by a fetch, not downloaded yet: nothing here to have removed.
         let mut unseen = record("att1", "new.png", "h");
         unseen.sha256 = None;
         unseen.downloaded = false;
-        // Downloaded once, replaced on the server since, and gone locally.
         let mut replaced = record("att2", "replaced.png", "h");
         replaced.downloaded = false;
 
@@ -464,10 +482,8 @@ mod tests {
     #[test]
     fn a_partial_download_is_never_a_push_candidate() {
         let dir = tempfile::tempdir().unwrap();
-        // A pull that died mid-stream, next to the file it was a partial copy of.
         std::fs::write(dir.path().join("video.webm"), b"the whole thing").unwrap();
         std::fs::write(dir.path().join(".video.webm.confed-part"), b"the whole").unwrap();
-        // The pre-fix naming, which older workspaces still have on disk.
         std::fs::write(dir.path().join("video.webm.confed-part"), b"the whole").unwrap();
 
         let actions = diff_attachments(dir.path(), &[]).unwrap();
@@ -495,7 +511,6 @@ mod tests {
         assert!(!dir.path().join(".video.webm.confed-part").exists());
         assert!(!dir.path().join("video.webm.confed-part").exists());
 
-        // Sweeping a directory that is not there is a no-op, not an error.
         assert_eq!(remove_stale_partials(&dir.path().join("nope")), 0);
     }
 
@@ -503,9 +518,11 @@ mod tests {
     fn a_page_with_no_sidecar_directory_has_no_attachments() {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("nope");
-        assert!(diff_attachments(&missing, &[]).unwrap().is_empty());
+        assert_eq!(
+            diff_attachments(&missing, &[]).unwrap(),
+            [] as [AttachmentAction; 0]
+        );
 
-        // But recorded attachments still count as deletions.
         let actions = diff_attachments(&missing, &[record("att1", "gone.png", "h")]).unwrap();
         assert_eq!(actions.len(), 1);
         assert!(matches!(actions[0], AttachmentAction::Delete { .. }));

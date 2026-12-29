@@ -1,10 +1,9 @@
 //! The Markdown file format: YAML frontmatter + body.
 //!
 //! Frontmatter has two halves. The top-level keys `title`, `labels` and
-//! `parent_id` are the user's to edit and are synced to the server. Everything
-//! under `confed:` is managed by the tool — hand edits are detected and refused
-//! rather than silently overwritten. Unknown top-level keys are preserved, so
-//! teams can keep their own metadata alongside.
+//! `parent_id` are the user's to edit and are synced to the server. Everything under
+//! `confed:` is managed by the tool: hand edits are detected and refused. Other
+//! top-level keys are kept as they are.
 
 use crate::error::{ConfedError, Result};
 use confed_converter::marks::{self, Mark, MarkIssue, PlacedMark};
@@ -15,12 +14,17 @@ use sha2::{Digest, Sha256};
 /// Bumped when the frontmatter contract changes in a way tools must notice.
 pub const SCHEMA_VERSION: u32 = 1;
 
+/// An attachment as a page's frontmatter lists it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AttachmentRef {
+    /// The attachment's id on the server.
     pub id: String,
+    /// The file's name in the page's sidecar directory.
     pub file: String,
+    /// Size in bytes of the server's current version, when it is known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<u64>,
+    /// Hash of that version, once its copy is in the sidecar; lowercase hex.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
 }
@@ -28,25 +32,35 @@ pub struct AttachmentRef {
 /// The `confed:` block. Written by confed, read-only for everyone else.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Managed {
+    /// The [`SCHEMA_VERSION`] the block was written with.
     pub schema: u32,
+    /// The page's id on the server.
     pub page_id: String,
+    /// The key of the space the page is in.
     pub space_key: String,
     /// Base version: the server version this file was last synced with.
     pub version: u32,
+    /// The server's status for the page: `current` for a live one.
     pub status: String,
+    /// The page's place among its siblings, when the server gives one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<i64>,
+    /// When the page was created, as an ISO 8601 timestamp.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created: Option<String>,
+    /// When that version was written, as an ISO 8601 timestamp.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated: Option<String>,
+    /// Who the server names as the page's author.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
+    /// The page's attachments, for reading; editing the list changes nothing.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<AttachmentRef>,
 }
 
 impl Managed {
+    /// The block of a live page with nothing optional filled in yet.
     pub fn new(page_id: impl Into<String>, space_key: impl Into<String>, version: u32) -> Self {
         Self {
             schema: SCHEMA_VERSION,
@@ -63,11 +77,16 @@ impl Managed {
     }
 }
 
+/// The YAML block at the top of a page file.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Frontmatter {
-    // Writable by the user.
+    /// The page's title. Changing it renames the page on push.
     pub title: String,
+    /// The page's labels. Push makes the server's match.
     pub labels: Vec<String>,
+    /// The id of the parent page. Changing it moves the page on push, and removing it
+    /// moves the page to the top of the space. A new page without one goes under the
+    /// page its folder belongs to.
     pub parent_id: Option<String>,
     /// Absent for a page that does not exist on the server yet.
     pub managed: Option<Managed>,
@@ -76,6 +95,7 @@ pub struct Frontmatter {
 }
 
 impl Frontmatter {
+    /// The frontmatter of a page that is not on the server yet.
     pub fn new_local(title: impl Into<String>) -> Self {
         Self {
             title: title.into(),
@@ -83,15 +103,20 @@ impl Frontmatter {
         }
     }
 
+    /// The page's id on the server, `None` for a new page.
+    #[must_use]
     pub fn page_id(&self) -> Option<&str> {
         self.managed.as_ref().map(|m| m.page_id.as_str())
     }
 
+    /// The server version the file was last synced with, `None` for a new page.
+    #[must_use]
     pub fn version(&self) -> Option<u32> {
         self.managed.as_ref().map(|m| m.version)
     }
 
     /// A page confed has never seen on the server.
+    #[must_use]
     pub fn is_new(&self) -> bool {
         self.managed.is_none()
     }
@@ -99,15 +124,13 @@ impl Frontmatter {
 
 /// A parsed `.md` file.
 ///
-/// The body is always the *content*: inline comment marks (design 06) are
-/// stripped on the way in and kept in `marks`, so everything that hashes,
-/// diffs, merges or uploads a body never sees the layer. [`render`] puts the
-/// marks back.
-///
-/// [`render`]: MarkdownFile::render
+/// `body` is always the content alone: inline comment marks (ADR-0017) are taken out on
+/// the way in, kept in `marks`, and put back by [`MarkdownFile::render`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct MarkdownFile {
+    /// The YAML block at the top of the file.
     pub frontmatter: Frontmatter,
+    /// The Markdown below it, without inline comment marks.
     pub body: String,
     /// Inline comment marks that were in the body, with offsets into `body`.
     pub marks: Vec<Mark>,
@@ -117,6 +140,7 @@ pub struct MarkdownFile {
 }
 
 impl MarkdownFile {
+    /// Put a file together. Marks written in `body` move to [`Self::marks`].
     pub fn new(frontmatter: Frontmatter, body: impl Into<String>) -> Self {
         let stripped = marks::strip(&body.into());
         Self {
@@ -150,19 +174,15 @@ impl MarkdownFile {
     }
 
     /// The marks that can still be placed: at their offsets when the text there
-    /// is unchanged, otherwise at the unique occurrence of their text. A mark
-    /// whose text is gone or ambiguous is left out — the database still knows
-    /// the comment, and the next pull re-places it.
+    /// is unchanged, otherwise at the only occurrence of their text. A mark whose text
+    /// is gone or ambiguous is left out, and the next pull places it again.
+    #[must_use]
     pub fn placed_marks(&self) -> Vec<PlacedMark> {
         let body = &self.body;
         let mut out = Vec::new();
         for m in &self.marks {
             let Some(end) = m.end else { continue };
-            let at_offset = end <= body.len()
-                && m.start <= end
-                && body.is_char_boundary(m.start)
-                && body.is_char_boundary(end)
-                && body[m.start..end] == m.text;
+            let at_offset = body.get(m.start..end) == Some(m.text.as_str());
             let (start, end) = if at_offset {
                 (m.start, end)
             } else if !m.text.is_empty() && body.matches(&m.text).count() == 1 {
@@ -182,6 +202,7 @@ impl MarkdownFile {
     }
 
     /// The body as it is written to disk: content plus the mark layer.
+    #[must_use]
     pub fn marked_body(&self) -> String {
         if self.marks.is_empty() {
             return self.body.clone();
@@ -191,33 +212,33 @@ impl MarkdownFile {
 
     /// Hash of everything the user controls: writable frontmatter plus body.
     ///
-    /// Deliberately excludes the `confed:` block so that a version bump written
-    /// by push does not make the file look locally modified, and so YAML
-    /// formatting noise (quoting, key order, label order) does not either.
-    ///
-    /// A table's column padding is layout, not content, and is taken out
-    /// first: re-padding a table is not an edit.
+    /// It leaves out what is not an edit: the `confed:` block, YAML formatting, the
+    /// order of labels, line endings and the padding of tables.
+    #[must_use]
     pub fn content_hash(&self) -> String {
         self.hash_with(&confed_converter::normalize_table_padding(
             &self.body.replace("\r\n", "\n"),
         ))
     }
 
-    /// Whether this file's body is the one `base` was taken of, whatever its
-    /// title, labels or parent now say: what tells a metadata-only change
-    /// from an edit of the body.
+    /// Whether this file's body is the one `base` was taken of, whatever its title,
+    /// labels or parent now say. Use it to tell a metadata change from an edit of the
+    /// body.
+    #[must_use]
     pub fn body_matches(&self, base: &crate::state::PageRecord) -> bool {
         let mut as_base = self.clone();
-        as_base.frontmatter.title = base.title.clone();
-        as_base.frontmatter.labels = base.labels.clone();
-        as_base.frontmatter.parent_id = base.parent_id.clone();
+        as_base.frontmatter.title.clone_from(&base.title);
+        as_base.frontmatter.labels.clone_from(&base.labels);
+        as_base.frontmatter.parent_id.clone_from(&base.parent_id);
         as_base.matches_hash(&base.markdown_hash)
     }
 
-    /// Is this file's content the one `stored` was taken of? Bases recorded
-    /// before table padding was normalized hold the hash of the body as it
-    /// was, which still counts.
+    /// Whether this file's content is the one the hash `stored` was taken of. Use it
+    /// rather than comparing [`Self::content_hash`], which bases written by an old
+    /// confed do not have.
+    #[must_use]
     pub fn matches_hash(&self, stored: &str) -> bool {
+        // older bases hold the hash of the body before padding was normalized (ADR-0021#d51)
         self.content_hash() == stored || self.hash_with(&self.body) == stored
     }
 
@@ -241,8 +262,7 @@ impl MarkdownFile {
                 .as_bytes(),
         );
         hasher.update(b"\0body\0");
-        // Normalize line endings, the trailing newline and blank lines before
-        // the body: none is content, and `render` writes neither of the last two.
+        // none of what is trimmed here is content, and `render` does not write it (ADR-0021#d51)
         hasher.update(
             body.replace("\r\n", "\n")
                 .trim_start_matches('\n')
@@ -253,6 +273,10 @@ impl MarkdownFile {
     }
 
     /// Serialize to the on-disk form, with a stable key order.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the frontmatter cannot be written as YAML.
     pub fn render(&self) -> Result<String> {
         let head = self.render_frontmatter()?;
         let marked = self.marked_body();
@@ -268,8 +292,11 @@ impl MarkdownFile {
     }
 
     /// The frontmatter block on its own, fences included, as [`Self::render`]
-    /// writes it — for replacing a file's frontmatter without touching a byte
-    /// of its body.
+    /// writes it. Use it to replace a file's frontmatter without touching its body.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the frontmatter cannot be written as YAML.
     pub fn render_frontmatter(&self) -> Result<String> {
         let fm = &self.frontmatter;
         let mut map = Mapping::new();
@@ -302,31 +329,37 @@ impl MarkdownFile {
 
 /// Split a file into its raw YAML frontmatter and body.
 ///
-/// Returns `Ok(None)` when the file has no frontmatter at all — such files are
-/// not confed pages and are skipped by the scanner rather than treated as errors.
+/// `None` when the file has no frontmatter: such a file is not a confed page.
+#[must_use]
 pub fn split(content: &str) -> Option<(&str, &str)> {
     let content = content.strip_prefix('\u{feff}').unwrap_or(content);
     let rest = content
         .strip_prefix("---\r\n")
         .or_else(|| content.strip_prefix("---\n"))?;
 
-    let mut offset = 0usize;
+    let mut head = 0usize;
     for line in rest.split_inclusive('\n') {
         let trimmed = line.trim_end_matches(['\n', '\r']);
         if trimmed == "---" || trimmed == "..." {
-            let yaml = &rest[..offset];
-            let body = &rest[offset + line.len()..];
+            let (yaml, tail) = rest.split_at_checked(head)?;
+            let body = tail.strip_prefix(line)?;
             let body = body
                 .strip_prefix("\r\n")
-                .or_else(|| body.strip_prefix('\n'));
-            return Some((yaml, body.unwrap_or(&rest[offset + line.len()..])));
+                .or_else(|| body.strip_prefix('\n'))
+                .unwrap_or(body);
+            return Some((yaml, body));
         }
-        offset += line.len();
+        head += line.len();
     }
     None
 }
 
 /// Parse a `.md` file. `path` is only used for error messages.
+///
+/// # Errors
+///
+/// Fails when the file has no frontmatter, when it is not valid YAML, or when a key
+/// confed reads is missing (`title`) or has the wrong type.
 pub fn parse(content: &str, path: &str) -> Result<MarkdownFile> {
     let (yaml, body) = split(content).ok_or_else(|| {
         ConfedError::state_with_hint(
@@ -366,8 +399,7 @@ pub fn parse(content: &str, path: &str) -> Result<MarkdownFile> {
         Some(Value::Sequence(seq)) => seq
             .into_iter()
             .map(|v| match v {
-                // Confluence keeps label names lowercase: `Guide` is the
-                // label `guide`, and comparing as written would remove it.
+                // Confluence keeps label names lowercase (SPEC-0002#s27)
                 Value::String(s) => Ok(s.trim().to_lowercase()),
                 other => Err(ConfedError::state(format!(
                     "{path}: labels must be strings, found {other:?}"
@@ -402,9 +434,7 @@ pub fn parse(content: &str, path: &str) -> Result<MarkdownFile> {
         })?),
     };
 
-    // Line endings are not content: a CRLF file (an editor setting, git's
-    // `autocrlf`) reads exactly like its LF copy, so it is neither dirty nor
-    // pushed with stray carriage returns.
+    // line endings are not content, so a CRLF copy reads like the LF file (ADR-0021#d51)
     let mut file = MarkdownFile::new(
         Frontmatter {
             title,
@@ -415,9 +445,7 @@ pub fn parse(content: &str, path: &str) -> Result<MarkdownFile> {
         },
         body.replace("\r\n", "\n"),
     );
-    // A mark's line is reported to a person, who counts from the top of the
-    // file, frontmatter included.
-    let head = content[..content.len() - body.len()].matches('\n').count();
+    let head = content.matches('\n').count() - body.matches('\n').count();
     for mark in &mut file.marks {
         mark.line += head;
     }
@@ -435,12 +463,16 @@ pub fn parse(content: &str, path: &str) -> Result<MarkdownFile> {
 /// last sync. Any of these means somebody hand-edited tool-managed state.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tampering {
+    /// The key of the `confed:` block that differs.
     pub field: &'static str,
+    /// What confed recorded at the last sync.
     pub expected: String,
+    /// What the file says.
     pub found: String,
 }
 
 /// Detect hand edits to the managed block. `expected` comes from `.state.db`.
+#[must_use]
 pub fn detect_tampering(file: &Managed, expected: &Managed) -> Vec<Tampering> {
     let mut out = Vec::new();
     let mut check = |field: &'static str, expected: String, found: String| {
@@ -521,22 +553,17 @@ mod tests {
         let mut file = parse(SAMPLE, "x.md").unwrap();
         let before = file.content_hash();
 
-        // A version bump from push must not look like a local edit.
         file.frontmatter.managed.as_mut().unwrap().version = 99;
         assert_eq!(file.content_hash(), before);
 
-        // Neither does reordering labels or a trailing newline.
         file.frontmatter.labels.reverse();
         file.body.push_str("\n\n");
         assert_eq!(file.content_hash(), before);
 
-        // Real edits do change it.
         file.body.push_str("new sentence\n");
         assert_ne!(file.content_hash(), before);
     }
 
-    /// Blank lines before the body are not content: `render` writes none,
-    /// so a body read with one must hash as the file confed writes back.
     #[test]
     fn content_hash_ignores_blank_lines_before_the_body() {
         let file = parse(SAMPLE, "x.md").unwrap();
@@ -615,7 +642,7 @@ mod tests {
         let fields: Vec<_> = found.iter().map(|t| t.field).collect();
         assert!(fields.contains(&"page_id"));
         assert!(fields.contains(&"version"));
-        assert!(detect_tampering(&expected, &expected).is_empty());
+        assert_eq!(detect_tampering(&expected, &expected), [] as [Tampering; 0]);
     }
 
     #[test]
@@ -625,7 +652,6 @@ mod tests {
             Some(("title: x\n", "body\n"))
         );
         assert_eq!(split("no frontmatter"), None);
-        // An unterminated block is not frontmatter.
         assert_eq!(split("---\ntitle: x\n"), None);
     }
 
@@ -637,11 +663,9 @@ mod tests {
         assert_eq!(file.marks.len(), 2);
         assert_eq!(file.drafts().count(), 1);
 
-        // Hashing sees content only.
         let plain = parse("---\ntitle: T\n---\n\nSee this and that.\n", "T.md").unwrap();
         assert_eq!(file.content_hash(), plain.content_hash());
 
-        // Rendering puts the layer back exactly.
         assert!(file.render().unwrap().ends_with(
             "See <!--c 7 Alice: hm-->this<!--/c 7--> and <!--c new Why?-->that<!--/c new-->.\n"
         ));
@@ -660,7 +684,6 @@ mod tests {
             .unwrap()
             .contains("A <!--c new q-->draft<!--/c new--> here, moved."));
 
-        // Text that is gone or ambiguous drops the mark rather than guessing.
         file.set_body("draft draft\n");
         assert!(!file.render().unwrap().contains("<!--c"));
     }
