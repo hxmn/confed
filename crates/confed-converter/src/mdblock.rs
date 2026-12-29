@@ -22,12 +22,13 @@ pub fn split_blocks(markdown: &str) -> Vec<(usize, usize)> {
     let root = parse_document(&arena, markdown, &options());
     let mut starts: Vec<usize> = groups(root, markdown)
         .iter()
-        .map(|g| g[0].data.borrow().sourcepos.start.line.saturating_sub(1))
+        .filter_map(|group| group.first())
+        .map(|block| block.data.borrow().sourcepos.start.line.saturating_sub(1))
         .collect();
-    if starts.is_empty() {
+    let Some(first) = starts.first_mut() else {
         return Vec::new();
-    }
-    starts[0] = 0;
+    };
+    *first = 0;
     starts.dedup();
     (0..starts.len())
         .map(|i| (starts[i], starts.get(i + 1).copied().unwrap_or(total)))
@@ -48,39 +49,38 @@ pub fn groups<'a>(root: &'a AstNode<'a>, markdown: &str) -> Vec<Vec<&'a AstNode<
             .map(|l| l.join("\n"))
             .unwrap_or_default()
     };
-    let balance = |text: &str| -> isize {
-        text.matches("<details").count() as isize - text.matches("</details>").count() as isize
-    };
     let mut out: Vec<Vec<&'a AstNode<'a>>> = Vec::new();
-    let mut open = 0isize;
+    let mut unclosed = 0usize;
     for child in root.children() {
         let is_html = matches!(
             child.data.borrow().value,
             comrak::nodes::NodeValue::HtmlBlock(_)
         );
         let text = text_of(child);
-        if open > 0 {
-            out.last_mut().expect("a group is open").push(child);
-            open = (open + balance(&text)).max(0);
-            continue;
-        }
-        out.push(vec![child]);
-        if is_html && text.trim_start().starts_with("<details") {
-            open = balance(&text).max(0);
+        let opened = text.matches("<details").count();
+        let closed = text.matches("</details>").count();
+        match out.last_mut() {
+            Some(group) if unclosed > 0 => {
+                group.push(child);
+                unclosed = (unclosed + opened).saturating_sub(closed);
+            }
+            _ => {
+                out.push(vec![child]);
+                if is_html && text.trim_start().starts_with("<details") {
+                    unclosed = opened.saturating_sub(closed);
+                }
+            }
         }
     }
     out
 }
 
 pub fn group_text<'a>(group: &[&'a AstNode<'a>], markdown: &str) -> String {
-    let first = group[0]
-        .data
-        .borrow()
-        .sourcepos
-        .start
-        .line
-        .saturating_sub(1);
-    let last = group[group.len() - 1].data.borrow().sourcepos.end.line;
+    let (Some(first), Some(last)) = (group.first(), group.last()) else {
+        return String::new();
+    };
+    let first = first.data.borrow().sourcepos.start.line.saturating_sub(1);
+    let last = last.data.borrow().sourcepos.end.line;
     markdown
         .lines()
         .skip(first)
@@ -133,7 +133,7 @@ mod tests {
 
     #[test]
     fn empty_input_has_no_blocks() {
-        assert!(split_blocks("").is_empty());
+        assert_eq!(split_blocks(""), Vec::<(usize, usize)>::new());
     }
 
     #[test]

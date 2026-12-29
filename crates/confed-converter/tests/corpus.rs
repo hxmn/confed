@@ -72,14 +72,14 @@ pub fn options() -> ConvertOptions {
         base_url: "https://wiki.example.test".to_string(),
         space_key: "TEAM".to_string(),
         users,
-        inline_marks: Default::default(),
-        page_titles: Default::default(),
+        inline_marks: HashMap::new(),
+        page_titles: HashMap::new(),
     }
 }
 
 /// The Markdown of one block: its lines from `md_span`, as the block map
 /// counts them.
-#[allow(dead_code)]
+
 pub fn block_text(markdown: &str, block: &BlockEntry) -> String {
     let (start, end) = block.md_span;
     markdown

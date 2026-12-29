@@ -52,22 +52,26 @@ pub fn block_nodes(nodes: &[Node]) -> Vec<&Node> {
                 out.push(section);
                 continue;
             };
-            let cells: Vec<&Element> = section_el.child_elements().collect();
-            let one_cell = section_el.name == "ac:layout-section"
-                && cells.len() == 1
-                && cells[0].name == "ac:layout-cell"
-                && section_el
-                    .children
-                    .iter()
-                    .all(|c| c.is_blank() || c.as_element().is_some());
-            if one_cell {
-                out.extend(cells[0].children.iter());
-            } else {
-                out.push(section);
+            match only_cell(section_el) {
+                Some(cell) => out.extend(cell.children.iter()),
+                None => out.push(section),
             }
         }
     }
     out
+}
+
+fn only_cell(section: &Element) -> Option<&Element> {
+    let has_loose_text = !section
+        .children
+        .iter()
+        .all(|c| c.is_blank() || c.as_element().is_some());
+    if section.name != "ac:layout-section" || has_loose_text {
+        return None;
+    }
+    let mut cells = section.child_elements();
+    let cell = cells.next().filter(|cell| cell.name == "ac:layout-cell")?;
+    cells.next().is_none().then_some(cell)
 }
 
 pub fn classify(el: &Element) -> BlockKind {
@@ -121,7 +125,7 @@ mod tests {
         for b in &doc.blocks {
             assert!(b.span.0 >= prev_end, "overlapping spans in {src:?}");
             assert!(b.span.1 <= src.len());
-            assert!(!src[b.span.0..b.span.1].trim().is_empty());
+            assert_ne!(src[b.span.0..b.span.1].trim(), "");
             prev_end = b.span.1;
         }
     }

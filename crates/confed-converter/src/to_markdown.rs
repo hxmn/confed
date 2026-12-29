@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 
 use crate::blockmap::{hash_text, BlockEntry, BlockKind, BlockMap};
 use crate::dom::{self, Element, Node};
@@ -117,11 +118,13 @@ impl Renderer<'_> {
             Node::Element(el) => el,
             Node::Text(c) => {
                 self.last_bullet = None;
-                return escape_line_starts(&escape_md(&collapse_ws(&dom::unescape(&c.raw))));
+                return escape_line_starts(&escape_md(&collapse_whitespace(&dom::unescape(
+                    &c.raw,
+                ))));
             }
             Node::CData(c) => {
                 self.last_bullet = None;
-                return escape_line_starts(&escape_md(&collapse_ws(&c.raw)));
+                return escape_line_starts(&escape_md(&collapse_whitespace(&c.raw)));
             }
             _ => {
                 self.last_bullet = None;
@@ -170,7 +173,7 @@ impl Renderer<'_> {
         match el.local() {
             "p" => self.render_paragraph(el),
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
-                let level = el.local()[1..].parse::<usize>().unwrap_or(1);
+                let level = el.local().trim_start_matches('h').parse().unwrap_or(1);
                 let text = self.inline(&el.children);
                 let text = text.trim();
                 if text.is_empty() {
@@ -326,8 +329,7 @@ impl Renderer<'_> {
         for task in el.child_elements().filter(|c| c.local() == "task") {
             let done = task
                 .child_local("task-status")
-                .map(|s| s.text().trim().eq_ignore_ascii_case("complete"))
-                .unwrap_or(false);
+                .is_some_and(|s| s.text().trim().eq_ignore_ascii_case("complete"));
             let body = task
                 .child_local("task-body")
                 .map(|b| self.render_item_content(&b.children))
@@ -406,7 +408,7 @@ impl Renderer<'_> {
 
     fn render_table(&mut self, el: &Element) -> String {
         let rows = collect_rows(el);
-        let width = rows.iter().map(|r| r.len()).max().unwrap_or(0);
+        let width = rows.iter().map(Vec::len).max().unwrap_or(0);
         if rows.is_empty() || width == 0 {
             return String::new();
         }
@@ -445,7 +447,7 @@ impl Renderer<'_> {
 
     fn inline_node(&mut self, node: &Node, out: &mut String) {
         match node {
-            Node::Text(c) => out.push_str(&escape_md(&collapse_ws(&dom::unescape(&c.raw)))),
+            Node::Text(c) => out.push_str(&escape_md(&collapse_whitespace(&dom::unescape(&c.raw)))),
             Node::CData(c) => out.push_str(&escape_md(&c.raw)),
             Node::Comment(_) | Node::Raw(_) => {}
             // `classify` keeps such a block whole already (ADR-0021#d5)
@@ -479,10 +481,9 @@ impl Renderer<'_> {
                 }
                 // Backticks side by side would join into one run (SPEC-0005#s1)
                 if out.ends_with('`') {
-                    out.push_str(&format!(
-                        "<code>{}</code>",
-                        escape_md(&dom::escape_text(&text))
-                    ));
+                    out.push_str("<code>");
+                    out.push_str(&escape_md(&dom::escape_text(&text)));
+                    out.push_str("</code>");
                 } else {
                     let ticks = "`".repeat(longest_run(&text, '`') + 1);
                     let pad = if text.starts_with('`') || text.ends_with('`') {
@@ -490,7 +491,7 @@ impl Renderer<'_> {
                     } else {
                         ""
                     };
-                    out.push_str(&format!("{ticks}{pad}{text}{pad}{ticks}"));
+                    let _ = write!(out, "{ticks}{pad}{text}{pad}{ticks}");
                 }
                 for mark in wrapping.iter().rev() {
                     self.push_sentinel(mark, false, out);
@@ -504,17 +505,14 @@ impl Renderer<'_> {
                 } else {
                     None
                 };
-                match known {
-                    Some(mark) => {
-                        self.push_sentinel(&mark, true, out);
-                        let inner = self.inline(&el.children);
-                        out.push_str(&inner);
-                        self.push_sentinel(&mark, false, out);
-                    }
-                    None => {
-                        let inner = self.inline(&el.children);
-                        out.push_str(&inner);
-                    }
+                if let Some(mark) = known {
+                    self.push_sentinel(&mark, true, out);
+                    let inner = self.inline(&el.children);
+                    out.push_str(&inner);
+                    self.push_sentinel(&mark, false, out);
+                } else {
+                    let inner = self.inline(&el.children);
+                    out.push_str(&inner);
                 }
             }
             "br" => out.push_str("\\\n"),
@@ -574,10 +572,6 @@ impl Renderer<'_> {
     }
 
     fn marks_within(&self, el: &Element) -> Vec<InlineMark> {
-        if !self.mark_mode {
-            return Vec::new();
-        }
-        let mut refs = Vec::new();
         fn collect(nodes: &[Node], refs: &mut Vec<String>) {
             for n in nodes {
                 if let Node::Element(e) = n {
@@ -590,6 +584,11 @@ impl Renderer<'_> {
                 }
             }
         }
+
+        if !self.mark_mode {
+            return Vec::new();
+        }
+        let mut refs = Vec::new();
         collect(&el.children, &mut refs);
         refs.iter()
             .filter_map(|r| self.opts.inline_marks.get(r))
@@ -731,18 +730,15 @@ impl Renderer<'_> {
                     .or_else(|| t.attr_local("username"))
                     .unwrap_or("")
                     .to_string();
-                match self.opts.users.get(&id) {
-                    Some(user) => {
-                        if !label_from_body {
-                            label = format!("@{}", escape_md(&user.display_name));
-                        }
-                        user.profile_url.clone()
+                if let Some(user) = self.opts.users.get(&id) {
+                    if !label_from_body {
+                        label = format!("@{}", escape_md(&user.display_name));
                     }
-                    None => {
-                        // A guess would link to somebody else's profile (ADR-0021#d3)
-                        self.keep_verbatim = true;
-                        String::new()
-                    }
+                    user.profile_url.clone()
+                } else {
+                    // A guess would link to somebody else's profile (ADR-0021#d3)
+                    self.keep_verbatim = true;
+                    String::new()
                 }
             }
             Some(t) if t.local() == "attachment" => {
@@ -875,7 +871,7 @@ fn collect_rows_into(el: &Element, rows: &mut Vec<Vec<Element>>) {
 }
 
 // An em space is a character, a no-break space reads as a space (ADR-0021#d16)
-fn collapse_ws(s: &str) -> String {
+fn collapse_whitespace(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut in_ws = false;
     for c in s.chars() {
@@ -947,8 +943,7 @@ fn escape_line_starts(text: &str) -> String {
                     format!("\\{c}{}", &trimmed[c.len_utf8()..])
                 }
                 Some(c) if c.is_ascii_digit() => {
-                    let digits: String =
-                        trimmed.chars().take_while(|c| c.is_ascii_digit()).collect();
+                    let digits: String = trimmed.chars().take_while(char::is_ascii_digit).collect();
                     let rest = &trimmed[digits.len()..];
                     if rest.starts_with('.') || rest.starts_with(')') {
                         format!("{digits}\\{rest}")
@@ -1981,14 +1976,17 @@ fn format_table(cells: &[Vec<String>], width: usize) -> String {
         })
         .collect();
 
+    let Some((header, body)) = cells.split_first() else {
+        return String::new();
+    };
     let mut out = String::new();
-    write_row(&mut out, &cells[0], &widths);
+    write_row(&mut out, header, &widths);
     out.push('|');
     for target in &widths {
-        out.push_str(&format!(" {} |", "-".repeat(*target)));
+        let _ = write!(out, " {} |", "-".repeat(*target));
     }
     out.push('\n');
-    for row in &cells[1..] {
+    for row in body {
         write_row(&mut out, row, &widths);
     }
     out.trim_end().to_string()
@@ -1997,13 +1995,9 @@ fn format_table(cells: &[Vec<String>], width: usize) -> String {
 fn write_row(out: &mut String, row: &[String], widths: &[usize]) {
     out.push('|');
     for (column, target) in widths.iter().enumerate() {
-        let cell = row
-            .get(column)
-            .map(String::as_str)
-            .unwrap_or(" ")
-            .trim_end();
+        let cell = row.get(column).map_or(" ", String::as_str).trim_end();
         let padding = target.saturating_sub(display_width(cell));
-        out.push_str(&format!(" {cell}{} |", " ".repeat(padding)));
+        let _ = write!(out, " {cell}{} |", " ".repeat(padding));
     }
     out.push('\n');
 }

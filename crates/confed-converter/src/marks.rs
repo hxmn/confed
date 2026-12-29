@@ -10,8 +10,10 @@
 //! Marks are a layer, not content: [`strip`] a body before hashing, comparing, merging
 //! or uploading it, and [`apply`] the marks back for the reader. Neither moves a line.
 
+use std::cmp::Reverse;
 use std::collections::HashMap;
 
+use comrak::nodes::{AstNode, NodeValue};
 use similar::{Algorithm, DiffOp, TextDiff};
 
 pub(crate) const PREVIEW_CHARS: usize = 60;
@@ -27,6 +29,7 @@ pub enum MarkId {
 
 impl MarkId {
     /// The id as the mark spells it: digits, or `new`.
+    #[must_use]
     pub fn as_str(&self) -> &str {
         match self {
             MarkId::Comment(id) => id,
@@ -35,6 +38,7 @@ impl MarkId {
     }
 
     /// Whether this is a draft that has no comment yet.
+    #[must_use]
     pub fn is_new(&self) -> bool {
         matches!(self, MarkId::New)
     }
@@ -59,6 +63,7 @@ pub struct Mark {
 
 impl Mark {
     /// The comment to create for a draft; `None` for an existing comment or an empty draft.
+    #[must_use]
     pub fn draft_body(&self) -> Option<&str> {
         match self.id {
             MarkId::New => Some(self.note.trim()).filter(|s| !s.is_empty()),
@@ -96,6 +101,7 @@ pub enum MarkIssue {
 
 impl MarkIssue {
     /// 1-based line of the marker within the body.
+    #[must_use]
     pub fn line(&self) -> usize {
         match self {
             MarkIssue::Unterminated { line, .. }
@@ -105,6 +111,7 @@ impl MarkIssue {
     }
 
     /// The comment the marker names.
+    #[must_use]
     pub fn id(&self) -> &MarkId {
         match self {
             MarkIssue::Unterminated { id, .. }
@@ -264,7 +271,9 @@ pub fn preview(author: Option<&str>, body_markdown: &str, replies: usize) -> Str
     }
     out.push_str(&text);
     if replies > 0 {
-        out.push_str(&format!(" (+{replies})"));
+        out.push_str(" (+");
+        out.push_str(&replies.to_string());
+        out.push(')');
     }
     sanitize_note(&out)
 }
@@ -448,9 +457,10 @@ fn is_fence_close(line: &str, ch: char, len: usize) -> bool {
 /// Write marks into a clean body, offsets being bytes into `body`. A marker may sit a
 /// character away from its offset (see [`intended_start`]), and a mark that would
 /// touch code or an HTML tag is left out.
+#[must_use]
 pub fn apply(body: &str, marks: &[PlacedMark]) -> String {
     let opaque = opaque_ranges(body);
-    let mut inserts: Vec<(usize, u8, (i64, i64), String)> = Vec::with_capacity(marks.len() * 2);
+    let mut inserts: Vec<Insert> = Vec::with_capacity(marks.len() * 2);
     for (index, m) in marks.iter().enumerate() {
         let (start, end) = (m.start.min(body.len()), m.end.min(body.len()));
         if start > end || !body.is_char_boundary(start) || !body.is_char_boundary(end) {
@@ -468,27 +478,44 @@ pub fn apply(body: &str, marks: &[PlacedMark]) -> String {
             continue;
         }
         // Spans nest, so the longest opens first and closes last (ADR-0021#d10)
-        let index = index as i64;
-        inserts.push((
-            start,
-            1,
-            (-(end as i64), index),
-            open_marker(&m.id, &m.note),
-        ));
-        inserts.push((end, 0, (-(start as i64), -index), close_marker(&m.id)));
+        inserts.push(Insert {
+            offset: start,
+            edge: Edge::Open,
+            nesting: (Reverse(end), index),
+            marker: open_marker(&m.id, &m.note),
+        });
+        inserts.push(Insert {
+            offset: end,
+            edge: Edge::Close,
+            nesting: (Reverse(start), usize::MAX - index),
+            marker: close_marker(&m.id),
+        });
     }
-    inserts.sort_by_key(|(offset, order, nesting, _)| (*offset, *order, *nesting));
+    inserts.sort_by_key(|insert| (insert.offset, insert.edge, insert.nesting));
 
-    let mut out =
-        String::with_capacity(body.len() + inserts.iter().map(|i| i.3.len()).sum::<usize>());
+    let added: usize = inserts.iter().map(|insert| insert.marker.len()).sum();
+    let mut out = String::with_capacity(body.len() + added);
     let mut cursor = 0;
-    for (offset, _, _, text) in inserts {
-        out.push_str(&body[cursor..offset]);
-        out.push_str(&text);
-        cursor = offset;
+    for insert in inserts {
+        out.push_str(&body[cursor..insert.offset]);
+        out.push_str(&insert.marker);
+        cursor = insert.offset;
     }
     out.push_str(&body[cursor..]);
     normalize_line_starts(&out)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Edge {
+    Close,
+    Open,
+}
+
+struct Insert {
+    offset: usize,
+    edge: Edge,
+    nesting: (Reverse<usize>, usize),
+    marker: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -633,12 +660,8 @@ pub(crate) fn normalize_line_starts(body: &str) -> String {
         let newline = &line[content_only.len()..];
         let prefix = &content_only[..prefix_len];
 
-        let prev_is_text = out.last().is_some_and(|p| {
-            let t = p.trim_end_matches(['\n', '\r']);
-            !t.trim().is_empty() && !t.trim_end().ends_with("-->")
-        });
-        if prev_is_text && prefix.trim().is_empty() {
-            let prev = out.pop().unwrap();
+        let continued = out.pop_if(|prev| prefix.trim().is_empty() && can_be_continued(prev));
+        if let Some(prev) = continued {
             let prev_content = prev.trim_end_matches(['\n', '\r']);
             let prev_newline = &prev[prev_content.len()..];
             let keep = prev_content.trim_end_matches(' ');
@@ -666,6 +689,7 @@ pub(crate) fn normalize_line_starts(body: &str) -> String {
 /// Where the span a user sees begins, for a mark whose opener is at `start` in the
 /// stripped `body`. A mark on `Welcome` at a paragraph's start reads
 /// `W<!--c …-->elcome`, and still means `Welcome`.
+#[must_use]
 pub fn intended_start(body: &str, start: usize) -> usize {
     if start > body.len() || !body.is_char_boundary(start) {
         return start;
@@ -683,6 +707,11 @@ pub fn intended_start(body: &str, start: usize) -> usize {
     }
 }
 
+fn can_be_continued(line: &str) -> bool {
+    let text = line.trim_end();
+    !text.trim().is_empty() && !text.ends_with("-->")
+}
+
 fn content_prefix_len(line: &str) -> usize {
     let mut i = 0;
     loop {
@@ -697,7 +726,7 @@ fn content_prefix_len(line: &str) -> usize {
         let after_bullet = match trimmed.chars().next() {
             Some('-' | '*' | '+') if trimmed[1..].starts_with(' ') => Some(&trimmed[1..]),
             Some(c) if c.is_ascii_digit() => {
-                let digits = trimmed.chars().take_while(|c| c.is_ascii_digit()).count();
+                let digits = trimmed.chars().take_while(char::is_ascii_digit).count();
                 let after = &trimmed[digits..];
                 if (after.starts_with('.') || after.starts_with(')')) && after[1..].starts_with(' ')
                 {
@@ -756,8 +785,8 @@ fn first_char_span(s: &str) -> usize {
             }
         }
         '!' if rest[1..].starts_with('[') => balanced_link(rest).unwrap_or(1),
-        '<' => rest.find('>').map(|i| i + 1).unwrap_or(1),
-        '\\' => 1 + rest[1..].chars().next().map(char::len_utf8).unwrap_or(0),
+        '<' => rest.find('>').map_or(1, |i| i + 1),
+        '\\' => 1 + rest[1..].chars().next().map_or(0, char::len_utf8),
         c => c.len_utf8(),
     };
     delims + unit
@@ -779,7 +808,11 @@ pub(crate) struct Sentinel {
 }
 
 pub(crate) fn sentinel_char(index: usize) -> char {
-    char::from_u32(SENTINEL_BASE + index as u32).unwrap_or('\u{E000}')
+    u32::try_from(index)
+        .ok()
+        .and_then(|index| SENTINEL_BASE.checked_add(index))
+        .and_then(char::from_u32)
+        .unwrap_or('\u{E000}')
 }
 
 fn sentinel_index(c: char) -> Option<usize> {
@@ -791,43 +824,63 @@ fn sentinel_index(c: char) -> Option<usize> {
 
 // The two renders can differ around a marker (ADR-0021#d10)
 pub(crate) fn place(canonical: &str, with_sentinels: &str, table: &[Sentinel]) -> String {
-    let mut plain = String::with_capacity(with_sentinels.len());
-    let mut found: Vec<(usize, usize)> = Vec::new();
-    for c in with_sentinels.chars() {
-        match sentinel_index(c) {
-            Some(i) if i < table.len() => found.push((plain.len(), i)),
-            _ => plain.push(c),
-        }
-    }
-    if found.is_empty() {
+    let (plain, found) = take_sentinels(with_sentinels, table);
+    let mapped: Vec<(usize, &Sentinel)> = found
+        .into_iter()
+        .map(|(offset, sentinel)| (map_offset(&plain, canonical, offset), sentinel))
+        .collect();
+    let spans = joined_spans(&mapped);
+    if spans.is_empty() {
         return canonical.to_string();
     }
 
-    let mapped: Vec<(usize, usize)> = found
-        .iter()
-        .map(|&(off, i)| (map_offset(&plain, canonical, off), i))
-        .collect();
+    let shape = inline_shape(canonical);
+    let apply_if_harmless = |spans: &[PlacedMark]| {
+        Some(apply(canonical, spans)).filter(|marked| inline_shape(marked) == shape)
+    };
+    if let Some(marked) = apply_if_harmless(&spans) {
+        return marked;
+    }
+    let mut nudged: Vec<PlacedMark> = spans.iter().map(|p| nudge(canonical, p)).collect();
+    if let Some(marked) = apply_if_harmless(&nudged) {
+        return marked;
+    }
+    nudged.retain(|p| apply_if_harmless(std::slice::from_ref(p)).is_some());
+    apply_if_harmless(&nudged).unwrap_or_else(|| canonical.to_string())
+}
 
+fn take_sentinels<'t>(
+    with_sentinels: &str,
+    table: &'t [Sentinel],
+) -> (String, Vec<(usize, &'t Sentinel)>) {
+    let mut plain = String::with_capacity(with_sentinels.len());
+    let mut found = Vec::new();
+    for c in with_sentinels.chars() {
+        match sentinel_index(c).and_then(|index| table.get(index)) {
+            Some(sentinel) => found.push((plain.len(), sentinel)),
+            None => plain.push(c),
+        }
+    }
+    (plain, found)
+}
+
+fn joined_spans(sentinels: &[(usize, &Sentinel)]) -> Vec<PlacedMark> {
     let mut spans: Vec<PlacedMark> = Vec::new();
-    for &(off, i) in &mapped {
-        let s = &table[i];
-        match spans.iter_mut().find(|p| p.id == s.id) {
-            Some(existing) => {
-                if s.open {
-                    existing.start = existing.start.min(off);
-                    if existing.note.is_empty() {
-                        existing.note = s.note.clone();
-                    }
-                } else {
-                    existing.end = existing.end.max(off);
+    for &(offset, sentinel) in sentinels {
+        match spans.iter_mut().find(|p| p.id == sentinel.id) {
+            Some(span) if sentinel.open => {
+                span.start = span.start.min(offset);
+                if span.note.is_empty() {
+                    span.note.clone_from(&sentinel.note);
                 }
             }
+            Some(span) => span.end = span.end.max(offset),
             None => spans.push(PlacedMark {
-                id: s.id.clone(),
-                start: off,
-                end: off,
-                note: if s.open {
-                    s.note.clone()
+                id: sentinel.id.clone(),
+                start: offset,
+                end: offset,
+                note: if sentinel.open {
+                    sentinel.note.clone()
                 } else {
                     String::new()
                 },
@@ -835,30 +888,7 @@ pub(crate) fn place(canonical: &str, with_sentinels: &str, table: &[Sentinel]) -
         }
     }
     spans.retain(|p| p.end > p.start);
-    if spans.is_empty() {
-        return canonical.to_string();
-    }
-
-    let shape = inline_shape(canonical);
-    let attempt = apply(canonical, &spans);
-    if inline_shape(&attempt) == shape {
-        return attempt;
-    }
-    let nudged: Vec<PlacedMark> = spans.iter().map(|p| nudge(canonical, p)).collect();
-    let attempt = apply(canonical, &nudged);
-    if inline_shape(&attempt) == shape {
-        return attempt;
-    }
-    let kept: Vec<PlacedMark> = nudged
-        .into_iter()
-        .filter(|p| inline_shape(&apply(canonical, std::slice::from_ref(p))) == shape)
-        .collect();
-    let attempt = apply(canonical, &kept);
-    if inline_shape(&attempt) == shape {
-        attempt
-    } else {
-        canonical.to_string()
-    }
+    spans
 }
 
 fn map_offset(from: &str, to: &str, offset: usize) -> usize {
@@ -940,23 +970,8 @@ fn map_offset(from: &str, to: &str, offset: usize) -> usize {
 
 fn nudge(text: &str, p: &PlacedMark) -> PlacedMark {
     let is_delim = |c: char| matches!(c, '*' | '_' | '~');
-    let mut start = p.start;
-    while start > 0 {
-        let prev = text[..start].chars().next_back().unwrap();
-        if is_delim(prev) {
-            start -= prev.len_utf8();
-        } else {
-            break;
-        }
-    }
-    let mut end = p.end;
-    while let Some(next) = text[end..].chars().next() {
-        if is_delim(next) {
-            end += next.len_utf8();
-        } else {
-            break;
-        }
-    }
+    let start = text[..p.start].trim_end_matches(is_delim).len();
+    let end = text.len() - text[p.end..].trim_start_matches(is_delim).len();
     PlacedMark {
         id: p.id.clone(),
         start,
@@ -967,12 +982,9 @@ fn nudge(text: &str, p: &PlacedMark) -> PlacedMark {
 
 /// The text a reader sees for a stretch of inline Markdown, which is what Confluence
 /// matches a text selection against.
+#[must_use]
 pub fn plain_text(markdown: &str) -> String {
-    use comrak::nodes::NodeValue;
-    let arena = comrak::Arena::new();
-    let root = crate::mdblock::parse(&arena, markdown);
-    let mut out = String::new();
-    fn walk<'a>(node: &'a comrak::nodes::AstNode<'a>, out: &mut String) {
+    fn walk<'a>(node: &'a AstNode<'a>, out: &mut String) {
         match &node.data.borrow().value {
             NodeValue::Text(t) => out.push_str(t),
             NodeValue::Code(c) => out.push_str(&c.literal),
@@ -985,16 +997,16 @@ pub fn plain_text(markdown: &str) -> String {
             }
         }
     }
+
+    let arena = comrak::Arena::new();
+    let root = crate::mdblock::parse(&arena, markdown);
+    let mut out = String::new();
     walk(root, &mut out);
     out
 }
 
 fn inline_shape(markdown: &str) -> String {
-    use comrak::nodes::NodeValue;
-    let arena = comrak::Arena::new();
-    let root = crate::mdblock::parse(&arena, markdown);
-    let mut tokens: Vec<String> = Vec::new();
-    fn walk<'a>(node: &'a comrak::nodes::AstNode<'a>, tokens: &mut Vec<String>) {
+    fn walk<'a>(node: &'a AstNode<'a>, tokens: &mut Vec<String>) {
         let data = node.data.borrow();
         match &data.value {
             NodeValue::HtmlInline(h) if parse_marker(h.trim()).is_some() => {}
@@ -1013,6 +1025,10 @@ fn inline_shape(markdown: &str) -> String {
             }
         }
     }
+
+    let arena = comrak::Arena::new();
+    let root = crate::mdblock::parse(&arena, markdown);
+    let mut tokens: Vec<String> = Vec::new();
     walk(root, &mut tokens);
     tokens.join("\u{1}")
 }
@@ -1076,7 +1092,7 @@ mod tests {
         assert_eq!(&s.body[m.start..m.end.unwrap()], "first week checklist");
         assert_eq!(m.note, "Alice: Link it?");
         assert_eq!(m.line, 1);
-        assert!(s.issues.is_empty());
+        assert_eq!(s.issues, Vec::<MarkIssue>::new());
     }
 
     #[test]
@@ -1084,8 +1100,8 @@ mod tests {
         let body = "# Title\n\nSome <!-- ordinary --> comment and `code`.\n\n```\nfenced\n```\n";
         let s = strip(body);
         assert_eq!(s.body, body);
-        assert!(s.marks.is_empty());
-        assert!(s.issues.is_empty());
+        assert_eq!(s.marks, Vec::<Mark>::new());
+        assert_eq!(s.issues, Vec::<MarkIssue>::new());
     }
 
     #[test]
@@ -1148,7 +1164,7 @@ mod tests {
             "```\n<!--c 1-->literal<!--/c 1-->\n```\n\nand `<!--c 2-->x<!--/c 2-->` inline\n";
         let s = strip(body);
         assert_eq!(s.body, body);
-        assert!(s.marks.is_empty());
+        assert_eq!(s.marks, Vec::<Mark>::new());
         assert_eq!(
             s.issues,
             vec![MarkIssue::InFence {

@@ -35,7 +35,7 @@ pub fn param_is_inert(value: &str) -> bool {
 pub fn plain_text_body(el: &Element) -> Option<String> {
     el.child_elements()
         .find(|c| c.local() == "plain-text-body")
-        .map(|c| c.text())
+        .map(Element::text)
 }
 
 pub fn rich_text_body(el: &Element) -> Option<&Element> {
@@ -45,11 +45,10 @@ pub fn rich_text_body(el: &Element) -> Option<&Element> {
 // Four macros write back as themselves, a panel cannot (ADR-0021#d17)
 pub fn admonition_to_alert(name: &str) -> Option<&'static str> {
     match name {
-        "info" => Some("NOTE"),
+        "info" | "panel" => Some("NOTE"),
         "note" => Some("IMPORTANT"),
         "tip" => Some("TIP"),
         "warning" => Some("WARNING"),
-        "panel" => Some("NOTE"),
         _ => None,
     }
 }
@@ -136,7 +135,7 @@ fn code_points(id: &str) -> Option<String> {
 // Markdown has no place for a width or a border (ADR-0021#d3)
 fn image_attrs_are_expressible(el: &Element) -> bool {
     el.attrs.iter().all(|(k, v)| {
-        let local = k.split_once(':').map(|(_, l)| l).unwrap_or(k);
+        let local = k.split_once(':').map_or(k.as_str(), |(_, l)| l);
         matches!(local, "alt" | "title") || param_is_inert(v)
     })
 }
@@ -317,7 +316,7 @@ fn contains_block(el: &Element) -> bool {
 pub fn renderable(el: &Element) -> bool {
     let local = el.local();
     let known = match el.name.split_once(':').map(|(p, _)| p) {
-        Some("ac") | Some("ri") => match macro_name(el) {
+        Some("ac" | "ri") => match macro_name(el) {
             Some(name) => macro_is_renderable(el, name),
             None => match local {
                 "emoticon" => emoticon_text(el).is_some(),
@@ -332,7 +331,7 @@ pub fn renderable(el: &Element) -> bool {
     if !known {
         return false;
     }
-    if matches!(macro_name(el), Some("code") | Some("noformat")) {
+    if matches!(macro_name(el), Some("code" | "noformat")) {
         return true;
     }
     el.children.iter().all(|c| match c {

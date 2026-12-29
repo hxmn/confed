@@ -35,6 +35,7 @@ pub enum BlockKind {
 
 impl BlockKind {
     /// Whether the block's Markdown is raw storage, copied through and never re-parsed.
+    #[must_use]
     pub fn is_verbatim(self) -> bool {
         matches!(self, BlockKind::Preserved)
     }
@@ -56,6 +57,7 @@ pub struct BlockEntry {
 
 impl BlockEntry {
     /// How many Markdown lines the block takes, its trailing blank line included.
+    #[must_use]
     pub fn md_line_count(&self) -> usize {
         self.md_span.1.saturating_sub(self.md_span.0)
     }
@@ -132,11 +134,13 @@ pub enum SpanError {
 
 impl BlockMap {
     /// Whether the page has no blocks, though it may still have storage bytes.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.blocks.is_empty()
     }
 
     /// How many top-level blocks there are.
+    #[must_use]
     pub fn len(&self) -> usize {
         self.blocks.len()
     }
@@ -212,6 +216,7 @@ impl BlockMap {
     }
 
     /// The Markdown of the block at `index`, given the whole body; `None` past the last block.
+    #[must_use]
     pub fn block_markdown(&self, index: usize, markdown: &str) -> Option<String> {
         let entry = self.blocks.get(index)?;
         Some(slice_lines(markdown, entry.md_span.0, entry.md_span.1))

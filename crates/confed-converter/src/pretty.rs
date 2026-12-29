@@ -95,6 +95,7 @@ fn is_block_level(el: &Element) -> bool {
 
 /// Lay out a storage fragment across lines, indented two spaces per level. Input that
 /// does not parse is returned unchanged.
+#[must_use]
 pub fn format(src: &str) -> String {
     let Ok(nodes) = dom::parse_fragment(src) else {
         return src.to_string();
@@ -114,6 +115,7 @@ pub fn format(src: &str) -> String {
 
 /// Delete the whitespace [`format()`] is allowed to add. Two fragments with the same
 /// `minify` differ only in ways no renderer can see.
+#[must_use]
 pub fn minify(src: &str) -> String {
     let Ok(nodes) = dom::parse_fragment(src) else {
         return src.to_string();

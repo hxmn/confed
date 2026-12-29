@@ -176,23 +176,24 @@ pub(crate) fn select_in(
         return Err(SelectionError::Invalid);
     }
     let found = find_loose(&page.text, needle);
-    if found.is_empty() {
-        let in_macro = !find_loose(&page.hidden, needle).is_empty();
-        return Err(SelectionError::NotFound { in_macro });
-    }
-    let pick = match occurrence {
-        Some(n) if n >= 1 && n <= found.len() => n - 1,
-        Some(_) => return Err(SelectionError::OutOfRange { count: found.len() }),
-        None if found.len() == 1 => 0,
-        None => {
-            let contexts = found
+    let (start, end) = match (occurrence, found.as_slice()) {
+        (_, []) => {
+            let in_macro = !find_loose(&page.hidden, needle).is_empty();
+            return Err(SelectionError::NotFound { in_macro });
+        }
+        (Some(n), all) => n
+            .checked_sub(1)
+            .and_then(|index| all.get(index).copied())
+            .ok_or(SelectionError::OutOfRange { count: all.len() })?,
+        (None, [only]) => *only,
+        (None, all) => {
+            let contexts = all
                 .iter()
                 .map(|&(s, e)| context(&page.text, s, e))
                 .collect();
             return Err(SelectionError::Ambiguous { contexts });
         }
     };
-    let (start, end) = found[pick];
     let text = page.text[start..end].to_string();
     // The server counts the string it is sent, not the one typed (SPEC-0003#s1)
     let exact: Vec<usize> = page.text.match_indices(&text).map(|(i, _)| i).collect();
@@ -254,8 +255,6 @@ fn context(text: &str, start: usize, end: usize) -> String {
 /// [`ConvertError::Parse`](crate::ConvertError::Parse) when the storage cannot be
 /// read.
 pub fn marker_refs(storage: &str) -> ConvertResult<Vec<(String, String)>> {
-    let nodes = dom::parse_fragment(storage)?;
-    let mut out: Vec<(String, String)> = Vec::new();
     fn visit(nodes: &[Node], out: &mut Vec<(String, String)>) {
         for node in nodes {
             let Node::Element(el) = node else { continue };
@@ -271,6 +270,9 @@ pub fn marker_refs(storage: &str) -> ConvertResult<Vec<(String, String)>> {
             visit(&el.children, out);
         }
     }
+
+    let nodes = dom::parse_fragment(storage)?;
+    let mut out: Vec<(String, String)> = Vec::new();
     visit(&nodes, &mut out);
     Ok(out)
 }
@@ -284,8 +286,7 @@ pub fn marker_refs(storage: &str) -> ConvertResult<Vec<(String, String)>> {
 /// read.
 pub fn strip_marker(storage: &str, marker_ref: &str) -> ConvertResult<String> {
     const CLOSE: &str = "</ac:inline-comment-marker>";
-    let nodes = dom::parse_fragment(storage)?;
-    let mut cuts: Vec<(usize, usize)> = Vec::new();
+
     fn visit(nodes: &[Node], src: &str, marker_ref: &str, cuts: &mut Vec<(usize, usize)>) {
         for node in nodes {
             let Node::Element(el) = node else { continue };
@@ -304,6 +305,9 @@ pub fn strip_marker(storage: &str, marker_ref: &str) -> ConvertResult<String> {
             visit(&el.children, src, marker_ref, cuts);
         }
     }
+
+    let nodes = dom::parse_fragment(storage)?;
+    let mut cuts: Vec<(usize, usize)> = Vec::new();
     visit(&nodes, storage, marker_ref, &mut cuts);
     cuts.sort_unstable();
     let mut out = String::with_capacity(storage.len());

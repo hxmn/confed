@@ -63,7 +63,25 @@ pub struct Element {
     pub span: (usize, usize),
 }
 
+impl Chars {
+    fn at(src: &str, span: (usize, usize)) -> Self {
+        Self {
+            span,
+            raw: src[span.0..span.1].to_string(),
+        }
+    }
+}
+
 impl Element {
+    fn from_tag(tag: &quick_xml::events::BytesStart<'_>, span: (usize, usize)) -> Self {
+        Self {
+            name: tag.name().as_ref().to_owned(),
+            attrs: decode_attrs(tag),
+            children: Vec::new(),
+            span,
+        }
+    }
+
     /// Name without its namespace prefix.
     pub fn local(&self) -> &str {
         match self.name.split_once(':') {
@@ -126,138 +144,122 @@ pub fn is_void(qname: &str) -> bool {
 // Storage is a fragment, not an XML document (SPEC-0004#s1)
 pub fn parse_fragment(src: &str) -> ConvertResult<Vec<Node>> {
     let mut reader = Reader::from_str(src);
-    {
-        let cfg = reader.config_mut();
-        cfg.check_end_names = false;
-        cfg.allow_unmatched_ends = true;
-        cfg.allow_dangling_amp = true;
-        cfg.check_comments = false;
-        cfg.expand_empty_elements = false;
-        cfg.trim_text(false);
-    }
-
-    let mut stack: Vec<Element> = Vec::new();
-    let mut roots: Vec<Node> = Vec::new();
+    configure_leniently(&mut reader);
+    let mut forest = Forest::default();
 
     loop {
-        let start = reader.buffer_position() as usize;
+        let start = position(&reader);
         let event = reader
             .read_event()
             .map_err(|e| ConvertError::Parse(format!("byte {start}: {e}")))?;
-        let end = reader.buffer_position() as usize;
+        let span = (start, position(&reader));
 
         match event {
             Event::Eof => break,
-            Event::Start(e) if stack.len() >= MAX_DEPTH && !is_void(e.name().as_ref()) => {
-                let end = skip_subtree(&mut reader, src.len());
-                let chars = Chars {
-                    span: (start, end),
-                    raw: src[start..end].to_string(),
-                };
-                push(&mut stack, &mut roots, Node::Deep(chars));
+            Event::Start(e) if forest.open.len() >= MAX_DEPTH && !is_void(e.name().as_ref()) => {
+                let span = (start, skip_subtree(&mut reader, src.len()));
+                forest.push(Node::Deep(Chars::at(src, span)));
             }
             Event::Start(e) => {
-                let name = e.name().as_ref().to_owned();
-                let attrs = decode_attrs(&e);
-                let el = Element {
-                    name,
-                    attrs,
-                    children: Vec::new(),
-                    span: (start, end),
-                };
-                if is_void(&el.name) {
-                    push(&mut stack, &mut roots, Node::Element(el));
+                let element = Element::from_tag(&e, span);
+                if is_void(&element.name) {
+                    forest.push(Node::Element(element));
                 } else {
-                    stack.push(el);
+                    forest.open.push(element);
                 }
             }
-            Event::Empty(e) => {
-                let name = e.name().as_ref().to_owned();
-                let attrs = decode_attrs(&e);
-                let el = Element {
-                    name,
-                    attrs,
-                    children: Vec::new(),
-                    span: (start, end),
-                };
-                push(&mut stack, &mut roots, Node::Element(el));
-            }
+            Event::Empty(e) => forest.push(Node::Element(Element::from_tag(&e, span))),
             Event::End(e) => {
-                let name = e.name().as_ref().to_owned();
-                match stack.iter().rposition(|el| el.name == name) {
-                    Some(idx) => {
-                        while stack.len() > idx + 1 {
-                            let mut inner = stack.pop().expect("len > idx + 1");
-                            inner.span.1 = start;
-                            push(&mut stack, &mut roots, Node::Element(inner));
-                        }
-                        let mut el = stack.pop().expect("rposition found it");
-                        el.span.1 = end;
-                        push(&mut stack, &mut roots, Node::Element(el));
-                    }
-                    None => push(
-                        &mut stack,
-                        &mut roots,
-                        Node::Text(Chars {
-                            span: (start, end),
-                            raw: src[start..end].to_string(),
-                        }),
-                    ),
+                if !forest.close(e.name().as_ref(), span) {
+                    forest.push(Node::Text(Chars::at(src, span)));
                 }
             }
-            Event::Text(_) | Event::GeneralRef(_) => {
-                let chars = Chars {
-                    span: (start, end),
-                    raw: src[start..end].to_string(),
-                };
-                push_text(&mut stack, &mut roots, chars);
-            }
+            Event::Text(_) | Event::GeneralRef(_) => forest.push_text(Chars::at(src, span)),
             Event::CData(_) => {
-                let inner = src[start..end]
+                let mut chars = Chars::at(src, span);
+                chars.raw = chars
+                    .raw
                     .strip_prefix("<![CDATA[")
                     .and_then(|s| s.strip_suffix("]]>"))
                     .unwrap_or("")
                     .to_string();
-                push(
-                    &mut stack,
-                    &mut roots,
-                    Node::CData(Chars {
-                        span: (start, end),
-                        raw: inner,
-                    }),
-                );
+                forest.push(Node::CData(chars));
             }
-            Event::Comment(_) => {
-                let raw = src[start..end].to_string();
-                push(
-                    &mut stack,
-                    &mut roots,
-                    Node::Comment(Chars {
-                        span: (start, end),
-                        raw,
-                    }),
-                );
-            }
-            _ => {
-                let raw = src[start..end].to_string();
-                push(
-                    &mut stack,
-                    &mut roots,
-                    Node::Raw(Chars {
-                        span: (start, end),
-                        raw,
-                    }),
-                );
-            }
+            Event::Comment(_) => forest.push(Node::Comment(Chars::at(src, span))),
+            _ => forest.push(Node::Raw(Chars::at(src, span))),
         }
     }
 
-    while let Some(mut el) = stack.pop() {
-        el.span.1 = src.len();
-        push(&mut stack, &mut roots, Node::Element(el));
+    Ok(forest.finish(src.len()))
+}
+
+fn configure_leniently(reader: &mut Reader<&[u8]>) {
+    let config = reader.config_mut();
+    config.check_end_names = false;
+    config.allow_unmatched_ends = true;
+    config.allow_dangling_amp = true;
+    config.check_comments = false;
+    config.expand_empty_elements = false;
+    config.trim_text(false);
+}
+
+fn position(reader: &Reader<&[u8]>) -> usize {
+    usize::try_from(reader.buffer_position()).expect("an offset into a slice fits in usize")
+}
+
+#[derive(Default)]
+struct Forest {
+    open: Vec<Element>,
+    roots: Vec<Node>,
+}
+
+impl Forest {
+    fn siblings(&mut self) -> &mut Vec<Node> {
+        match self.open.last_mut() {
+            Some(parent) => &mut parent.children,
+            None => &mut self.roots,
+        }
     }
 
-    Ok(roots)
+    fn push(&mut self, node: Node) {
+        self.siblings().push(node);
+    }
+
+    fn push_text(&mut self, chars: Chars) {
+        let siblings = self.siblings();
+        if let Some(Node::Text(prev)) = siblings.last_mut() {
+            if prev.span.1 == chars.span.0 {
+                prev.span.1 = chars.span.1;
+                prev.raw.push_str(&chars.raw);
+                return;
+            }
+        }
+        siblings.push(Node::Text(chars));
+    }
+
+    fn close(&mut self, name: &str, tag: (usize, usize)) -> bool {
+        let Some(index) = self.open.iter().rposition(|el| el.name == name) else {
+            return false;
+        };
+        self.close_down_to(index + 1, tag.0);
+        self.close_down_to(index, tag.1);
+        true
+    }
+
+    fn close_down_to(&mut self, depth: usize, end: usize) {
+        while self.open.len() > depth {
+            let Some(mut element) = self.open.pop() else {
+                return;
+            };
+            element.span.1 = end;
+            self.push(Node::Element(element));
+        }
+    }
+
+    fn finish(mut self, end: usize) -> Vec<Node> {
+        self.close_down_to(0, end);
+        self.roots
+    }
 }
 
 fn skip_subtree(reader: &mut Reader<&[u8]>, len: usize) -> usize {
@@ -270,7 +272,7 @@ fn skip_subtree(reader: &mut Reader<&[u8]>, len: usize) -> usize {
             Ok(Event::End(e)) if !is_void(e.name().as_ref()) => {
                 depth -= 1;
                 if depth == 0 {
-                    return reader.buffer_position() as usize;
+                    return position(reader);
                 }
             }
             Ok(Event::Eof) | Err(_) => return len,
@@ -292,28 +294,6 @@ pub fn contains_deep(el: &Element) -> bool {
         }
     }
     false
-}
-
-fn push(stack: &mut [Element], roots: &mut Vec<Node>, node: Node) {
-    match stack.last_mut() {
-        Some(parent) => parent.children.push(node),
-        None => roots.push(node),
-    }
-}
-
-fn push_text(stack: &mut [Element], roots: &mut Vec<Node>, chars: Chars) {
-    let siblings = match stack.last_mut() {
-        Some(parent) => &mut parent.children,
-        None => &mut *roots,
-    };
-    if let Some(Node::Text(prev)) = siblings.last_mut() {
-        if prev.span.1 == chars.span.0 {
-            prev.span.1 = chars.span.1;
-            prev.raw.push_str(&chars.raw);
-            return;
-        }
-    }
-    siblings.push(Node::Text(chars));
 }
 
 fn decode_attrs(e: &quick_xml::events::BytesStart<'_>) -> Vec<(String, String)> {
@@ -612,6 +592,8 @@ pub(crate) const NAMED_ENTITIES: &[(&str, &str)] = &[
     ("zwnj", "\u{200c}"),
 ];
 
+const LONGEST_REFERENCE: usize = 32;
+
 /// Expand XML, HTML and numeric entities; an unknown reference is left as it is.
 pub fn unescape(input: &str) -> String {
     if !input.contains('&') {
@@ -627,26 +609,16 @@ pub fn unescape(input: &str) -> String {
             i += ch_len;
             continue;
         }
-        let limit = (i + 32).min(bytes.len());
-        let semi = (i + 1..limit).find(|&j| bytes[j] == b';');
-        match semi {
-            Some(j) => {
-                let name = std::str::from_utf8(&bytes[i + 1..j]).unwrap_or("");
-                match expand_entity(name) {
-                    Some(text) => {
-                        out.push_str(&text);
-                        i = j + 1;
-                    }
-                    None => {
-                        out.push('&');
-                        i += 1;
-                    }
-                }
-            }
-            None => {
-                out.push('&');
-                i += 1;
-            }
+        let limit = (i + LONGEST_REFERENCE).min(bytes.len());
+        let expanded = (i + 1..limit)
+            .find(|&j| bytes[j] == b';')
+            .and_then(|semi| Some((expand_entity(input.get(i + 1..semi)?)?, semi + 1)));
+        if let Some((text, end)) = expanded {
+            out.push_str(&text);
+            i = end;
+        } else {
+            out.push('&');
+            i += 1;
         }
     }
     out
@@ -713,16 +685,8 @@ pub fn escape_attr(input: &str) -> String {
 /// Check that `fragment` has balanced tags, as anything sent to Confluence must.
 pub fn check_well_formed(fragment: &str) -> Result<(), String> {
     let mut reader = Reader::from_str(fragment);
-    {
-        let cfg = reader.config_mut();
-        // The reader would take a bare `<br>` for an open element (SPEC-0004#s1)
-        cfg.check_end_names = false;
-        cfg.allow_unmatched_ends = true;
-        cfg.allow_dangling_amp = true;
-        cfg.check_comments = false;
-        cfg.expand_empty_elements = false;
-        cfg.trim_text(false);
-    }
+    // The reader would take a bare `<br>` for an open element (SPEC-0004#s1)
+    configure_leniently(&mut reader);
     let mut open: Vec<(String, u64)> = Vec::new();
     loop {
         let pos = reader.buffer_position();

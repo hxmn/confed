@@ -72,6 +72,7 @@ pub enum UserIdAttr {
 
 impl UserIdAttr {
     /// The attribute as storage writes it, without the `ri:` prefix.
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             UserIdAttr::UserKey => "userkey",
@@ -81,6 +82,7 @@ impl UserIdAttr {
     }
 
     /// The attribute named `attr`, written without the `ri:` prefix.
+    #[must_use]
     pub fn parse(attr: &str) -> Option<Self> {
         match attr {
             "userkey" => Some(UserIdAttr::UserKey),
@@ -112,6 +114,7 @@ pub struct PageLinks {
 impl PageLinks {
     /// The path a link to page `id`, titled `title` in `space`, leads to here, if any.
     /// `own` says `space` is this one, where a title alone is enough.
+    #[must_use]
     pub fn find(&self, id: &str, title: &str, space: &str, own: bool) -> Option<&String> {
         let by_id = (!id.is_empty()).then(|| self.by_id.get(id)).flatten();
         let by_title = || {
@@ -173,6 +176,7 @@ pub struct InlineMark {
 impl ConvertOptions {
     /// The marker ref of a comment in [`ConvertOptions::inline_marks`], by its id;
     /// `None` for a comment the caller did not supply.
+    #[must_use]
     pub fn marker_ref_for(&self, comment_id: &str) -> Option<&str> {
         self.inline_marks
             .iter()
@@ -214,6 +218,7 @@ pub fn markdown_to_storage(markdown: &str, opts: &ConvertOptions) -> ConvertResu
 
 /// HTML for reading, rendered from confed's Markdown. Markup the Markdown does not
 /// model is shown escaped or left out, never passed through live.
+#[must_use]
 pub fn markdown_to_html(markdown: &str) -> String {
     comrak::markdown_to_html(markdown, &mdblock::options())
 }
@@ -241,6 +246,7 @@ pub fn markdown_to_storage_patched(
 /// Every person mentioned in a storage body, once each, as `(attribute, value)`
 /// pairs: `("userkey", "6cb6d404…")`. Resolve them into [`ConvertOptions::users`]
 /// before rendering.
+#[must_use]
 pub fn user_references(storage: &str) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     for (attr, needle) in [
@@ -265,6 +271,7 @@ pub fn user_references(storage: &str) -> Vec<(String, String)> {
 /// The files a storage body refers to as attachments of its own page: images shown
 /// in it and files linked from it, once each. Files of other pages are left out, and
 /// a body that does not parse yields nothing.
+#[must_use]
 pub fn attachment_references(storage: &str) -> Vec<String> {
     fn collect(nodes: &[dom::Node], out: &mut Vec<String>) {
         for element in nodes.iter().filter_map(dom::Node::as_element) {
@@ -321,8 +328,11 @@ mod user_reference_tests {
 
     #[test]
     fn a_page_with_nobody_in_it_yields_nothing() {
-        assert!(super::user_references("<p>Just prose.</p>").is_empty());
-        assert!(super::user_references("").is_empty());
+        assert_eq!(
+            super::user_references("<p>Just prose.</p>"),
+            Vec::<(String, String)>::new()
+        );
+        assert_eq!(super::user_references(""), Vec::<(String, String)>::new());
     }
 
     #[test]
@@ -350,13 +360,19 @@ mod attachment_reference_tests {
     fn a_file_on_another_page_is_not_this_pages() {
         let storage = "<p><ac:link><ri:attachment ri:filename=\"elsewhere.pdf\">\
             <ri:page ri:content-title=\"Team Handbook\"/></ri:attachment></ac:link></p>";
-        assert!(attachment_references(storage).is_empty());
+        assert_eq!(attachment_references(storage), Vec::<String>::new());
     }
 
     #[test]
     fn a_body_without_attachments_or_without_sense_yields_nothing() {
-        assert!(attachment_references("<p>Just prose.</p>").is_empty());
-        assert!(attachment_references("").is_empty());
-        assert!(attachment_references("<p><ri:attachment ri:filename=\"x.png\"").is_empty());
+        assert_eq!(
+            attachment_references("<p>Just prose.</p>"),
+            Vec::<String>::new()
+        );
+        assert_eq!(attachment_references(""), Vec::<String>::new());
+        assert_eq!(
+            attachment_references("<p><ri:attachment ri:filename=\"x.png\""),
+            Vec::<String>::new()
+        );
     }
 }

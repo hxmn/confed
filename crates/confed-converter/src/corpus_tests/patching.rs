@@ -1,6 +1,6 @@
 use crate::corpus;
 
-use crate::blockmap::{slice_lines, BlockKind, BlockMap};
+use crate::blockmap::{BlockKind, BlockMap};
 use crate::{markdown_to_storage_patched, storage_to_markdown, ConvertError, Converted};
 
 const MARK: &str = "ZZQEDITED";
@@ -17,21 +17,13 @@ fn editable(map: &BlockMap) -> Vec<usize> {
 fn perturb(c: &Converted, perturbed: &[usize]) -> String {
     let mut out = String::new();
     for (i, b) in c.block_map.blocks.iter().enumerate() {
-        let text = slice_lines(&c.markdown, b.md_span.0, b.md_span.1);
+        let text = corpus::block_text(&c.markdown, b);
         if perturbed.contains(&i) {
-            match text.find('\n') {
-                Some(nl) => {
-                    out.push_str(&text[..nl]);
-                    out.push(' ');
-                    out.push_str(MARK);
-                    out.push_str(&text[nl..]);
-                }
-                None => {
-                    out.push_str(&text);
-                    out.push(' ');
-                    out.push_str(MARK);
-                }
-            }
+            let line_end = text.find('\n').unwrap_or(text.len());
+            out.push_str(&text[..line_end]);
+            out.push(' ');
+            out.push_str(MARK);
+            out.push_str(&text[line_end..]);
         } else {
             out.push_str(&text);
         }
@@ -39,7 +31,7 @@ fn perturb(c: &Converted, perturbed: &[usize]) -> String {
     out
 }
 
-fn assert_untouched_blocks_are_byte_identical(
+fn assert_untouched(
     fixture: &str,
     storage: &str,
     map: &BlockMap,
@@ -103,13 +95,7 @@ fn editing_one_block_leaves_every_other_block_untouched() {
                 f.name
             );
             assert_eq!(out.matches(MARK).count(), 1, "{}: edit leaked", f.name);
-            assert_untouched_blocks_are_byte_identical(
-                &f.name,
-                &f.storage,
-                &c.block_map,
-                &[i],
-                &out,
-            );
+            assert_untouched(&f.name, &f.storage, &c.block_map, &[i], &out);
             checked += 1;
         }
     }
@@ -124,8 +110,8 @@ fn editing_a_random_subset_leaves_the_rest_untouched() {
     let mut seed = 0x2545_F491_4F6C_DD1Du64;
     let mut next = move || {
         seed = seed
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
         seed >> 33
     };
     for f in corpus::load() {
@@ -158,13 +144,7 @@ fn editing_a_random_subset_leaves_the_rest_untouched() {
                 "{}: edited {chosen:?} but the output carries a different count",
                 f.name
             );
-            assert_untouched_blocks_are_byte_identical(
-                &f.name,
-                &f.storage,
-                &c.block_map,
-                &chosen,
-                &out,
-            );
+            assert_untouched(&f.name, &f.storage, &c.block_map, &chosen, &out);
         }
     }
 }
@@ -187,7 +167,7 @@ fn editing_every_block_still_produces_well_formed_storage() {
         )
         .unwrap_or_else(|e| panic!("{}: {e}", f.name));
         assert_eq!(out.matches(MARK).count(), all.len(), "{}", f.name);
-        assert_untouched_blocks_are_byte_identical(&f.name, &f.storage, &c.block_map, &all, &out);
+        assert_untouched(&f.name, &f.storage, &c.block_map, &all, &out);
     }
 }
 
@@ -204,7 +184,7 @@ fn deleting_a_block_removes_only_that_block() {
                 if i == victim {
                     continue;
                 }
-                new_md.push_str(&slice_lines(&c.markdown, b.md_span.0, b.md_span.1));
+                new_md.push_str(&corpus::block_text(&c.markdown, b));
             }
             if new_md.trim().is_empty() {
                 continue;
@@ -228,13 +208,7 @@ fn deleting_a_block_removes_only_that_block() {
                     changed.push(victim + 1);
                 }
             }
-            assert_untouched_blocks_are_byte_identical(
-                &f.name,
-                &f.storage,
-                &c.block_map,
-                &changed,
-                &out,
-            );
+            assert_untouched(&f.name, &f.storage, &c.block_map, &changed, &out);
         }
     }
 }
@@ -249,7 +223,7 @@ fn inserting_a_block_does_not_disturb_its_neighbours() {
                 if i == at {
                     new_md.push_str("A brand new paragraph ZZQINSERT.\n\n");
                 }
-                new_md.push_str(&slice_lines(&c.markdown, b.md_span.0, b.md_span.1));
+                new_md.push_str(&corpus::block_text(&c.markdown, b));
             }
             if at == c.block_map.len() {
                 if !new_md.ends_with("\n\n") {
@@ -266,13 +240,7 @@ fn inserting_a_block_does_not_disturb_its_neighbours() {
             )
             .unwrap_or_else(|e| panic!("{} insert at {at}: {e}", f.name));
             assert!(out.contains("ZZQINSERT"), "{}: insertion missing", f.name);
-            assert_untouched_blocks_are_byte_identical(
-                &f.name,
-                &f.storage,
-                &c.block_map,
-                &[],
-                &out,
-            );
+            assert_untouched(&f.name, &f.storage, &c.block_map, &[], &out);
         }
     }
 }
@@ -319,7 +287,7 @@ fn a_corrupted_preserved_fence_fails_the_push() {
         };
         let mut new_md = String::new();
         for (j, b) in c.block_map.blocks.iter().enumerate() {
-            let text = slice_lines(&c.markdown, b.md_span.0, b.md_span.1);
+            let text = corpus::block_text(&c.markdown, b);
             if j == i {
                 new_md.push_str(&text.replacen("</ac:", "<!--broken--></XX:", 1));
             } else {
