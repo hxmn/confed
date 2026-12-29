@@ -1,16 +1,3 @@
-//! A deliberately lenient XHTML-fragment parser.
-//!
-//! Confluence storage format is *not* a well-formed XML document: it is a
-//! fragment with no root element, it uses the `ac:` / `ri:` namespace prefixes
-//! without ever declaring them, and it happily contains HTML entities
-//! (`&nbsp;`, `&mdash;`) that no DTD in the payload defines. A strict parser
-//! rejects all of that, so we run `quick-xml` in its most forgiving mode and do
-//! entity handling ourselves.
-//!
-//! Every node keeps the exact byte range it occupies in the source. Those spans
-//! are the foundation of the whole "only regenerate what changed" guarantee:
-//! a block we do not touch is re-emitted as `&storage[span.0..span.1]`.
-
 use quick_xml::events::Event;
 use quick_xml::Reader;
 
@@ -19,24 +6,19 @@ use crate::error::{ConvertError, ConvertResult};
 #[derive(Clone, Debug)]
 pub enum Node {
     Element(Element),
-    /// Character data exactly as it appeared in the source (still escaped).
+    /// Character data as the source has it, still escaped.
     Text(Chars),
-    /// `<![CDATA[ ... ]]>`; `raw` is the *inner* text, `span` covers the markers.
+    /// `<![CDATA[ … ]]>`: `raw` is the inner text, `span` covers the markers.
     CData(Chars),
     Comment(Chars),
-    /// Processing instructions, doctypes, XML declarations: kept verbatim.
+    /// A processing instruction, doctype or XML declaration.
     Raw(Chars),
-    /// An element nested deeper than [`MAX_DEPTH`], kept as its source bytes
-    /// with nothing parsed inside it. Everything that walks the tree recurses,
-    /// so a page nested ten thousand levels deep would overflow the stack —
-    /// including freeing the tree. A block holding one is preserved verbatim.
+    /// An element nested deeper than [`MAX_DEPTH`], as unparsed source bytes.
     Deep(Chars),
 }
 
-/// How deep elements nest before the rest of a subtree is kept unparsed. Far
-/// beyond any page a person writes — a layout, a macro, a table and a dozen
-/// list levels together come to about twenty — and well within the stack of
-/// any thread confed converts on.
+/// How deep elements may nest. A storage block nested deeper is preserved verbatim,
+/// and Markdown nested deeper is refused.
 pub const MAX_DEPTH: usize = 100;
 
 impl Node {
@@ -56,8 +38,7 @@ impl Node {
         }
     }
 
-    /// True when this node carries no visible content (whitespace-only text,
-    /// comments). Used to decide whether a top-level node is a real block.
+    /// Whether the node is whitespace-only character data.
     pub fn is_blank(&self) -> bool {
         match self {
             Node::Text(c) => unescape(&c.raw).trim().is_empty(),
@@ -98,7 +79,7 @@ impl Element {
             .map(|(_, v)| v.as_str())
     }
 
-    /// Attribute lookup ignoring the namespace prefix (`ac:name` matches `name`).
+    /// The value of the attribute called `local`, whatever its namespace prefix.
     pub fn attr_local(&self, local: &str) -> Option<&str> {
         self.attrs
             .iter()
@@ -133,12 +114,7 @@ fn collect_text(nodes: &[Node], out: &mut String) {
     }
 }
 
-/// HTML void elements: storage format is *usually* XHTML (`<br/>`), but pages
-/// imported from elsewhere contain bare `<br>`. Treat them as self-closing so a
-/// stray one cannot swallow the rest of the document.
-///
-/// Only unprefixed names count — `<ac:link>` is a container that happens to be
-/// spelled like the HTML void element `<link>`.
+// Imported pages hold bare `<br>`; `ac:link` is no HTML `link` (SPEC-0004#s1)
 pub fn is_void(qname: &str) -> bool {
     !qname.contains(':')
         && matches!(
@@ -147,10 +123,7 @@ pub fn is_void(qname: &str) -> bool {
         )
 }
 
-/// Parse a storage fragment into a node forest with exact byte spans.
-///
-/// This never fails on undeclared entities or namespace prefixes; the only way
-/// it errors is a truly unreadable byte stream.
+// Storage is a fragment, not an XML document (SPEC-0004#s1)
 pub fn parse_fragment(src: &str) -> ConvertResult<Vec<Node>> {
     let mut reader = Reader::from_str(src);
     {
@@ -213,7 +186,6 @@ pub fn parse_fragment(src: &str) -> ConvertResult<Vec<Node>> {
                 let name = e.name().as_ref().to_owned();
                 match stack.iter().rposition(|el| el.name == name) {
                     Some(idx) => {
-                        // Auto-close anything left open inside it.
                         while stack.len() > idx + 1 {
                             let mut inner = stack.pop().expect("len > idx + 1");
                             inner.span.1 = start;
@@ -223,8 +195,6 @@ pub fn parse_fragment(src: &str) -> ConvertResult<Vec<Node>> {
                         el.span.1 = end;
                         push(&mut stack, &mut roots, Node::Element(el));
                     }
-                    // A close tag with nothing open: keep the bytes as text so
-                    // spans still reconstruct the document.
                     None => push(
                         &mut stack,
                         &mut roots,
@@ -282,7 +252,6 @@ pub fn parse_fragment(src: &str) -> ConvertResult<Vec<Node>> {
         }
     }
 
-    // Unclosed elements run to the end of the fragment.
     while let Some(mut el) = stack.pop() {
         el.span.1 = src.len();
         push(&mut stack, &mut roots, Node::Element(el));
@@ -291,9 +260,6 @@ pub fn parse_fragment(src: &str) -> ConvertResult<Vec<Node>> {
     Ok(roots)
 }
 
-/// Read past the rest of an element whose start tag was just read, without
-/// building anything: where it ends, by counting starts and ends. One that
-/// never closes runs to the end of the fragment, as an unclosed element does.
 fn skip_subtree(reader: &mut Reader<&[u8]>, len: usize) -> usize {
     let mut depth = 1usize;
     loop {
@@ -313,9 +279,8 @@ fn skip_subtree(reader: &mut Reader<&[u8]>, len: usize) -> usize {
     }
 }
 
-/// Whether any element under `el` was too deep to parse.
 pub fn contains_deep(el: &Element) -> bool {
-    // A stack, not recursion: this is the check that keeps recursion safe.
+    // A stack, as this is the check that makes recursion safe (ADR-0021#d5)
     let mut pending: Vec<&Element> = vec![el];
     while let Some(next) = pending.pop() {
         for child in &next.children {
@@ -336,8 +301,6 @@ fn push(stack: &mut [Element], roots: &mut Vec<Node>, node: Node) {
     }
 }
 
-/// Text and entity-reference events arrive separately; stitch adjacent ones back
-/// into a single node so callers see one run of characters.
 fn push_text(stack: &mut [Element], roots: &mut Vec<Node>, chars: Chars) {
     let siblings = match stack.last_mut() {
         Some(parent) => &mut parent.children,
@@ -365,20 +328,7 @@ fn decode_attrs(e: &quick_xml::events::BytesStart<'_>) -> Vec<(String, String)> 
     out
 }
 
-// ---------------------------------------------------------------------------
-// Entities
-// ---------------------------------------------------------------------------
-
-/// Named entities Confluence emits that XML does not define: every HTML 4
-/// entity, plus the HTML5 names for invisible and spacing characters. Each
-/// expands to its character — `&zwnj;`, `&shy;` and `&lrm;` included, which
-/// are invisible but are content. Anything not in here (and not numeric) is
-/// left literal rather than treated as an error — losing an `&` is worse
-/// than showing one.
-///
-/// The one exception is `&nbsp;`, which becomes a plain space: a
-/// non-breaking space is invisible in Markdown and trips up every diff and
-/// hash we compute.
+// `nbsp` alone does not become its own character (ADR-0021#d16)
 pub(crate) const NAMED_ENTITIES: &[(&str, &str)] = &[
     ("Aacute", "\u{c1}"),
     ("aacute", "\u{e1}"),
@@ -662,7 +612,7 @@ pub(crate) const NAMED_ENTITIES: &[(&str, &str)] = &[
     ("zwnj", "\u{200c}"),
 ];
 
-/// Lenient XML/HTML entity expansion. Unknown references survive untouched.
+/// Expand XML, HTML and numeric entities; an unknown reference is left as it is.
 pub fn unescape(input: &str) -> String {
     if !input.contains('&') {
         return input.to_string();
@@ -677,10 +627,6 @@ pub fn unescape(input: &str) -> String {
             i += ch_len;
             continue;
         }
-        // Longest entity name is `NegativeVeryThinSpace`; cap the scan so a lone `&`
-        // in prose does not cost a linear search of the rest of the document.
-        // Scanning bytes (not chars) is safe because an entity name is ASCII —
-        // a multi-byte character just ends the scan.
         let limit = (i + 32).min(bytes.len());
         let semi = (i + 1..limit).find(|&j| bytes[j] == b';');
         match semi {
@@ -735,7 +681,7 @@ fn expand_entity(name: &str) -> Option<String> {
         .map(|(_, v)| (*v).to_string())
 }
 
-/// Escape text for insertion into storage-format character data.
+/// Escape text for storage-format character data.
 pub fn escape_text(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for c in input.chars() {
@@ -749,7 +695,7 @@ pub fn escape_text(input: &str) -> String {
     out
 }
 
-/// Escape text for insertion into a storage-format attribute value.
+/// Escape text for a storage-format attribute value.
 pub fn escape_attr(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for c in input.chars() {
@@ -764,19 +710,12 @@ pub fn escape_attr(input: &str) -> String {
     out
 }
 
-/// Well-formedness gate for anything we are about to hand to Confluence.
-///
-/// Strict about tag balance (that is the failure mode that corrupts a page),
-/// deliberately permissive about undeclared prefixes and entities (storage
-/// format is full of both and they are not errors on the server).
+/// Check that `fragment` has balanced tags, as anything sent to Confluence must.
 pub fn check_well_formed(fragment: &str) -> Result<(), String> {
     let mut reader = Reader::from_str(fragment);
     {
         let cfg = reader.config_mut();
-        // The names are matched here rather than by the reader, which knows
-        // nothing of void elements: a bare `<br>` would leave it waiting for a
-        // `</br>` and refuse the `</p>` that really closes the paragraph — the
-        // same input [`parse_fragment`] reads without complaint.
+        // The reader would take a bare `<br>` for an open element (SPEC-0004#s1)
         cfg.check_end_names = false;
         cfg.allow_unmatched_ends = true;
         cfg.allow_dangling_amp = true;
@@ -797,7 +736,6 @@ pub fn check_well_formed(fragment: &str) -> Result<(), String> {
             }
             Ok(Event::End(e)) => {
                 let name = e.name().as_ref().to_owned();
-                // `</br>` closes nothing: browsers read it as another break.
                 if is_void(&name) {
                     continue;
                 }
@@ -898,8 +836,6 @@ mod tests {
         assert_eq!(unescape("no entities here"), "no entities here");
     }
 
-    /// The entity scan looks ahead a fixed number of *bytes*; a multi-byte
-    /// character landing inside that window must not be sliced through.
     #[test]
     fn unescape_never_splits_a_multibyte_character() {
         assert_eq!(unescape("Q1 &ndash; Q2 – done"), "Q1 \u{2013} Q2 – done");
@@ -918,16 +854,12 @@ mod tests {
         assert!(check_well_formed("</p>").is_err());
     }
 
-    /// Storage imported from elsewhere carries HTML's bare void elements. The
-    /// parser reads them, so the gate must too — or no edit to the page,
-    /// however far from the `<br>`, could ever be pushed.
     #[test]
     fn bare_void_elements_are_well_formed() {
         assert!(check_well_formed("<p>one<br>two</p>").is_ok());
         assert!(check_well_formed("<p>one<br>two<br></br>three</p>").is_ok());
         assert!(check_well_formed("<table><tr><td>a<br>b</td></tr></table>").is_ok());
         assert!(check_well_formed("<p><img src=\"x.png\">caption</p>").is_ok());
-        // Still strict about everything that is not void.
         assert!(check_well_formed("<p><strong>a<br></p>").is_err());
         assert!(
             check_well_formed("<ac:link>x").is_err(),

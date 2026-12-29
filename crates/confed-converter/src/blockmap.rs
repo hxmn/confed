@@ -1,64 +1,80 @@
-//! The block map ties storage byte ranges to the Markdown lines they produced.
-//! It is what makes "only regenerate what changed" possible on push.
-
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+/// What a top-level storage block becomes in Markdown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BlockKind {
+    /// `p`, or loose text at the top level.
     Paragraph,
+    /// `h1` to `h6`.
     Heading,
+    /// `ul` or `ol`.
     List,
+    /// `ac:task-list`: a list of checkboxes.
     TaskList,
+    /// A table of plain cells, written as a GFM table.
     Table,
+    /// A `code` or `noformat` macro: a fenced code block.
     Code,
+    /// An `info`, `note`, `tip`, `warning` or `panel` macro: a GitHub alert.
     Admonition,
+    /// A top-level `ac:image`.
     Image,
+    /// `blockquote`.
     Quote,
+    /// `hr`: a thematic break.
     Rule,
+    /// An `expand` macro: a `<details>` element.
     Expand,
     /// An element confed does not model: kept verbatim in a `confluence` fence.
     Preserved,
+    /// A `toc` macro, written as a marker comment.
     Other,
 }
 
 impl BlockKind {
-    /// Blocks whose Markdown must never be re-parsed into storage — they carry
-    /// raw storage bytes and are copied through untouched.
+    /// Whether the block's Markdown is raw storage, copied through and never re-parsed.
     pub fn is_verbatim(self) -> bool {
         matches!(self, BlockKind::Preserved)
     }
 }
 
-/// One top-level block: its bytes in the storage document and its lines in the
-/// rendered Markdown.
+/// One top-level block: its bytes in the storage body and its lines in the rendered
+/// Markdown.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BlockEntry {
+    /// What the block became.
     pub kind: BlockKind,
     /// Byte range in the storage body: `storage[start..end]` is this block.
     pub storage_span: (usize, usize),
     /// Line range in the Markdown body, 0-based and half-open: `[start, end)`.
     pub md_span: (usize, usize),
-    /// sha256 of the Markdown text of this block, used to align base vs. local.
+    /// Hex sha256 of the block's Markdown without its layout, for telling an edited block.
     pub hash: String,
 }
 
 impl BlockEntry {
+    /// How many Markdown lines the block takes, its trailing blank line included.
     pub fn md_line_count(&self) -> usize {
         self.md_span.1.saturating_sub(self.md_span.0)
     }
 }
 
+/// Ties the storage bytes of every top-level block to the Markdown lines they
+/// produced. Stored beside the page, so a push regenerates only what changed.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct BlockMap {
+    /// In document order. Blocks that render to nothing are left out.
     pub blocks: Vec<BlockEntry>,
 }
 
 /// Which of a block's two spans: bytes of storage, or lines of Markdown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
+    /// Byte offsets in the storage body.
     Storage,
+    /// Line numbers in the Markdown.
     Markdown,
 }
 
@@ -74,41 +90,64 @@ impl std::fmt::Display for Side {
 /// How a block map fails to describe the body it is checked against.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SpanError {
+    /// A span that ends before it starts.
     #[error("block {block}: inverted {side} span {}..{}", span.0, span.1)]
     Inverted {
+        /// Index of the block in the map.
         block: usize,
+        /// Which of its spans.
         side: Side,
+        /// The span, as `(start, end)`.
         span: (usize, usize),
     },
+    /// A storage span that runs past the end of the body.
     #[error("block {block}: storage span {}..{} exceeds body length {len}", span.0, span.1)]
     PastEnd {
+        /// Index of the block in the map.
         block: usize,
+        /// The span, as `(start, end)`.
         span: (usize, usize),
+        /// Length of the body in bytes.
         len: usize,
     },
+    /// A storage span with an edge in the middle of a multi-byte character.
     #[error("block {block}: storage span {}..{} falls inside a character", span.0, span.1)]
-    InsideCharacter { block: usize, span: (usize, usize) },
+    InsideCharacter {
+        /// Index of the block in the map.
+        block: usize,
+        /// The span, as `(start, end)`.
+        span: (usize, usize),
+    },
+    /// A span that starts before the one before it ends.
     #[error("block {block}: {side} span {}..{} overlaps the previous block", span.0, span.1)]
     Overlapping {
+        /// Index of the later block in the map.
         block: usize,
+        /// Which of its spans.
         side: Side,
+        /// The span, as `(start, end)`.
         span: (usize, usize),
     },
 }
 
 impl BlockMap {
+    /// Whether the page has no blocks, though it may still have storage bytes.
     pub fn is_empty(&self) -> bool {
         self.blocks.is_empty()
     }
 
+    /// How many top-level blocks there are.
     pub fn len(&self) -> usize {
         self.blocks.len()
     }
 
-    /// Storage spans must cover the document in order without overlapping,
-    /// and start and end on character boundaries: a map recorded against
-    /// another body can point into the middle of a Cyrillic letter, and
-    /// slicing there would panic rather than fall back.
+    /// Check that the storage spans can be cut out of `storage`: in order, not
+    /// overlapping, inside it and on character boundaries.
+    ///
+    /// # Errors
+    ///
+    /// The first span that breaks one of these, as when the map was recorded against
+    /// another body.
     pub fn validate_spans(&self, storage: &str) -> Result<(), SpanError> {
         let mut prev_end = 0usize;
         for (block, b) in self.blocks.iter().enumerate() {
@@ -143,7 +182,11 @@ impl BlockMap {
         Ok(())
     }
 
-    /// Markdown line ranges must be ordered and non-overlapping.
+    /// Check that the Markdown line ranges are in order and do not overlap.
+    ///
+    /// # Errors
+    ///
+    /// The first range that is inverted or overlaps the one before it.
     pub fn validate_md_spans(&self) -> Result<(), SpanError> {
         let mut prev_end = 0usize;
         for (block, b) in self.blocks.iter().enumerate() {
@@ -168,15 +211,13 @@ impl BlockMap {
         Ok(())
     }
 
-    /// The Markdown text of a block, given the full Markdown body.
+    /// The Markdown of the block at `index`, given the whole body; `None` past the last block.
     pub fn block_markdown(&self, index: usize, markdown: &str) -> Option<String> {
         let entry = self.blocks.get(index)?;
         Some(slice_lines(markdown, entry.md_span.0, entry.md_span.1))
     }
 }
 
-/// Extract `[start, end)` lines from `text`, keeping a trailing newline when the
-/// original had one.
 pub fn slice_lines(text: &str, start: usize, end: usize) -> String {
     let mut out = String::new();
     for (i, line) in text.split_inclusive('\n').enumerate() {
@@ -191,17 +232,12 @@ pub fn slice_lines(text: &str, start: usize, end: usize) -> String {
 }
 
 pub fn hash_text(text: &str) -> String {
-    // Inline comment marks are a layer over the content, never content: a
-    // block whose only difference is a mark must hash the same, or an untouched
-    // paragraph would be regenerated because somebody commented on it.
+    // A comment on a paragraph must not make it look edited (ADR-0021#d4)
     let text = if text.contains("<!--") {
         crate::marks::strip(text).body
     } else {
         text.to_string()
     };
-    // A table's column padding is layout, not content: one cell that renders
-    // wider re-pads every row, and that must not make the table — or, through
-    // a stale block map, the whole page — look changed.
     let text = if text.trim_start().starts_with('|') {
         text.lines()
             .map(normalize_table_line)
@@ -213,8 +249,6 @@ pub fn hash_text(text: &str) -> String {
     hash_raw(&text)
 }
 
-/// [`hash_text`] as it was before table padding was normalized: what block
-/// maps recorded by an older confed hold.
 pub(crate) fn hash_text_unpadded_legacy(text: &str) -> String {
     let text = if text.contains("<!--") {
         crate::marks::strip(text).body
@@ -226,13 +260,10 @@ pub(crate) fn hash_text_unpadded_legacy(text: &str) -> String {
 
 fn hash_raw(text: &str) -> String {
     let mut hasher = Sha256::new();
-    // Normalize trailing whitespace so cosmetic edits do not look like content
-    // changes and force a needless block regeneration.
     hasher.update(text.trim_end().as_bytes());
     hex(&hasher.finalize())
 }
 
-/// Lowercase hex, the form the hashes have always been stored in.
 fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
     bytes
@@ -243,8 +274,8 @@ fn hex(bytes: &[u8]) -> String {
         })
 }
 
-/// `text` with the padding of its table rows taken out (see
-/// [`normalize_table_line`]); every other line as it is.
+/// `text` with the padding of its table rows taken out, for comparing Markdown whose
+/// columns were only re-aligned.
 pub fn normalize_table_padding(text: &str) -> String {
     if !text.lines().any(|l| l.trim_start().starts_with('|')) {
         return text.to_string();
@@ -260,8 +291,6 @@ pub fn normalize_table_padding(text: &str) -> String {
     out
 }
 
-/// A table row with its padding taken out: runs of whitespace become one
-/// space, and in the delimiter row runs of `-` become one.
 fn normalize_table_line(line: &str) -> String {
     let trimmed = line.trim();
     if !trimmed.starts_with('|') {
@@ -329,7 +358,6 @@ mod tests {
 
     #[test]
     fn spans_inside_a_character_are_rejected() {
-        // "Фраза" is two bytes a letter: 3 is the middle of the second one.
         let map = BlockMap {
             blocks: vec![entry(BlockKind::Paragraph, (0, 3), (0, 1))],
         };

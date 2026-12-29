@@ -1,17 +1,8 @@
-//! Split a storage body into top-level blocks with exact byte spans.
-//!
-//! "Top-level block" is the unit of the whole system: it is what the block map
-//! records, what the push patcher aligns, and what inline comments re-anchor
-//! against. A block is one root-level element of the storage fragment (plus any
-//! loose text between elements), classified by what it turns into in Markdown.
-
 use crate::blockmap::BlockKind;
 use crate::dom::{self, Element, Node};
 use crate::error::ConvertResult;
 use crate::macros;
 
-/// A parsed storage document: a flat sequence of top-level blocks with the exact
-/// byte range each occupies in the source.
 #[derive(Clone, Debug, Default)]
 pub struct StorageDoc {
     pub blocks: Vec<StorageBlock>,
@@ -27,16 +18,13 @@ pub fn parse(storage: &str) -> ConvertResult<StorageDoc> {
     let nodes = dom::parse_fragment(storage)?;
     let mut blocks = Vec::new();
     for node in block_nodes(&nodes) {
-        // Whitespace between blocks belongs to no block. It is recovered by the
-        // patcher as the gap between consecutive spans, so it is never lost.
+        // The gap between two spans is copied as it is (ADR-0021#d2)
         if node.is_blank() {
             continue;
         }
         let kind = match node {
             Node::Element(el) => classify(el),
             Node::Text(_) | Node::CData(_) => BlockKind::Paragraph,
-            // Comments and processing instructions are meaningful to somebody;
-            // keep the bytes.
             Node::Comment(_) | Node::Raw(_) | Node::Deep(_) => BlockKind::Preserved,
         };
         blocks.push(StorageBlock {
@@ -47,12 +35,7 @@ pub fn parse(storage: &str) -> ConvertResult<StorageDoc> {
     Ok(StorageDoc { blocks })
 }
 
-/// The nodes that are blocks: the top-level ones, except that a page layout
-/// is looked into. Cloud wraps the whole body of any page with a layout
-/// section in `ac:layout`; each section of one column gives its cell's
-/// contents as blocks of their own, and a section of several columns is one
-/// block, kept as it is. The layout's tags are left between blocks, where
-/// the patcher copies them as they are.
+// Cloud wraps a whole page in `ac:layout` (SPEC-0004#s2)
 pub fn block_nodes(nodes: &[Node]) -> Vec<&Node> {
     let mut out = Vec::new();
     for node in nodes {
@@ -87,13 +70,8 @@ pub fn block_nodes(nodes: &[Node]) -> Vec<&Node> {
     out
 }
 
-/// Decide what a top-level element becomes.
-///
-/// Two questions, in order: what *shape* is it, and can we render it without
-/// losing anything? A shape we recognise but cannot render losslessly still
-/// becomes `Preserved` — the fence is always the safe answer.
 pub fn classify(el: &Element) -> BlockKind {
-    // Nothing that recurses may look inside a block nested too deep to parse.
+    // Nothing that recurses may look inside (ADR-0021#d5)
     if dom::contains_deep(el) {
         return BlockKind::Preserved;
     }
@@ -137,7 +115,6 @@ mod tests {
         parse(src).unwrap().blocks.iter().map(|b| b.kind).collect()
     }
 
-    /// The invariant everything else rests on.
     fn assert_spans_exact(src: &str) {
         let doc = parse(src).unwrap();
         let mut prev_end = 0;

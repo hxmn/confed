@@ -1,24 +1,18 @@
 //! Confluence storage format (XHTML + macros) ⇄ Markdown.
 //!
-//! Two guarantees shape everything here:
+//! Two guarantees:
 //!
-//! 1. **Nothing is lost.** Elements the converter does not model are preserved
-//!    inside ```` ```confluence ```` fences and re-emitted exactly as the fence
-//!    holds them. The fence body is the source subtree laid out across lines by
-//!    [`pretty`], which only moves whitespace no renderer can see.
+//! 1. **Nothing is lost.** Elements Markdown cannot say are preserved inside
+//!    ```` ```confluence ```` fences and go back up as the fence holds them.
 //! 2. **Only edited blocks are regenerated.** [`markdown_to_storage_patched`] copies
-//!    the original storage bytes for every top-level block the user did not touch,
-//!    so lossiness is confined to blocks that actually changed.
+//!    the original storage bytes for every top-level block the user did not touch.
 
-/// Bumped whenever the rendering rules change in a way that makes previously
-/// converted Markdown out of date. It feeds the render fingerprint confed keeps
-/// per page, so an improvement reaches a workspace on the next pull without
-/// waiting for each page to change on the server.
+/// Version of the rendering rules, part of the render fingerprint confed keeps per
+/// page: bump it when previously converted Markdown is out of date, so the next
+/// pull renders every page again.
 pub const CONVERTER_VERSION: u32 = 20;
 
-// What confed-core needs and nothing else is public: each public item is a
-// semver commitment once the crate is on crates.io. The modules below the
-// three public ones are how conversion works, not what it offers.
+// Only what confed-core needs is public (ADR-0021#d22)
 mod blockmap;
 mod dom;
 mod error;
@@ -49,19 +43,18 @@ use std::collections::HashMap;
 
 /// A person mentioned in a page, resolved well enough to link to.
 ///
-/// Confluence identifies people by an opaque key, so a mention can only be
-/// written as `[@Name](profile)` once someone has looked that key up. The
-/// converter does no IO, so the caller supplies the answers.
+/// Confluence names people by an opaque key and the converter does no IO, so the
+/// caller looks the keys of [`user_references`] up and supplies these.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UserLink {
-    /// Shown after the `@`.
+    /// Name shown after the `@`.
     pub display_name: String,
     /// Absolute URL of the profile page, in whatever form this site uses:
     /// `…/display/~username` on Data Center, `…/people/<account id>` on Cloud.
     pub profile_url: String,
-    /// The attribute Confluence identifies them by, kept so an edited
-    /// mention can be rebuilt exactly.
+    /// The attribute the page names them by, so an edited mention goes back the same.
     pub id_attr: UserIdAttr,
+    /// The person's value of that attribute.
     pub id_value: String,
 }
 
@@ -73,7 +66,7 @@ pub enum UserIdAttr {
     UserKey,
     /// `ri:account-id`, Cloud's.
     AccountId,
-    /// `ri:username`, older Data Center content.
+    /// `ri:username`, in older Data Center content.
     Username,
 }
 
@@ -87,6 +80,7 @@ impl UserIdAttr {
         }
     }
 
+    /// The attribute named `attr`, written without the `ri:` prefix.
     pub fn parse(attr: &str) -> Option<Self> {
         match attr {
             "userkey" => Some(UserIdAttr::UserKey),
@@ -103,24 +97,21 @@ impl std::fmt::Display for UserIdAttr {
     }
 }
 
-/// The local file a page link can lead to, by what the link names: the
-/// page's id, its title in this space, or its title in a named space. One
-/// map per kind of key, so a title that happens to be a number is not
-/// taken for an id.
+/// The local file a page link leads to, by what the link names: the page's id, its
+/// title in this space, or its title in a named space.
 #[derive(Clone, Debug, Default)]
 pub struct PageLinks {
-    /// page id → path of that page's file, relative to this page's file.
+    /// Page id → path of that page's file, relative to this page's file.
     pub by_id: HashMap<String, String>,
-    /// title of a page of this space → its path.
+    /// Title of a page of this space → its path.
     pub by_title: HashMap<String, String>,
     /// (space key, title) → its path.
     pub by_space_title: HashMap<(String, String), String>,
 }
 
 impl PageLinks {
-    /// The path a link to page `id`, titled `title` in `space`, leads to
-    /// here, if it leads anywhere here. `own` says `space` is this one, where
-    /// a title alone is enough.
+    /// The path a link to page `id`, titled `title` in `space`, leads to here, if any.
+    /// `own` says `space` is this one, where a title alone is enough.
     pub fn find(&self, id: &str, title: &str, space: &str, own: bool) -> Option<&String> {
         let by_id = (!id.is_empty()).then(|| self.by_id.get(id)).flatten();
         let by_title = || {
@@ -145,37 +136,32 @@ pub enum PageTarget {
     Title(String),
 }
 
-/// Context the converter needs to rewrite links and attachment references.
+/// What a conversion must know about the page and its workspace.
 #[derive(Clone, Debug, Default)]
 pub struct ConvertOptions {
-    /// Path of the page's sidecar directory relative to the Markdown file,
-    /// e.g. `.Onboarding` — attachments render as `.Onboarding/diagram.png`.
+    /// Path of the page's sidecar directory relative to the Markdown file, e.g.
+    /// `.Onboarding`: attachments render as `.Onboarding/diagram.png`.
     pub attachment_dir: String,
-    /// Where page links lead locally, to turn same-space `ac:link`s into
-    /// relative Markdown links.
+    /// Where page links lead locally, for writing them as relative Markdown links.
     pub page_links: PageLinks,
-    /// Relative link → the page it names, for turning Markdown links back
-    /// into `ac:link`.
+    /// Relative link → the page it names, for writing Markdown links as page links.
     pub link_targets: HashMap<String, PageTarget>,
-    /// page id → the page's title on the server. Page links are written by
-    /// title (`ri:content-title`): it is all Data Center resolves, and Cloud
-    /// drops the id of a link written by id, leaving a link to nothing. Only
-    /// a page whose title is not known here is linked by id.
+    /// Page id → the page's title on the server. A link to a page missing here is
+    /// written by id, which not every server resolves.
     pub page_titles: HashMap<String, String>,
-    /// Site base URL, for links confed cannot express locally.
+    /// Site base URL, for links to pages that have no local file.
     pub base_url: String,
+    /// Key of the space the page is in.
     pub space_key: String,
-    /// People referenced by this page, keyed by the id in the markup. A mention
-    /// confed cannot resolve makes its block preserve verbatim rather than
-    /// render a link to the wrong place.
+    /// People this page mentions, keyed by the id in the markup. A mention of anyone
+    /// else keeps its block verbatim.
     pub users: HashMap<String, UserLink>,
-    /// Open inline comments to show in the body as marks (design 06), keyed by
-    /// Confluence's marker ref — the `ac:ref` of the `ac:inline-comment-marker`
-    /// element in storage. Empty means "render no marks".
+    /// Open inline comments to show in the body as marks (ADR-0017), keyed by the
+    /// `ac:ref` of their marker in storage. Empty renders no marks.
     pub inline_marks: HashMap<String, InlineMark>,
 }
 
-/// One inline comment as the converter needs to know it.
+/// One inline comment, as its mark in the Markdown shows it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InlineMark {
     /// Comment id, written into the mark so readers can find the thread.
@@ -185,8 +171,8 @@ pub struct InlineMark {
 }
 
 impl ConvertOptions {
-    /// Comment id → marker ref, the inverse of [`ConvertOptions::inline_marks`],
-    /// for putting markers back into regenerated storage.
+    /// The marker ref of a comment in [`ConvertOptions::inline_marks`], by its id;
+    /// `None` for a comment the caller did not supply.
     pub fn marker_ref_for(&self, comment_id: &str) -> Option<&str> {
         self.inline_marks
             .iter()
@@ -198,12 +184,17 @@ impl ConvertOptions {
 /// Result of rendering a storage body to Markdown.
 #[derive(Clone, Debug)]
 pub struct Converted {
+    /// The page as Markdown, ending in a newline unless it is empty.
     pub markdown: String,
-    /// Maps each top-level storage block to the Markdown lines it produced.
+    /// Which Markdown lines each top-level storage block became. Keep it: a push needs it.
     pub block_map: BlockMap,
 }
 
 /// Render a storage-format body to Markdown, preserving unknown constructs.
+///
+/// # Errors
+///
+/// [`ConvertError::Parse`] when the body cannot be read as markup at all.
 pub fn storage_to_markdown(storage: &str, opts: &ConvertOptions) -> ConvertResult<Converted> {
     let doc = storage_parse::parse(storage)?;
     to_markdown::render(&doc, storage, opts)
@@ -211,22 +202,32 @@ pub fn storage_to_markdown(storage: &str, opts: &ConvertOptions) -> ConvertResul
 
 /// Generate a storage body from Markdown with no base to patch against
 /// (new pages, comment bodies).
+///
+/// # Errors
+///
+/// [`ConvertError::InvalidPreservedBlock`] when a `confluence` fence is not
+/// well-formed, and [`ConvertError::Generate`] when a block nests deeper than
+/// [`MAX_DEPTH`], holds a character XML forbids, or gives malformed storage.
 pub fn markdown_to_storage(markdown: &str, opts: &ConvertOptions) -> ConvertResult<String> {
     to_storage::generate(markdown, opts)
 }
 
-/// HTML for reading, rendered from confed's Markdown: code is text, and
-/// markup the Markdown does not model (a preserved `confluence` fence, raw
-/// HTML) is shown escaped or left out, never passed through as live markup.
+/// HTML for reading, rendered from confed's Markdown. Markup the Markdown does not
+/// model is shown escaped or left out, never passed through live.
 pub fn markdown_to_html(markdown: &str) -> String {
     comrak::markdown_to_html(markdown, &mdblock::options())
 }
 
-/// Block-level patch: rebuild the storage body from edited Markdown, reusing the
-/// original storage bytes for every block whose Markdown is unchanged.
+/// Rebuild a storage body from edited Markdown, reusing the original storage bytes
+/// for every block whose Markdown is unchanged. What push uploads.
 ///
-/// `base_markdown` must be the Markdown that `base_storage` produced (confed keeps
-/// both, so this holds by construction).
+/// `base_markdown` and `base_map` must be what `base_storage` rendered to.
+///
+/// # Errors
+///
+/// [`ConvertError::StaleBlockMap`] when the map does not describe the base (convert
+/// the whole body with [`markdown_to_storage`] instead), and everything
+/// [`markdown_to_storage`] fails with, for an edited block.
 pub fn markdown_to_storage_patched(
     base_storage: &str,
     base_map: &BlockMap,
@@ -237,12 +238,9 @@ pub fn markdown_to_storage_patched(
     to_storage::patch(base_storage, base_map, base_markdown, new_markdown, opts)
 }
 
-/// Every person mentioned in a storage body, as `(attribute, value)` pairs —
-/// for example `("userkey", "6cb6d404…")`.
-///
-/// The caller resolves these into [`UserLink`]s and passes them back through
-/// [`ConvertOptions::users`]; a mention nobody resolved keeps its block verbatim
-/// rather than linking to the wrong profile.
+/// Every person mentioned in a storage body, once each, as `(attribute, value)`
+/// pairs: `("userkey", "6cb6d404…")`. Resolve them into [`ConvertOptions::users`]
+/// before rendering.
 pub fn user_references(storage: &str) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     for (attr, needle) in [
@@ -264,12 +262,9 @@ pub fn user_references(storage: &str) -> Vec<(String, String)> {
     out
 }
 
-/// The files a storage body refers to as attachments of its own page: images
-/// shown in it and files linked from it.
-///
-/// An `ri:attachment` that names another page as its container is that page's
-/// file and is left out. Markup that does not parse yields nothing — this
-/// answers a question about a body, it does not validate it.
+/// The files a storage body refers to as attachments of its own page: images shown
+/// in it and files linked from it, once each. Files of other pages are left out, and
+/// a body that does not parse yields nothing.
 pub fn attachment_references(storage: &str) -> Vec<String> {
     fn collect(nodes: &[dom::Node], out: &mut Vec<String>) {
         for element in nodes.iter().filter_map(dom::Node::as_element) {
@@ -294,7 +289,11 @@ pub fn attachment_references(storage: &str) -> Vec<String> {
     out
 }
 
-/// Convenience for comment bodies, which are short storage fragments.
+/// Render a comment body, a storage fragment, with default options.
+///
+/// # Errors
+///
+/// The errors of [`storage_to_markdown`].
 pub fn storage_fragment_to_markdown(storage: &str) -> ConvertResult<String> {
     let opts = ConvertOptions::default();
     Ok(storage_to_markdown(storage, &opts)?.markdown)

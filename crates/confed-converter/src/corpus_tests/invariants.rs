@@ -1,8 +1,3 @@
-//! The structural guarantees, checked against every fixture.
-//!
-//! These are not "does it look right" tests — they are the properties the rest
-//! of confed is allowed to rely on.
-
 use crate::corpus;
 
 use crate::blockmap::{hash_text, BlockKind};
@@ -18,7 +13,6 @@ fn parser_survives_the_corpus_and_spans_reproduce_the_source() {
             assert!(s <= e, "{}: inverted span", f.name);
             assert!(e <= f.storage.len(), "{}: span past the end", f.name);
             assert!(s >= prev_end, "{}: overlapping spans", f.name);
-            // The invariant the whole patcher rests on.
             assert_eq!(
                 &f.storage[s..e].len(),
                 &(e - s),
@@ -48,9 +42,6 @@ fn block_map_spans_are_valid_for_every_fixture() {
     }
 }
 
-/// The renderer's own idea of where blocks start must survive a round trip
-/// through the Markdown text. If it does not, push would see an untouched block
-/// as edited and regenerate it — exactly what design 03 §3 forbids.
 #[test]
 fn rendered_markdown_re_splits_into_the_same_blocks() {
     for f in corpus::load() {
@@ -76,10 +67,6 @@ fn block_hashes_match_the_markdown_they_describe() {
     }
 }
 
-/// A preserved block's fence body must be the source subtree, differing from it
-/// only in whitespace no renderer can see — that is the entire promise of a
-/// preserved block. `minify` deletes exactly the whitespace the printer is
-/// allowed to add, so equality after it is the promise stated precisely.
 #[test]
 fn preserved_fences_hold_the_source_subtree() {
     let mut seen = 0usize;
@@ -113,8 +100,6 @@ fn preserved_fences_hold_the_source_subtree() {
     );
 }
 
-/// Laying a fixture out changes how it reads and nothing else, at every level of
-/// every document in the corpus.
 #[test]
 fn formatting_preserves_the_document_and_is_a_fixed_point() {
     for f in corpus::load() {
@@ -152,8 +137,6 @@ fn fence_body(md: &str) -> String {
     body.join("\n")
 }
 
-/// Whitespace between blocks belongs to nobody, but it is never lost: the
-/// concatenation of block spans and the gaps between them is the document.
 #[test]
 fn spans_plus_gaps_reconstruct_the_document() {
     for f in corpus::load() {
@@ -179,7 +162,6 @@ fn every_fixture_produces_at_least_one_block() {
     }
 }
 
-/// The corpus is only useful if it actually reaches every mapping.
 #[test]
 fn the_corpus_covers_every_block_kind() {
     use std::collections::HashSet;

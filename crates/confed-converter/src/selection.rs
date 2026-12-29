@@ -1,22 +1,12 @@
 //! Where an inline comment's text sits, the way Confluence counts it.
 //!
-//! Creating an inline comment names a selection by its text plus which
-//! occurrence is meant: `textSelection`/`textSelectionMatchIndex` on Cloud,
-//! `originalSelection`/`matchIndex`/`numMatches` on Data Center. The server
-//! checks those against its own text extraction of the page and refuses a
-//! mismatch (412, "The text selection is wrong"), so the count must come from
-//! the page's storage, not from the Markdown, where escaping, mentions and
-//! macros read differently.
-//!
-//! The extraction keeps what a reader can select: text nodes, entities
-//! decoded. Macro parameters, code bodies and other CDATA are excluded —
-//! Confluence cannot put a marker inside them. Block boundaries separate the
-//! text so a match never spans two paragraphs.
+//! Creating an inline comment names a selection by its text and which occurrence is
+//! meant. [`select`] and [`select_spaces_folded`] find both in a page's storage,
+//! for Data Center and for Cloud.
 
 use crate::dom::{self, Element, Node};
 use crate::error::ConvertResult;
 
-/// Elements whose text is not page text a selection can cover.
 const OPAQUE: &[&str] = &[
     "parameter",
     "plain-text-body",
@@ -29,7 +19,6 @@ const OPAQUE: &[&str] = &[
     "adf-attribute",
 ];
 
-/// Elements that end a run of text.
 const BLOCKS: &[&str] = &[
     "p",
     "h1",
@@ -58,12 +47,8 @@ const BLOCKS: &[&str] = &[
     "layout-section",
 ];
 
-/// Character that separates blocks in the extracted text. It cannot occur in a
-/// selection, so no match crosses it.
 const SEPARATOR: char = '\n';
 
-/// The selectable text of a page, plus whether it has any text inside macro
-/// parameters or code bodies (for a better "not found" message).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PageText {
     pub text: String,
@@ -81,13 +66,11 @@ fn walk(nodes: &[Node], hidden: bool, out: &mut PageText) {
     for node in nodes {
         match node {
             Node::Text(c) => {
-                // The converter reads `&nbsp;` as a plain space; the server's text
-                // keeps U+00A0, and the selection has to match it.
+                // The server's text keeps U+00A0 (SPEC-0003#s1)
                 let text = dom::unescape(&c.raw.replace("&nbsp;", "\u{a0}"));
                 if hidden {
                     out.hidden.push_str(&text);
                 } else {
-                    // Newlines in storage are source formatting, not text.
                     out.text
                         .extend(text.chars().map(|ch| if ch == '\n' { ' ' } else { ch }));
                 }
@@ -117,8 +100,8 @@ fn element(el: &Element, hidden: bool, out: &mut PageText) {
 /// A selection as the server wants it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Selection {
-    /// The page's own text for the chosen occurrence — with any non-breaking
-    /// spaces the page has, even if the caller typed plain spaces.
+    /// The page's own text for the chosen occurrence, with the non-breaking spaces it
+    /// has there even if the caller typed plain ones.
     pub text: String,
     /// 0-based index among occurrences of exactly `text`.
     pub match_index: usize,
@@ -126,23 +109,37 @@ pub struct Selection {
     pub match_count: usize,
 }
 
+/// Why a text cannot be the selection of an inline comment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SelectionError {
-    /// The text is not page text. `in_macro` when it occurs only inside macro
-    /// parameters or code, where Confluence cannot anchor a comment.
-    NotFound { in_macro: bool },
-    /// More than one occurrence and no pick; carries a short context for each.
-    Ambiguous { contexts: Vec<String> },
-    /// `--occurrence` outside 1..=count.
-    OutOfRange { count: usize },
+    /// The text is not page text.
+    NotFound {
+        /// It occurs inside macro parameters or code, where Confluence cannot
+        /// anchor a comment.
+        in_macro: bool,
+    },
+    /// More than one occurrence, and none was picked.
+    Ambiguous {
+        /// Each occurrence in brackets with a little text around it, to pick from.
+        contexts: Vec<String>,
+    },
+    /// The occurrence picked is outside `1..=count`.
+    OutOfRange {
+        /// How many occurrences there are.
+        count: usize,
+    },
     /// The text spans a block boundary or is empty.
     Invalid,
 }
 
-/// Find `needle` in a page's storage and describe it as a selection.
+/// Find `needle` in a page's storage and describe it as Data Center expects.
 ///
-/// `occurrence` is 1-based, counted over the page's text with spaces and
-/// non-breaking spaces treated alike.
+/// `occurrence` is 1-based; spaces and non-breaking spaces count as the same.
+///
+/// # Errors
+///
+/// [`ConvertError::Parse`](crate::ConvertError::Parse) when the storage cannot be
+/// read. Text that cannot be selected is the inner [`SelectionError`].
 pub fn select(
     storage: &str,
     needle: &str,
@@ -152,15 +149,18 @@ pub fn select(
     Ok(select_in(&page, needle, occurrence))
 }
 
-/// [`select`] as Cloud counts: its text has plain spaces where the page has
-/// non-breaking ones, and a selection with U+00A0 in it is refused ("Can not
-/// create inline comment"). The text sent, and the occurrences counted, are
-/// of that text. Data Center keeps U+00A0 and wants it sent: [`select`].
+/// [`select`] for Cloud, whose text has plain spaces where the page has non-breaking
+/// ones.
+///
+/// # Errors
+///
+/// The errors of [`select`].
 pub fn select_spaces_folded(
     storage: &str,
     needle: &str,
     occurrence: Option<usize>,
 ) -> ConvertResult<Result<Selection, SelectionError>> {
+    // Cloud refuses a selection with U+00A0 in it (SPEC-0002#s1)
     let mut page = page_text(storage)?;
     page.text = page.text.replace('\u{a0}', " ");
     Ok(select_in(&page, &needle.replace('\u{a0}', " "), occurrence))
@@ -194,7 +194,7 @@ pub(crate) fn select_in(
     };
     let (start, end) = found[pick];
     let text = page.text[start..end].to_string();
-    // The server counts its own string, so count exactly what is sent.
+    // The server counts the string it is sent, not the one typed (SPEC-0003#s1)
     let exact: Vec<usize> = page.text.match_indices(&text).map(|(i, _)| i).collect();
     let match_index = exact.iter().position(|&i| i == start).unwrap_or(0);
     Ok(Selection {
@@ -204,8 +204,6 @@ pub(crate) fn select_in(
     })
 }
 
-/// Non-overlapping byte ranges of `needle` in `hay`, with any space matching
-/// a space or a non-breaking space.
 fn find_loose(hay: &str, needle: &str) -> Vec<(usize, usize)> {
     let fold = |c: char| if c == '\u{a0}' { ' ' } else { c };
     let needle: Vec<char> = needle.chars().map(fold).collect();
@@ -248,8 +246,13 @@ fn context(text: &str, start: usize, end: usize) -> String {
     )
 }
 
-/// Every inline-comment marker in storage, as `(ref, text)`, fragments of
-/// one ref joined, in order of first appearance.
+/// Every inline comment in a storage body, as `(marker ref, text)`, in order of first
+/// appearance. A comment split into several markers is one entry.
+///
+/// # Errors
+///
+/// [`ConvertError::Parse`](crate::ConvertError::Parse) when the storage cannot be
+/// read.
 pub fn marker_refs(storage: &str) -> ConvertResult<Vec<(String, String)>> {
     let nodes = dom::parse_fragment(storage)?;
     let mut out: Vec<(String, String)> = Vec::new();
@@ -272,9 +275,13 @@ pub fn marker_refs(storage: &str) -> ConvertResult<Vec<(String, String)>> {
     Ok(out)
 }
 
-/// Remove one comment's `<ac:inline-comment-marker>` wrappers from storage,
-/// keeping what they enclose. Used to check that the only change the server
-/// made when a comment was created was wrapping its selection.
+/// Remove one comment's `ac:inline-comment-marker` wrappers from storage, keeping what
+/// they enclose: for checking that creating a comment changed nothing else.
+///
+/// # Errors
+///
+/// [`ConvertError::Parse`](crate::ConvertError::Parse) when the storage cannot be
+/// read.
 pub fn strip_marker(storage: &str, marker_ref: &str) -> ConvertResult<String> {
     const CLOSE: &str = "</ac:inline-comment-marker>";
     let nodes = dom::parse_fragment(storage)?;
@@ -313,8 +320,6 @@ pub fn strip_marker(storage: &str, marker_ref: &str) -> ConvertResult<String> {
 mod tests {
     use super::*;
 
-    /// Cloud's text has plain spaces for non-breaking ones: the selection
-    /// sent has none, and counts every occurrence either way spelled.
     #[test]
     fn cloud_selections_fold_non_breaking_spaces() {
         let storage = "<p>Team&nbsp;Handbook and Team Handbook and Team\u{a0}Handbook</p>";
@@ -363,8 +368,6 @@ mod tests {
 
     #[test]
     fn the_count_is_over_the_exact_text_sent() {
-        // One plain-space and two nbsp occurrences: picking an nbsp one counts
-        // only nbsp ones, as the server would.
         let storage = "<p>a b</p><p>a&nbsp;b</p><p>a&nbsp;b</p>";
         let s = sel(storage, "a b", Some(3)).unwrap();
         assert_eq!(

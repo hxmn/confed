@@ -1,41 +1,15 @@
 //! Pretty-printing for storage format.
 //!
-//! Confluence hands out a page body as one enormous line. That is unreadable in
-//! a `storage.xml` sidecar and worse inside a ```` ```confluence ```` fence,
-//! where somebody is expected to *edit* it. This module lays it out — and it
-//! does so under a rule strict enough that the result is still the same
-//! document:
-//!
-//! > A level is re-spaced only when its parent is a **block container**, every
-//! > element on it is **block-level**, and nothing else on it is anything but
-//! > whitespace or a comment. Any other level is emitted byte for byte.
-//!
-//! Both halves matter. The parent test keeps the printer out of `ac:link` and
-//! `ac:image`, whose children are not laid out by an XHTML renderer at all. The
-//! child test keeps it out of `<td><code>a</code><code>b</code></td>`, where a
-//! newline between two inline elements would become a rendered space — the same
-//! reason a paragraph, a heading, an `ac:parameter` and a CDATA body are never
-//! touched. What is left is whitespace between block boxes, which every renderer
-//! throws away.
-//!
-//! [`minify`] is that rule run the other way — it deletes exactly the whitespace
-//! [`format()`] is allowed to insert. The pair defines the equivalence class the
-//! printer moves within, and `minify(format(x)) == minify(x)` is the invariant
-//! the tests hold it to.
+//! Confluence hands out a page body as one enormous line. [`format()`] lays it out
+//! for reading and editing without changing what the document says; [`minify`] takes
+//! that layout back off, so two bodies can be compared without it.
 
 use crate::dom::{self, Element, Node};
 
 const INDENT: &str = "  ";
 
-/// Elements that may hold their children on separate lines.
-///
-/// Names are matched with their prefix: `ac:link` is a container that happens to
-/// be spelled like the inline HTML `link`, and confusing the two is exactly the
-/// mistake this module cannot afford. Notably absent: `p`, the headings,
-/// `ac:link`, `ac:image` and the `ac:adf-*` family — inline content, or content
-/// no XHTML renderer lays out.
+// `p`, `ac:link` and `ac:image` must stay out of here (ADR-0021#d14)
 const BLOCK_CONTAINERS: &[&str] = &[
-    // XHTML
     "blockquote",
     "colgroup",
     "dd",
@@ -52,7 +26,6 @@ const BLOCK_CONTAINERS: &[&str] = &[
     "thead",
     "tr",
     "ul",
-    // Confluence
     "ac:layout",
     "ac:layout-cell",
     "ac:layout-section",
@@ -62,11 +35,7 @@ const BLOCK_CONTAINERS: &[&str] = &[
     "ac:task-list",
 ];
 
-/// Elements that start a box of their own, so a newline before or after one is
-/// whitespace no renderer keeps — plus the parts a macro is assembled from,
-/// which Confluence reads structurally rather than laying out.
 const BLOCK_LEVEL: &[&str] = &[
-    // XHTML
     "address",
     "blockquote",
     "caption",
@@ -100,7 +69,6 @@ const BLOCK_LEVEL: &[&str] = &[
     "thead",
     "tr",
     "ul",
-    // Confluence
     "ac:layout",
     "ac:layout-cell",
     "ac:layout-section",
@@ -120,16 +88,13 @@ fn is_block_container(name: &str) -> bool {
 
 fn is_block_level(el: &Element) -> bool {
     if el.name == "ac:structured-macro" {
-        // A macro is block-level unless it renders inline; `status` is the one
-        // Confluence puts in the middle of a sentence.
         return crate::macros::macro_name(el) != Some("status");
     }
     BLOCK_LEVEL.contains(&el.name.as_str())
 }
 
-/// Lay out a storage fragment across lines, indented two spaces per level.
-///
-/// Unparseable input is returned unchanged: a printer is not the place to fail.
+/// Lay out a storage fragment across lines, indented two spaces per level. Input that
+/// does not parse is returned unchanged.
 pub fn format(src: &str) -> String {
     let Ok(nodes) = dom::parse_fragment(src) else {
         return src.to_string();
@@ -147,12 +112,8 @@ pub fn format(src: &str) -> String {
     out
 }
 
-/// Delete the whitespace [`format()`] is allowed to add, leaving everything else
-/// byte for byte.
-///
-/// Two fragments with the same `minify` differ only in ways no renderer can
-/// see, which is how "the printer did not change the document" is stated as a
-/// test rather than as a hope.
+/// Delete the whitespace [`format()`] is allowed to add. Two fragments with the same
+/// `minify` differ only in ways no renderer can see.
 pub fn minify(src: &str) -> String {
     let Ok(nodes) = dom::parse_fragment(src) else {
         return src.to_string();
@@ -162,11 +123,6 @@ pub fn minify(src: &str) -> String {
     out
 }
 
-/// Whether the printer may put each of these siblings on its own line.
-///
-/// `container` is whether the level's parent allows it at all; the rest is about
-/// the level itself — a block element or a comment can move, an inline element
-/// cannot, a run of text cannot, and character data never can.
 fn breakable(nodes: &[Node], container: bool) -> bool {
     container
         && nodes.iter().any(|n| matches!(n, Node::Element(_)))
@@ -183,14 +139,10 @@ fn write_node(node: &Node, src: &str, depth: usize, out: &mut String) {
         Node::Element(el) if breakable(&el.children, is_block_container(&el.name)) => {
             write_element(el, src, depth, out);
         }
-        // Anything else — inline markup, text, CDATA, a container holding a
-        // mix of the two — keeps the bytes it came with.
         other => out.push_str(verbatim(src, other.span())),
     }
 }
 
-/// Write an element whose children level is breakable: open tag, one child per
-/// line indented one level in, close tag back at `depth`.
 fn write_element(el: &Element, src: &str, depth: usize, out: &mut String) {
     let (open, close) = tags(el, src);
     out.push_str(open);
@@ -199,7 +151,6 @@ fn write_element(el: &Element, src: &str, depth: usize, out: &mut String) {
         indent(depth + 1, out);
         write_node(child, src, depth + 1, out);
     }
-    // An unclosed element has no close tag to put on a line of its own.
     if !close.is_empty() {
         out.push('\n');
         indent(depth, out);
@@ -209,8 +160,6 @@ fn write_element(el: &Element, src: &str, depth: usize, out: &mut String) {
 
 fn minify_level(nodes: &[Node], src: &str, container: bool, out: &mut String) {
     if !breakable(nodes, container) {
-        // Not a level the printer may touch, so neither may this: copy it whole,
-        // gaps between siblings included.
         if let (Some(first), Some(last)) = (nodes.first(), nodes.last()) {
             out.push_str(verbatim(src, (first.span().0, last.span().1)));
         }
@@ -229,8 +178,6 @@ fn minify_level(nodes: &[Node], src: &str, container: bool, out: &mut String) {
     }
 }
 
-/// An element's own bytes, split around its children: `("<p …>", "</p>")`.
-/// A childless element is all open tag.
 fn tags<'s>(el: &Element, src: &'s str) -> (&'s str, &'s str) {
     match (el.children.first(), el.children.last()) {
         (Some(first), Some(last)) => (
@@ -241,8 +188,6 @@ fn tags<'s>(el: &Element, src: &'s str) -> (&'s str, &'s str) {
     }
 }
 
-/// Byte range of a node, clamped so a span the parser recovered past the end of
-/// a truncated fragment cannot panic the printer.
 fn verbatim(src: &str, (start, end): (usize, usize)) -> &str {
     src.get(start..end).unwrap_or("")
 }
@@ -253,13 +198,9 @@ fn indent(depth: usize, out: &mut String) {
     }
 }
 
-/// Whitespace the layout may move: ASCII spaces and line breaks only. A
-/// non-breaking space (`&nbsp;`) between two blocks is content — a gap the
-/// page shows — and is kept where it is.
+// `&nbsp;` between blocks is a gap the page shows, not layout (ADR-0021#d14)
 fn is_layout(node: &Node) -> bool {
     match node {
-        // The raw text, not its unescaped form: unescaping reads `&nbsp;` as
-        // a plain space.
         Node::Text(c) => c.raw.chars().all(|c| c.is_ascii_whitespace()),
         Node::CData(c) => c.raw.chars().all(|c| c.is_ascii_whitespace()),
         _ => false,
@@ -313,10 +254,6 @@ mod tests {
         );
     }
 
-    /// The whole safety argument in one test: a newline between two inline
-    /// elements is a rendered space, so the printer stays out of every level
-    /// that holds one — including inside a `td` or `li`, which may hold inline
-    /// content directly even though it is a block container.
     #[test]
     fn inline_content_is_never_re_spaced() {
         for src in [

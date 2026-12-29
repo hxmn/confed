@@ -1,11 +1,3 @@
-//! The guarantee that makes push safe: editing one block must not rewrite any
-//! other block.
-//!
-//! Every assertion here is about *bytes*. Structural equivalence is not enough —
-//! a re-serialised paragraph that happens to mean the same thing still shows up
-//! as churn in the page history and still drops whatever the converter cannot
-//! model.
-
 use crate::corpus;
 
 use crate::blockmap::{slice_lines, BlockKind, BlockMap};
@@ -13,8 +5,6 @@ use crate::{markdown_to_storage_patched, storage_to_markdown, ConvertError, Conv
 
 const MARK: &str = "ZZQEDITED";
 
-/// Blocks whose Markdown a user can safely append a word to without changing
-/// how the document splits into blocks.
 fn editable(map: &BlockMap) -> Vec<usize> {
     map.blocks
         .iter()
@@ -24,7 +14,6 @@ fn editable(map: &BlockMap) -> Vec<usize> {
         .collect()
 }
 
-/// Rebuild the Markdown with `perturbed` blocks edited in place.
 fn perturb(c: &Converted, perturbed: &[usize]) -> String {
     let mut out = String::new();
     for (i, b) in c.block_map.blocks.iter().enumerate() {
@@ -50,8 +39,6 @@ fn perturb(c: &Converted, perturbed: &[usize]) -> String {
     out
 }
 
-/// Assert that the original storage bytes of every block *not* in `changed`
-/// appear in `patched`, in order, without overlapping.
 fn assert_untouched_blocks_are_byte_identical(
     fixture: &str,
     storage: &str,
@@ -134,7 +121,6 @@ fn editing_one_block_leaves_every_other_block_untouched() {
 
 #[test]
 fn editing_a_random_subset_leaves_the_rest_untouched() {
-    // A deterministic LCG: reproducible failures beat a wider search.
     let mut seed = 0x2545_F491_4F6C_DD1Du64;
     let mut next = move || {
         seed = seed
@@ -201,7 +187,6 @@ fn editing_every_block_still_produces_well_formed_storage() {
         )
         .unwrap_or_else(|e| panic!("{}: {e}", f.name));
         assert_eq!(out.matches(MARK).count(), all.len(), "{}", f.name);
-        // Blocks nobody touched are still verbatim.
         assert_untouched_blocks_are_byte_identical(&f.name, &f.storage, &c.block_map, &all, &out);
     }
 }
@@ -233,11 +218,7 @@ fn deleting_a_block_removes_only_that_block() {
             )
             .unwrap_or_else(|e| panic!("{} delete {victim}: {e}", f.name));
 
-            // Removing a block can make its neighbours *adjacent*, and two
-            // adjacent Markdown lists with the same bullet are one list — the
-            // text genuinely says something different now, so those neighbours
-            // count as edited. This is the one documented case where deleting
-            // a block regenerates more than itself (see README, "Fusion").
+            // Its neighbours may now be one list, an edit to both (SPEC-0005#s2)
             let mut changed = vec![victim];
             if crate::mdblock::split_blocks(&new_md).len() < c.block_map.len() - 1 {
                 if victim > 0 {
@@ -301,7 +282,6 @@ fn a_stale_block_map_is_reported_rather_than_guessed_at() {
     let f = &corpus::load()[0];
     let c = storage_to_markdown(&f.storage, &corpus::options()).unwrap();
 
-    // Base Markdown that the map does not describe.
     let err = markdown_to_storage_patched(
         &f.storage,
         &c.block_map,
@@ -312,7 +292,6 @@ fn a_stale_block_map_is_reported_rather_than_guessed_at() {
     .unwrap_err();
     assert!(matches!(err, ConvertError::StaleBlockMap(_)), "got {err:?}");
 
-    // A map whose hashes no longer match.
     let mut tampered = c.block_map.clone();
     tampered.blocks[0].hash = "0".repeat(64);
     let err = markdown_to_storage_patched(
@@ -338,7 +317,6 @@ fn a_corrupted_preserved_fence_fails_the_push() {
         else {
             continue;
         };
-        // Chop the closing tag off the preserved storage.
         let mut new_md = String::new();
         for (j, b) in c.block_map.blocks.iter().enumerate() {
             let text = slice_lines(&c.markdown, b.md_span.0, b.md_span.1);
@@ -369,9 +347,6 @@ fn a_corrupted_preserved_fence_fails_the_push() {
     panic!("no fixture exercised a preserved block");
 }
 
-/// Storage carrying HTML's bare `<br>` — pages imported from elsewhere have it
-/// — must not hold every later push hostage: an edit to another block goes
-/// up, and the `<br>` block goes back exactly as it was.
 #[test]
 fn a_bare_br_in_an_untouched_block_does_not_block_the_push() {
     let storage = "<p>First line<br>second line</p><p>Фраза 1.</p>";
@@ -386,16 +361,11 @@ fn a_bare_br_in_an_untouched_block_does_not_block_the_push() {
     assert!(out.contains("Фраза 2."), "{out}");
 }
 
-/// A block map recorded against another body — a page edited behind
-/// confed's back, a state database restored from elsewhere — can put an
-/// offset inside a multi-byte letter. That is a stale map to fall back from,
-/// not a panic.
 #[test]
 fn a_block_map_pointing_inside_a_letter_is_stale_not_a_panic() {
     let opts = corpus::options();
     let ascii = "<p>Team Handbook</p><p>Onboarding</p>";
     let c = storage_to_markdown(ascii, &opts).unwrap();
-    // The same shape in Cyrillic: the first span now ends inside "Фраза".
     let cyrillic = "<p>Фраза 1. Фраза</p><p>Фраза 2.</p>";
     let edited = c.markdown.replace("Onboarding", "Changed");
     let err = markdown_to_storage_patched(cyrillic, &c.block_map, &c.markdown, &edited, &opts)
