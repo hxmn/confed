@@ -30,9 +30,8 @@ pub fn split_blocks(markdown: &str) -> Vec<(usize, usize)> {
     };
     *first = 0;
     starts.dedup();
-    (0..starts.len())
-        .map(|i| (starts[i], starts.get(i + 1).copied().unwrap_or(total)))
-        .collect()
+    let ends = starts.iter().skip(1).copied().chain([total]);
+    starts.iter().copied().zip(ends).collect()
 }
 
 // A blank line ends an HTML block, so the rest is gathered (ADR-0021#d12)

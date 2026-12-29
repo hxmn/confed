@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use crate::blockmap::{hash_text, BlockEntry, BlockKind, BlockMap};
+use crate::cut;
 use crate::dom::{self, Element, Node};
 use crate::error::ConvertResult;
 use crate::macros::{self, TOC_MARKER};
@@ -29,7 +30,7 @@ pub fn render(doc: &StorageDoc, storage: &str, opts: &ConvertOptions) -> Convert
     // A block that renders to nothing leaves its bytes in the gap (ADR-0021#d2)
     let mut rendered: Vec<(BlockKind, (usize, usize), String, String)> = Vec::new();
     for block in &doc.blocks {
-        let raw = &storage[block.span.0..block.span.1];
+        let raw = dom::source(storage, block.span)?;
         r.keep_verbatim = false;
         let bullet_before = r.last_bullet;
         let mut text = match by_start.get(&block.span.0) {
@@ -181,9 +182,8 @@ impl Renderer<'_> {
                 } else {
                     let mut line = heading_line(text);
                     // A trailing ` #` closes a heading and would vanish (SPEC-0005#s4)
-                    let hashes = line.len() - line.trim_end_matches('#').len();
-                    let before = line[..line.len() - hashes].chars().last();
-                    if hashes > 0 && before.is_none_or(char::is_whitespace) {
+                    let (before, hashes) = cut::suffix(&line, |c| c == '#');
+                    if !hashes.is_empty() && !before.ends_with(|c: char| !c.is_whitespace()) {
                         line.insert(line.len() - 1, '\\');
                     }
                     format!("{} {}", "#".repeat(level), line)
@@ -604,14 +604,8 @@ impl Renderer<'_> {
             out.push_str(&inner);
             return;
         }
-        let lead: String = inner.chars().take_while(|c| c.is_whitespace()).collect();
-        let trail_len = inner
-            .chars()
-            .rev()
-            .take_while(|c| c.is_whitespace())
-            .map(char::len_utf8)
-            .sum::<usize>();
-        let core = &inner[lead.len()..inner.len() - trail_len];
+        let (lead, rest) = cut::prefix(&inner, char::is_whitespace);
+        let (core, trail) = cut::suffix(rest, char::is_whitespace);
         // CommonMark refuses `**Note:**text`, so such emphasis is HTML (SPEC-0005#s1)
         let is_punct = |c: char| !c.is_alphanumeric() && !c.is_whitespace();
         let touches = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
@@ -620,18 +614,18 @@ impl Renderer<'_> {
             && core.chars().next().is_some_and(is_punct);
         let refused = fuses
             || (lead.is_empty() && touches(before) && core.chars().next().is_some_and(is_punct))
-            || (trail_len == 0 && touches(after) && core.chars().last().is_some_and(is_punct));
+            || (trail.is_empty() && touches(after) && core.chars().last().is_some_and(is_punct));
         let (open, close) = match (open, refused) {
             ("**", true) => ("<strong>", "</strong>"),
             ("*", true) => ("<em>", "</em>"),
             ("~~", true) => ("<del>", "</del>"),
             _ => (open, close),
         };
-        out.push_str(&lead);
+        out.push_str(lead);
         out.push_str(open);
         out.push_str(core);
         out.push_str(close);
-        out.push_str(&inner[inner.len() - trail_len..]);
+        out.push_str(trail);
     }
 
     fn render_image(&mut self, el: &Element) -> String {
@@ -890,45 +884,39 @@ fn collapse_whitespace(s: &str) -> String {
 
 // `snake_case` and `~5 min` stay readable (ADR-0021#d18)
 pub fn escape_md(s: &str) -> String {
-    let chars: Vec<char> = s.chars().collect();
     let mut out = String::with_capacity(s.len());
-    for (i, &c) in chars.iter().enumerate() {
+    let mut previous = None;
+    let mut following = s.chars();
+    while let Some(c) = following.next() {
+        let next = following.clone().next();
         let escape = match c {
             '\\' | '`' | '*' | '[' | ']' | '<' => true,
             '_' => {
-                let prev_word = i > 0 && chars[i - 1].is_alphanumeric();
-                let next_word = chars.get(i + 1).is_some_and(|c| c.is_alphanumeric());
-                !(prev_word && next_word)
+                let is_word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+                !(is_word(previous) && is_word(next))
             }
-            '~' => chars.get(i + 1) == Some(&'~') || (i > 0 && chars[i - 1] == '~'),
-            '&' => looks_like_entity(&chars[i + 1..]),
+            '~' => next == Some('~') || previous == Some('~'),
+            '&' => looks_like_entity(following.as_str()),
             _ => false,
         };
         if escape {
             out.push('\\');
         }
         out.push(c);
+        previous = Some(c);
     }
     out
 }
 
-fn looks_like_entity(rest: &[char]) -> bool {
-    let mut n = 0;
-    let mut iter = rest.iter();
-    let mut first = iter.next();
-    if first == Some(&'#') {
-        first = iter.next();
-    }
-    let mut cur = first;
-    while let Some(c) = cur {
-        if *c == ';' {
-            return n > 0;
+fn looks_like_entity(text: &str) -> bool {
+    let name = text.strip_prefix('#').unwrap_or(text);
+    for (length, c) in name.chars().enumerate() {
+        if c == ';' {
+            return length > 0;
         }
-        if !c.is_ascii_alphanumeric() || n > 10 {
+        if !c.is_ascii_alphanumeric() || length > 10 {
             return false;
         }
-        n += 1;
-        cur = iter.next();
     }
     false
 }
@@ -936,24 +924,15 @@ fn looks_like_entity(rest: &[char]) -> bool {
 fn escape_line_starts(text: &str) -> String {
     text.split('\n')
         .map(|line| {
-            let trimmed = line.trim_start();
-            let indent = &line[..line.len() - trimmed.len()];
-            let escaped = match trimmed.chars().next() {
-                Some(c @ ('#' | '>' | '-' | '+' | '=')) => {
-                    format!("\\{c}{}", &trimmed[c.len_utf8()..])
-                }
-                Some(c) if c.is_ascii_digit() => {
-                    let digits: String = trimmed.chars().take_while(char::is_ascii_digit).collect();
-                    let rest = &trimmed[digits.len()..];
-                    if rest.starts_with('.') || rest.starts_with(')') {
-                        format!("{digits}\\{rest}")
-                    } else {
-                        trimmed.to_string()
-                    }
-                }
-                _ => trimmed.to_string(),
+            let (indent, text) = cut::prefix(line, char::is_whitespace);
+            let (number, rest) = cut::prefix(text, |c| c.is_ascii_digit());
+            let starts_block = if number.is_empty() {
+                rest.starts_with(['#', '>', '-', '+', '='])
+            } else {
+                rest.starts_with(['.', ')'])
             };
-            format!("{indent}{escaped}")
+            let escape = if starts_block { "\\" } else { "" };
+            format!("{indent}{number}{escape}{rest}")
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -1005,8 +984,8 @@ fn emphasis_kind(node: &Node) -> Option<&'static str> {
 
 // `**a****b**` reads back as one bold `a****b` (SPEC-0005#s1)
 fn merge_adjacent_emphasis(nodes: &[Node]) -> Option<Vec<Node>> {
-    let adjacent = nodes.windows(2).any(|pair| {
-        emphasis_kind(&pair[0]).is_some() && emphasis_kind(&pair[0]) == emphasis_kind(&pair[1])
+    let adjacent = nodes.iter().zip(nodes.iter().skip(1)).any(|(node, next)| {
+        emphasis_kind(node).is_some() && emphasis_kind(node) == emphasis_kind(next)
     });
     if !adjacent {
         return None;
@@ -1053,11 +1032,11 @@ fn heading_line(text: &str) -> String {
 fn trim_hard_breaks(text: &str) -> String {
     let mut text = text.trim_end();
     loop {
-        let run = text.len() - text.trim_end_matches('\\').len();
-        if run.is_multiple_of(2) {
-            return text.to_string();
+        let (_, run) = cut::suffix(text, |c| c == '\\');
+        match text.strip_suffix('\\') {
+            Some(before) if !run.len().is_multiple_of(2) => text = before.trim_end(),
+            _ => return text.to_string(),
         }
-        text = text[..text.len() - 1].trim_end();
     }
 }
 

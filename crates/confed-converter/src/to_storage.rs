@@ -1,11 +1,13 @@
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::fmt::Write as _;
 
 use comrak::nodes::{AstNode, ListType, NodeTableRow, NodeTaskItem, NodeValue};
 use comrak::Arena;
 use similar::{capture_diff_slices, Algorithm, DiffOp};
 
-use crate::blockmap::{hash_text, slice_lines, BlockKind, BlockMap};
+use crate::blockmap::{hash_text, slice_lines, BlockEntry, BlockKind, BlockMap};
+use crate::cut;
 use crate::dom;
 use crate::error::{ConvertError, ConvertResult};
 use crate::macros;
@@ -62,20 +64,21 @@ fn generate_at(
                 dom::MAX_DEPTH
             )));
         }
-        let start = out.len();
+        let mut storage = String::new();
         if group.len() > 1 {
-            g.html_block(mdblock::group_text(&group, &markdown).trim_end(), &mut out)?;
+            let html = mdblock::group_text(&group, &markdown);
+            g.html_block(html.trim_end(), &mut storage)?;
         } else {
-            g.block(block, &mut out)?;
+            g.block(block, &mut storage)?;
         }
-        if let Err(detail) = dom::check_well_formed(&out[start..]) {
+        if let Err(detail) = dom::check_well_formed(&storage) {
             let line = block.data.borrow().sourcepos.start.line + line_offset;
             return Err(ConvertError::Generate(format!(
                 "line {line}: the storage written for this block is not well-formed ({detail})"
             )));
         }
         // The server refuses the whole body and names no line (SPEC-0004#s9)
-        if let Some(c) = out[start..].chars().find(|c| forbidden_in_xml(*c)) {
+        if let Some(c) = storage.chars().find(|c| forbidden_in_xml(*c)) {
             let line = block.data.borrow().sourcepos.start.line + line_offset;
             return Err(ConvertError::Generate(format!(
                 "line {line}: the character U+{:04X} cannot be stored in a Confluence page; \
@@ -83,6 +86,7 @@ fn generate_at(
                 c as u32
             )));
         }
+        out.push_str(&storage);
     }
     // A mark on a line's first word is written a character in (ADR-0021#d11)
     let stripped = marks::strip(&markdown);
@@ -102,44 +106,37 @@ fn generate_at(
 
 fn step_opener_back(storage: &str, r: &str) -> String {
     let opener = marker_open(r);
-    let Some(at) = storage.find(&opener) else {
-        return storage.to_string();
-    };
-    let before = &storage[..at];
-    let unit_start = if before.ends_with('>') {
-        let Some(tag) = before.rfind('<') else {
-            return storage.to_string();
-        };
-        match before[tag..].strip_prefix("</") {
+    let stepped = storage.split_once(&opener).and_then(|(before, after)| {
+        let (kept, unit) = split_last_unit(before)?;
+        Some(format!("{kept}{opener}{unit}{after}"))
+    });
+    stepped.unwrap_or_else(|| storage.to_string())
+}
+
+fn split_last_unit(storage: &str) -> Option<(&str, &str)> {
+    if storage.ends_with('>') {
+        let (before, tag) = cut::at(storage, storage.rfind('<')?);
+        return match tag.strip_prefix("</") {
             Some(closing) => {
                 let name = closing.trim_end_matches('>');
-                match before[..tag].rfind(&format!("<{name}")) {
-                    Some(open) => open,
-                    None => return storage.to_string(),
-                }
+                let opening = before.rfind(&format!("<{name}"))?;
+                Some(cut::at(storage, opening))
             }
-            None if before.ends_with("/>") => tag,
-            None => return storage.to_string(),
+            None => tag.ends_with("/>").then_some((before, tag)),
+        };
+    }
+    if storage.ends_with(';') {
+        let reference = storage
+            .rfind('&')
+            .map(|ampersand| cut::at(storage, ampersand))
+            .filter(|(_, entity)| entity.len() <= 33 && !entity.contains(char::is_whitespace));
+        if reference.is_some() {
+            return reference;
         }
-    } else if let Some(amp) = before
-        .ends_with(';')
-        .then(|| before.rfind('&'))
-        .flatten()
-        .filter(|amp| before.len() - amp <= 33 && !before[*amp..].contains(char::is_whitespace))
-    {
-        amp
-    } else {
-        match before.char_indices().next_back() {
-            Some((i, _)) => i,
-            None => return storage.to_string(),
-        }
-    };
-    format!(
-        "{}{opener}{}{}",
-        &storage[..unit_start],
-        &storage[unit_start..at],
-        &storage[at + opener.len()..]
-    )
+    }
+    let mut chars = storage.chars();
+    chars.next_back()?;
+    Some(cut::at(storage, chars.as_str().len()))
 }
 
 struct Generator<'a> {
@@ -413,8 +410,7 @@ impl<'a> Generator<'a> {
     fn as_markdown(&self, literal: &str) -> ConvertResult<String> {
         let mut escaped = String::with_capacity(literal.len() + 16);
         for line in literal.split_inclusive('\n') {
-            let body = line.trim_start_matches(' ');
-            let indent = &line[..line.len() - body.len()];
+            let (indent, body) = cut::prefix(line, |c| c == ' ');
             escaped.push_str(indent);
             if body.starts_with('<') {
                 escaped.push('\\');
@@ -427,9 +423,9 @@ impl<'a> Generator<'a> {
 
     fn inlines(&self, parent: &'a AstNode<'a>, out: &mut String) -> ConvertResult<()> {
         let children: Vec<_> = parent.children().collect();
-        let as_text = unbalanced_html(&children);
-        for (child, as_text) in children.into_iter().zip(as_text) {
-            if as_text {
+        let unbalanced = unbalanced_html(&children);
+        for (index, child) in children.into_iter().enumerate() {
+            if unbalanced.contains(&index) {
                 if let NodeValue::HtmlInline(h) = &child.data.borrow().value {
                     out.push_str(&dom::escape_text(h));
                 }
@@ -669,14 +665,9 @@ impl<'a> Generator<'a> {
         if title.trim().is_empty() || !link.starts_with("<a href=\"") {
             return link;
         }
-        match link.find('>') {
-            Some(end) => {
-                format!(
-                    r#"{} title="{}"{}"#,
-                    &link[..end],
-                    dom::escape_attr(title),
-                    &link[end..]
-                )
+        match cut::before(&link, ">") {
+            Some((tag, rest)) => {
+                format!(r#"{tag} title="{}"{rest}"#, dom::escape_attr(title))
             }
             None => link,
         }
@@ -752,7 +743,7 @@ struct Regenerated {
     base_index: usize,
     base_len: usize,
     line: usize,
-    span: (usize, usize),
+    storage: String,
 }
 
 struct Base<'a> {
@@ -762,48 +753,55 @@ struct Base<'a> {
 }
 
 impl<'a> Base<'a> {
-    fn before_first(&self) -> &'a str {
-        match self.map.blocks.first() {
-            Some(block) => &self.storage[..block.storage_span.0],
-            None => self.storage,
-        }
-    }
-
-    fn block_text(&self, index: usize) -> String {
-        let (start, end) = self.map.blocks[index].md_span;
-        slice_lines(self.markdown, start, end)
-    }
-
-    fn block_storage(&self, index: usize) -> &'a str {
-        self.stretch(index, 1)
-    }
-
-    fn stretch(&self, index: usize, len: usize) -> &'a str {
-        let blocks = self.map.blocks.get(index..index + len).unwrap_or_default();
-        match (blocks.first(), blocks.last()) {
-            (Some(first), Some(last)) => &self.storage[first.storage_span.0..last.storage_span.1],
-            _ => "",
-        }
-    }
-
-    fn gap_after(&self, index: usize) -> &'a str {
-        let (_, end) = self.map.blocks[index].storage_span;
-        let gap_end = self
-            .map
+    fn block(&self, index: usize) -> ConvertResult<&'a BlockEntry> {
+        self.map
             .blocks
-            .get(index + 1)
-            .map_or(self.storage.len(), |next| next.storage_span.0);
-        &self.storage[end..gap_end]
+            .get(index)
+            .ok_or_else(|| ConvertError::StaleBlockMap(format!("it has no block {index}")))
+    }
+
+    fn cut(&self, start: usize, end: usize) -> ConvertResult<&'a str> {
+        self.storage.get(start..end).ok_or_else(|| {
+            ConvertError::StaleBlockMap(format!("the storage has no bytes {start}..{end}"))
+        })
+    }
+
+    fn block_start(&self, index: usize) -> usize {
+        self.map
+            .blocks
+            .get(index)
+            .map_or(self.storage.len(), |block| block.storage_span.0)
+    }
+
+    fn before_first(&self) -> ConvertResult<&'a str> {
+        self.cut(0, self.block_start(0))
+    }
+
+    fn block_text(&self, index: usize) -> ConvertResult<String> {
+        let (start, end) = self.block(index)?.md_span;
+        Ok(slice_lines(self.markdown, start, end))
+    }
+
+    fn block_storage(&self, index: usize) -> ConvertResult<&'a str> {
+        let (start, end) = self.block(index)?.storage_span;
+        self.cut(start, end)
+    }
+
+    fn stretch(&self, index: usize, len: usize) -> ConvertResult<&'a str> {
+        let (start, _) = self.block(index)?.storage_span;
+        let (_, end) = self.block((index + len).saturating_sub(1))?.storage_span;
+        self.cut(start, end)
+    }
+
+    fn gap_after(&self, index: usize) -> ConvertResult<&'a str> {
+        let (_, end) = self.block(index)?.storage_span;
+        self.cut(end, self.block_start(index + 1))
     }
 
     // Tags after a deleted block still close what they close (ADR-0021#d9)
-    fn markup_after(&self, index: usize) -> &'a str {
-        let gap = self.gap_after(index);
-        if gap.contains('<') {
-            gap
-        } else {
-            ""
-        }
+    fn markup_after(&self, index: usize) -> ConvertResult<&'a str> {
+        let gap = self.gap_after(index)?;
+        Ok(if gap.contains('<') { gap } else { "" })
     }
 }
 
@@ -858,23 +856,23 @@ fn patch_recording(
     let edited = Edited::new(&marks::normalize_line_starts(new_markdown));
     // The map of an older confed holds hashes of another kind (ADR-0021#d4)
     let base_hashes: Vec<String> = (0..base_map.len())
-        .map(|index| hash_text(&base.block_text(index)))
-        .collect();
+        .map(|index| Ok(hash_text(&base.block_text(index)?)))
+        .collect::<ConvertResult<_>>()?;
     let edited_hashes: Vec<String> = edited.texts.iter().map(|text| hash_text(text)).collect();
 
     let mut out = String::with_capacity(base_storage.len());
     // What no block owns is kept, even a whole body of spacers (ADR-0021#d2)
-    out.push_str(base.before_first());
+    out.push_str(base.before_first()?);
     let mut deleted: Option<(usize, usize)> = None;
     let mut regenerated: Vec<Regenerated> = Vec::new();
     for change in capture_diff_slices(Algorithm::RawMyers, &base_hashes, &edited_hashes) {
-        let start = out.len();
+        let mut generated = String::new();
         let (replaced, line) = match change {
             DiffOp::Equal { old_index, len, .. } => {
                 deleted = None;
                 for index in old_index..old_index + len {
-                    out.push_str(base.block_storage(index));
-                    out.push_str(base.gap_after(index));
+                    out.push_str(base.block_storage(index)?);
+                    out.push_str(base.gap_after(index)?);
                 }
                 continue;
             }
@@ -883,14 +881,14 @@ fn patch_recording(
             } => {
                 deleted = Some((old_index, old_len));
                 for index in old_index..old_index + old_len {
-                    out.push_str(base.markup_after(index));
+                    out.push_str(base.markup_after(index)?);
                 }
                 continue;
             }
             DiffOp::Insert {
                 new_index, new_len, ..
             } => {
-                edited.generate(new_index, new_len, opts, &mut out)?;
+                edited.generate(new_index, new_len, opts, &mut generated)?;
                 (deleted.take(), edited.first_line(new_index))
             }
             DiffOp::Replace {
@@ -903,30 +901,29 @@ fn patch_recording(
                     .then(|| patch_inside(&base, old_index, &edited, new_index, opts))
                     .flatten();
                 if let Some(patched) = patched {
-                    out.push_str(&patched);
-                    out.push_str(base.gap_after(old_index));
+                    generated.push_str(&patched);
+                    generated.push_str(base.gap_after(old_index)?);
                 } else {
-                    edited.generate(new_index, new_len, opts, &mut out)?;
+                    edited.generate(new_index, new_len, opts, &mut generated)?;
                     for index in old_index..old_index + old_len {
-                        out.push_str(base.markup_after(index));
+                        generated.push_str(base.markup_after(index)?);
                     }
                 }
                 (Some((old_index, old_len)), edited.first_line(new_index))
             }
         };
-        if let Some((base_index, base_len)) = replaced {
-            let generated = out.split_off(start);
-            out.push_str(&restore_unspellable(
-                base.stretch(base_index, base_len),
-                &generated,
-            ));
-            regenerated.push(Regenerated {
-                base_index,
-                base_len,
-                line,
-                span: (start, out.len()),
-            });
-        }
+        let Some((base_index, base_len)) = replaced else {
+            out.push_str(&generated);
+            continue;
+        };
+        let storage = restore_unspellable(base.stretch(base_index, base_len)?, &generated)?;
+        out.push_str(&storage);
+        regenerated.push(Regenerated {
+            base_index,
+            base_len,
+            line,
+            storage,
+        });
     }
 
     dom::check_well_formed(&out)
@@ -935,10 +932,10 @@ fn patch_recording(
 }
 
 // Markdown has no spelling for what these put back (ADR-0021#d8)
-fn restore_unspellable(base: &str, generated: &str) -> String {
-    let generated = restore_emoticons(base, generated);
+fn restore_unspellable(base: &str, generated: &str) -> ConvertResult<String> {
+    let generated = restore_emoticons(base, generated)?;
     let generated = restore_cards(base, &generated);
-    restore_container_level(base, &generated)
+    Ok(restore_container_level(base, &generated))
 }
 
 /// What an edit drops from one block, because Markdown has no spelling for it.
@@ -964,7 +961,7 @@ pub fn patch_losses(
     new_markdown: &str,
     opts: &ConvertOptions,
 ) -> ConvertResult<Vec<Loss>> {
-    let (body, regenerated) =
+    let (_, regenerated) =
         patch_recording(base_storage, base_map, base_markdown, new_markdown, opts)?;
     let base = Base {
         storage: base_storage,
@@ -976,11 +973,11 @@ pub fn patch_losses(
         base_index,
         base_len,
         line,
-        span,
+        storage,
     } in regenerated
     {
-        let kept = lossy_in(&body[span.0..span.1]);
-        let what: Vec<String> = lossy_in(base.stretch(base_index, base_len))
+        let kept = lossy_in(&storage);
+        let what: Vec<String> = lossy_in(base.stretch(base_index, base_len)?)
             .into_iter()
             .filter(|loss| !kept.contains(loss))
             .collect();
@@ -1120,9 +1117,9 @@ fn patch_inside(
     ) {
         return None;
     }
-    let storage = base.block_storage(index);
+    let storage = base.block_storage(index).ok()?;
     let new_text = edited.texts.get(new_index)?;
-    let (base_kind, base_texts) = markdown_units(&base.block_text(index))?;
+    let (base_kind, base_texts) = markdown_units(&base.block_text(index).ok()?)?;
     let (new_kind, new_texts) = markdown_units(new_text)?;
     let (base_tag, base_spans) = storage_units(storage)?;
     let generated = generate_at(new_text, opts, edited.ranges.get(new_index)?.0, 0).ok()?;
@@ -1135,28 +1132,36 @@ fn patch_inside(
         return None;
     }
     let (units_start, units_end) = (base_spans.first()?.0, base_spans.last()?.1);
-    let cut_units = |storage: &str, spans: &[(usize, usize)]| -> Vec<String> {
+    let cut_units = |storage: &str, spans: &[(usize, usize)]| -> Option<Vec<String>> {
         spans
             .iter()
-            .map(|(start, end)| storage[*start..*end].to_string())
+            .map(|(start, end)| storage.get(*start..*end).map(str::to_string))
             .collect()
     };
-    let base_units = cut_units(storage, &base_spans);
-    let new_units = cut_units(&generated, &new_spans);
+    let base_units = cut_units(storage, &base_spans)?;
+    let new_units = cut_units(&generated, &new_spans)?;
     let numbering = (kind == BlockKind::Table)
         .then(|| row_numbering(&base_units))
         .flatten();
 
     let mut out = String::with_capacity(storage.len());
-    out.push_str(&storage[..units_start]);
+    out.push_str(storage.get(..units_start)?);
     for change in capture_diff_slices(Algorithm::RawMyers, &base_texts, &new_texts) {
         if let DiffOp::Equal { .. } = change {
-            out.extend(base_units[change.old_range()].iter().map(String::as_str));
+            out.extend(
+                base_units
+                    .get(change.old_range())?
+                    .iter()
+                    .map(String::as_str),
+            );
             continue;
         }
         let replaced = change.old_range();
-        for (offset, new_unit) in change.new_range().enumerate() {
-            let unit = &new_units[new_unit];
+        let units = change
+            .new_range()
+            .zip(new_units.get(change.new_range())?)
+            .enumerate();
+        for (offset, (new_unit, unit)) in units {
             let base_unit = Some(replaced.start + offset).filter(|i| replaced.contains(i));
             match kind {
                 BlockKind::Table => {
@@ -1165,18 +1170,20 @@ fn patch_inside(
                     let number = numbering
                         .and_then(|shift| i64::try_from(new_unit).ok()?.checked_add(shift));
                     let own = base_unit.is_some();
-                    out.push_str(&row_like(unit, &base_units[base_row], own, number));
+                    out.push_str(&row_like(unit, base_units.get(base_row)?, own, number)?);
                 }
                 BlockKind::TaskList => match base_unit {
                     // Cloud gives an edited task no new id (SPEC-0004#s4)
-                    Some(base_unit) => out.push_str(&task_like(unit, &base_units[base_unit])),
+                    Some(base_unit) => {
+                        out.push_str(&task_like(unit, base_units.get(base_unit)?));
+                    }
                     None => out.push_str(unit),
                 },
                 _ => out.push_str(unit),
             }
         }
     }
-    out.push_str(&storage[units_end..]);
+    out.push_str(storage.get(units_end..)?);
     dom::check_well_formed(&out).ok()?;
     Some(out)
 }
@@ -1185,9 +1192,9 @@ fn task_like(generated: &str, base_task: &str) -> String {
     let element = |raw: &str, name: &str| -> Option<String> {
         let open = format!("<ac:{name}>");
         let close = format!("</ac:{name}>");
-        let start = raw.find(&open)?;
-        let end = raw[start..].find(&close)? + start + close.len();
-        Some(raw[start..end].to_string())
+        let (_, from_element) = cut::before(raw, &open)?;
+        let (element, _) = cut::through(from_element, &close)?;
+        Some(element.to_string())
     };
     let Some(after_open) = generated.strip_prefix("<ac:task>") else {
         return generated.to_string();
@@ -1242,9 +1249,9 @@ fn row_cells(row: &str) -> Option<Vec<RowCell>> {
 }
 
 // Markdown's header row would make headers of data cells (ADR-0021#d7)
-fn row_like(generated: &str, base_row: &str, own: bool, number: Option<i64>) -> String {
+fn row_like(generated: &str, base_row: &str, own: bool, number: Option<i64>) -> Option<String> {
     let (Some(cells), Some(base)) = (row_cells(generated), row_cells(base_row)) else {
-        return generated.to_string();
+        return Some(generated.to_string());
     };
     let base_numbering = base.first().filter(|c| c.numbering);
     let kinds: Vec<&str> = base
@@ -1253,12 +1260,12 @@ fn row_like(generated: &str, base_row: &str, own: bool, number: Option<i64>) -> 
         .map(|c| c.tag.as_str())
         .collect();
     let Some(first) = cells.first() else {
-        return generated.to_string();
+        return Some(generated.to_string());
     };
     let mut out = String::with_capacity(generated.len() + 48);
-    out.push_str(&generated[..first.span.0]);
+    out.push_str(generated.get(..first.span.0)?);
     match (base_numbering, number) {
-        (Some(cell), _) if own => out.push_str(&base_row[cell.span.0..cell.span.1]),
+        (Some(cell), _) if own => out.push_str(base_row.get(cell.span.0..cell.span.1)?),
         (Some(cell), Some(n)) => {
             let tag = if n > 0 { "td" } else { cell.tag.as_str() };
             let _ = write!(out, r#"<{tag} class="numberingColumn">{n}</{tag}>"#);
@@ -1267,8 +1274,8 @@ fn row_like(generated: &str, base_row: &str, own: bool, number: Option<i64>) -> 
     }
     let mut cursor = first.span.0;
     for (i, cell) in cells.iter().enumerate() {
-        out.push_str(&generated[cursor..cell.span.0]);
-        let raw = &generated[cell.span.0..cell.span.1];
+        out.push_str(generated.get(cursor..cell.span.0)?);
+        let raw = generated.get(cell.span.0..cell.span.1)?;
         let want = kinds
             .get(i)
             .or(kinds.last())
@@ -1287,8 +1294,8 @@ fn row_like(generated: &str, base_row: &str, own: bool, number: Option<i64>) -> 
         }
         cursor = cell.span.1;
     }
-    out.push_str(&generated[cursor..]);
-    out
+    out.push_str(generated.get(cursor..)?);
+    Some(out)
 }
 
 fn forbidden_in_xml(c: char) -> bool {
@@ -1305,27 +1312,19 @@ fn restore_container_level(base: &str, generated: &str) -> String {
     if !trimmed.starts_with("<ac:structured-macro") {
         return generated.to_string();
     }
-    let Some(start) = base.find(OPEN) else {
+    let parameter = cut::before(base, OPEN)
+        .and_then(|(_, from_parameter)| cut::through(from_parameter, "</ac:parameter>"));
+    let Some((parameter, _)) = parameter else {
         return generated.to_string();
     };
-    let Some(len) = base[start..].find("</ac:parameter>") else {
-        return generated.to_string();
-    };
-    let param = &base[start..start + len + "</ac:parameter>".len()];
-    let lead = generated.len() - generated.trim_start().len();
-    let body = &generated[lead..];
+    let (lead, body) = cut::prefix(generated, char::is_whitespace);
     if !body.starts_with("<ac:structured-macro") {
         return generated.to_string();
     }
-    let Some(open_end) = body.find('>') else {
+    let Some((open, rest)) = cut::through(body, ">") else {
         return generated.to_string();
     };
-    format!(
-        "{}{}{param}{}",
-        &generated[..lead],
-        &body[..=open_end],
-        &body[open_end + 1..]
-    )
+    format!("{lead}{open}{parameter}{rest}")
 }
 
 // Markdown has no spelling for a card (SPEC-0004#s6)
@@ -1353,21 +1352,18 @@ fn restore_cards(base: &str, generated: &str) -> String {
     };
     let mut found = Vec::new();
     collect(&nodes, &mut found);
-    let mut used = vec![false; found.len()];
     let mut out = String::with_capacity(generated.len() + found.len() * 32);
     let mut rest = generated;
-    while let Some(at) = rest.find("<a href=\"") {
-        out.push_str(&rest[..at]);
-        let tag_end = rest[at..].find('>').map_or(rest.len(), |e| at + e);
-        let tag = &rest[at..tag_end];
+    while let Some((before, from_tag)) = cut::before(rest, "<a href=\"") {
+        out.push_str(before);
+        let (tag, after) = cut::prefix(from_tag, |c| c != '>');
         let href = tag
             .strip_prefix("<a href=\"")
             .and_then(|t| t.strip_suffix('"'))
             .map(dom::unescape);
         let card = href.and_then(|href| {
-            let i = (0..found.len()).find(|&i| !used[i] && found[i].0 == href)?;
-            used[i] = true;
-            Some(found[i].1.clone())
+            let index = found.iter().position(|(known, _)| *known == href)?;
+            Some(found.remove(index).1)
         });
         out.push_str(tag);
         if let Some(card) = card {
@@ -1377,52 +1373,56 @@ fn restore_cards(base: &str, generated: &str) -> String {
                 dom::escape_attr(&card)
             );
         }
-        rest = &rest[tag_end..];
+        rest = after;
     }
     out.push_str(rest);
     out
 }
 
-fn restore_emoticons(base: &str, generated: &str) -> String {
-    fn collect(nodes: &[dom::Node], base: &str, found: &mut Vec<(String, String)>) {
+fn restore_emoticons(base: &str, generated: &str) -> ConvertResult<String> {
+    fn collect(
+        nodes: &[dom::Node],
+        base: &str,
+        found: &mut Vec<(String, String)>,
+    ) -> ConvertResult<()> {
         for node in nodes {
             let dom::Node::Element(el) = node else {
                 continue;
             };
             if el.local() == "emoticon" && el.name.starts_with("ac:") {
                 if let Some(text) = macros::emoticon_text(el) {
-                    found.push((text, base[el.span.0..el.span.1].to_string()));
+                    found.push((text, dom::source(base, el.span)?.to_string()));
                 }
             }
-            collect(&el.children, base, found);
+            collect(&el.children, base, found)?;
         }
+        Ok(())
     }
 
     if !base.contains("emoticon") {
-        return generated.to_string();
+        return Ok(generated.to_string());
     }
     let Ok(nodes) = dom::parse_fragment(base) else {
-        return generated.to_string();
+        return Ok(generated.to_string());
     };
     let mut found = Vec::new();
-    collect(&nodes, base, &mut found);
-    if found.is_empty() {
-        return generated.to_string();
-    }
-    let mut used = vec![false; found.len()];
+    collect(&nodes, base, &mut found)?;
     let mut out = String::with_capacity(generated.len() + found.len() * 64);
     let mut code = 0usize;
     let mut rest = generated;
-    while let Some(ch) = rest.chars().next() {
+    loop {
+        let mut chars = rest.chars();
+        let Some(ch) = chars.next() else {
+            break;
+        };
         if rest.starts_with("<![CDATA[") {
-            let end = rest.find("]]>").map_or(rest.len(), |e| e + 3);
-            out.push_str(&rest[..end]);
-            rest = &rest[end..];
+            let (cdata, after) = cut::through(rest, "]]>").unwrap_or((rest, ""));
+            out.push_str(cdata);
+            rest = after;
             continue;
         }
         if ch == '<' {
-            let end = rest.find('>').map_or(rest.len(), |e| e + 1);
-            let tag = &rest[..end];
+            let (tag, after) = cut::through(rest, ">").unwrap_or((rest, ""));
             let name: String = tag
                 .trim_start_matches(['<', '/'])
                 .chars()
@@ -1436,22 +1436,26 @@ fn restore_emoticons(base: &str, generated: &str) -> String {
                 }
             }
             out.push_str(tag);
-            rest = &rest[end..];
+            rest = after;
             continue;
         }
         let hit = (code == 0)
-            .then(|| (0..found.len()).find(|&i| !used[i] && rest.starts_with(found[i].0.as_str())))
+            .then(|| {
+                found
+                    .iter()
+                    .enumerate()
+                    .find_map(|(index, (text, _))| Some((index, rest.strip_prefix(text.as_str())?)))
+            })
             .flatten();
-        if let Some(i) = hit {
-            used[i] = true;
-            out.push_str(&found[i].1);
-            rest = &rest[found[i].0.len()..];
+        if let Some((index, after)) = hit {
+            out.push_str(&found.remove(index).1);
+            rest = after;
         } else {
             out.push(ch);
-            rest = &rest[ch.len_utf8()..];
+            rest = chars.as_str();
         }
     }
-    out
+    Ok(out)
 }
 
 // Patching with a wrong map would corrupt the page unseen (ADR-0021#d6)
@@ -1513,10 +1517,7 @@ fn emit_marker_close(out: &mut String, r: &str) {
 
 fn first_comment(s: &str) -> &str {
     let s = s.trim_start();
-    match s.find("-->") {
-        Some(end) => &s[..end + 3],
-        None => s,
-    }
+    cut::through(s, "-->").map_or(s, |(comment, _)| comment)
 }
 
 fn cdata(body: &str) -> String {
@@ -1563,18 +1564,15 @@ fn split_details(literal: &str) -> Option<(String, String)> {
     if !l.starts_with("<details") {
         return None;
     }
-    let open = l.find("<summary")?;
-    let title_start = l[open..].find('>')? + open + 1;
-    let title_end = l[title_start..].find("</summary>")? + title_start;
-    let body_start = title_end + "</summary>".len();
-    let body_end = l.rfind("</details>").unwrap_or(l.len());
-    if body_end < body_start {
-        return None;
-    }
-    Some((
-        l[title_start..title_end].to_string(),
-        l[body_start..body_end].to_string(),
-    ))
+    let (_, summary) = cut::before(l, "<summary")?;
+    let (_, from_title) = summary.split_once('>')?;
+    let (title, rest) = from_title.split_once("</summary>")?;
+    let body = match rest.rsplit_once("</details>") {
+        Some((body, _)) => body,
+        None if l.contains("</details>") => return None,
+        None => rest,
+    };
+    Some((title.to_string(), body.to_string()))
 }
 
 // Counted without recursion, which it guards (ADR-0021#d5)
@@ -1613,8 +1611,8 @@ fn html_tag(html: &str) -> HtmlTag {
 }
 
 // `Vec<T>` in prose would be an element that never closes (ADR-0021#d13)
-fn unbalanced_html<'a>(children: &[&'a AstNode<'a>]) -> Vec<bool> {
-    let mut as_text = vec![false; children.len()];
+fn unbalanced_html<'a>(children: &[&'a AstNode<'a>]) -> HashSet<usize> {
+    let mut unbalanced = HashSet::new();
     let mut open: Vec<(usize, String)> = Vec::new();
     for (i, child) in children.iter().enumerate() {
         let NodeValue::HtmlInline(h) = &child.data.borrow().value else {
@@ -1628,20 +1626,16 @@ fn unbalanced_html<'a>(children: &[&'a AstNode<'a>]) -> Vec<bool> {
             HtmlTag::Open(name) => open.push((i, name)),
             HtmlTag::Close(name) if dom::is_void(&name) => {}
             HtmlTag::Close(name) => match open.iter().rposition(|(_, n)| *n == name) {
-                Some(at) => {
-                    for (j, _) in open.drain(at..).skip(1) {
-                        as_text[j] = true;
-                    }
+                Some(at) => unbalanced.extend(open.drain(at..).skip(1).map(|(j, _)| j)),
+                None => {
+                    unbalanced.insert(i);
                 }
-                None => as_text[i] = true,
             },
             HtmlTag::Whole => {}
         }
     }
-    for (j, _) in open {
-        as_text[j] = true;
-    }
-    as_text
+    unbalanced.extend(open.into_iter().map(|(j, _)| j));
+    unbalanced
 }
 
 // Data Center resolves a page link by title alone (SPEC-0004#s8)

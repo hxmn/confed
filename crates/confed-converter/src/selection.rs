@@ -175,10 +175,13 @@ pub(crate) fn select_in(
     if needle.is_empty() || needle.contains(SEPARATOR) {
         return Err(SelectionError::Invalid);
     }
-    let found = find_loose(&page.text, needle);
-    let (start, end) = match (occurrence, found.as_slice()) {
+    let text: Vec<char> = page.text.chars().collect();
+    let needle: Vec<char> = needle.chars().map(fold_space).collect();
+    let found = find_loose(&text, &needle);
+    let start = match (occurrence, found.as_slice()) {
         (_, []) => {
-            let in_macro = !find_loose(&page.hidden, needle).is_empty();
+            let hidden: Vec<char> = page.hidden.chars().collect();
+            let in_macro = !find_loose(&hidden, &needle).is_empty();
             return Err(SelectionError::NotFound { in_macro });
         }
         (Some(n), all) => n
@@ -189,62 +192,64 @@ pub(crate) fn select_in(
         (None, all) => {
             let contexts = all
                 .iter()
-                .map(|&(s, e)| context(&page.text, s, e))
+                .map(|start| context(&text, *start, needle.len()))
                 .collect();
             return Err(SelectionError::Ambiguous { contexts });
         }
     };
-    let text = page.text[start..end].to_string();
+    let selected: String = text.iter().skip(start).take(needle.len()).collect();
+    let offset: usize = text.iter().take(start).map(|c| c.len_utf8()).sum();
     // The server counts the string it is sent, not the one typed (SPEC-0003#s1)
-    let exact: Vec<usize> = page.text.match_indices(&text).map(|(i, _)| i).collect();
-    let match_index = exact.iter().position(|&i| i == start).unwrap_or(0);
+    let exact: Vec<usize> = page
+        .text
+        .match_indices(&selected)
+        .map(|(at, _)| at)
+        .collect();
+    let match_index = exact.iter().position(|&at| at == offset).unwrap_or(0);
     Ok(Selection {
-        text,
+        text: selected,
         match_index,
         match_count: exact.len(),
     })
 }
 
-fn find_loose(hay: &str, needle: &str) -> Vec<(usize, usize)> {
-    let fold = |c: char| if c == '\u{a0}' { ' ' } else { c };
-    let needle: Vec<char> = needle.chars().map(fold).collect();
-    let chars: Vec<(usize, char)> = hay.char_indices().map(|(i, c)| (i, fold(c))).collect();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i + needle.len() <= chars.len() {
-        if chars[i..i + needle.len()]
-            .iter()
-            .map(|&(_, c)| c)
-            .eq(needle.iter().copied())
-        {
-            let start = chars[i].0;
-            let end = chars.get(i + needle.len()).map_or(hay.len(), |&(b, _)| b);
-            out.push((start, end));
-            i += needle.len();
-        } else {
-            i += 1;
-        }
+fn fold_space(c: char) -> char {
+    if c == '\u{a0}' {
+        ' '
+    } else {
+        c
     }
-    out
 }
 
-fn context(text: &str, start: usize, end: usize) -> String {
-    let before: String = text[..start]
-        .chars()
-        .rev()
-        .take(20)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
-    let after: String = text[end..].chars().take(20).collect();
-    let clean = |s: &str| s.replace(SEPARATOR, " ").trim().to_string();
-    format!(
-        "…{} [{}] {}…",
-        clean(&before),
-        &text[start..end],
-        clean(&after)
-    )
+fn find_loose(text: &[char], needle: &[char]) -> Vec<usize> {
+    let mut found = Vec::new();
+    let mut free_from = 0;
+    for (start, window) in text.windows(needle.len()).enumerate() {
+        let matches = || {
+            window
+                .iter()
+                .copied()
+                .map(fold_space)
+                .eq(needle.iter().copied())
+        };
+        if start >= free_from && matches() {
+            found.push(start);
+            free_from = start + needle.len();
+        }
+    }
+    found
+}
+
+fn context(text: &[char], start: usize, len: usize) -> String {
+    let clean = |chars: &mut dyn Iterator<Item = &char>| {
+        let part: String = chars.collect();
+        part.replace(SEPARATOR, " ").trim().to_string()
+    };
+    let skipped = start.saturating_sub(20);
+    let before = clean(&mut text.iter().skip(skipped).take(start - skipped));
+    let found: String = text.iter().skip(start).take(len).collect();
+    let after = clean(&mut text.iter().skip(start + len).take(20));
+    format!("…{before} [{found}] {after}…")
 }
 
 /// Every inline comment in a storage body, as `(marker ref, text)`, in order of first
@@ -287,36 +292,43 @@ pub fn marker_refs(storage: &str) -> ConvertResult<Vec<(String, String)>> {
 pub fn strip_marker(storage: &str, marker_ref: &str) -> ConvertResult<String> {
     const CLOSE: &str = "</ac:inline-comment-marker>";
 
-    fn visit(nodes: &[Node], src: &str, marker_ref: &str, cuts: &mut Vec<(usize, usize)>) {
+    fn visit(
+        nodes: &[Node],
+        src: &str,
+        marker_ref: &str,
+        cuts: &mut Vec<(usize, usize)>,
+    ) -> ConvertResult<()> {
         for node in nodes {
             let Node::Element(el) = node else { continue };
             if el.local() == "inline-comment-marker" && el.attr_local("ref") == Some(marker_ref) {
                 let (start, end) = el.span;
-                let open_end = src[start..end].find('>').map_or(end, |i| start + i + 1);
-                if src[start..open_end].ends_with("/>") {
+                let element = dom::source(src, el.span)?;
+                let open = element.split_inclusive('>').next().unwrap_or(element);
+                if open.ends_with("/>") {
                     cuts.push((start, end));
                 } else {
-                    cuts.push((start, open_end));
-                    if src[..end].ends_with(CLOSE) {
+                    cuts.push((start, start + open.len()));
+                    if element.ends_with(CLOSE) {
                         cuts.push((end - CLOSE.len(), end));
                     }
                 }
             }
-            visit(&el.children, src, marker_ref, cuts);
+            visit(&el.children, src, marker_ref, cuts)?;
         }
+        Ok(())
     }
 
     let nodes = dom::parse_fragment(storage)?;
     let mut cuts: Vec<(usize, usize)> = Vec::new();
-    visit(&nodes, storage, marker_ref, &mut cuts);
+    visit(&nodes, storage, marker_ref, &mut cuts)?;
     cuts.sort_unstable();
     let mut out = String::with_capacity(storage.len());
     let mut cursor = 0;
     for (start, end) in cuts {
-        out.push_str(&storage[cursor..start]);
+        out.push_str(dom::source(storage, (cursor, start))?);
         cursor = end;
     }
-    out.push_str(&storage[cursor..]);
+    out.push_str(dom::source(storage, (cursor, storage.len()))?);
     Ok(out)
 }
 

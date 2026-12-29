@@ -5,6 +5,7 @@
 //! that layout back off, so two bodies can be compared without it.
 
 use crate::dom::{self, Element, Node};
+use crate::error::ConvertResult;
 
 const INDENT: &str = "  ";
 
@@ -97,32 +98,36 @@ fn is_block_level(el: &Element) -> bool {
 /// does not parse is returned unchanged.
 #[must_use]
 pub fn format(src: &str) -> String {
-    let Ok(nodes) = dom::parse_fragment(src) else {
-        return src.to_string();
-    };
+    laid_out(src).unwrap_or_else(|_| src.to_string())
+}
+
+fn laid_out(src: &str) -> ConvertResult<String> {
+    let nodes = dom::parse_fragment(src)?;
     if !breakable(&nodes, true) {
-        return src.to_string();
+        return Ok(src.to_string());
     }
     let mut out = String::with_capacity(src.len() + src.len() / 8);
     for (i, node) in nodes.iter().filter(|n| !is_layout(n)).enumerate() {
         if i > 0 {
             out.push('\n');
         }
-        write_node(node, src, 0, &mut out);
+        write_node(node, src, 0, &mut out)?;
     }
-    out
+    Ok(out)
 }
 
 /// Delete the whitespace [`format()`] is allowed to add. Two fragments with the same
-/// `minify` differ only in ways no renderer can see.
+/// `minify` differ only in ways no renderer can see. Input that does not parse is
+/// returned unchanged.
 #[must_use]
 pub fn minify(src: &str) -> String {
-    let Ok(nodes) = dom::parse_fragment(src) else {
-        return src.to_string();
+    let minified = || {
+        let nodes = dom::parse_fragment(src)?;
+        let mut out = String::with_capacity(src.len());
+        minify_level(&nodes, src, true, &mut out)?;
+        ConvertResult::Ok(out)
     };
-    let mut out = String::with_capacity(src.len());
-    minify_level(&nodes, src, true, &mut out);
-    out
+    minified().unwrap_or_else(|_| src.to_string())
 }
 
 fn breakable(nodes: &[Node], container: bool) -> bool {
@@ -136,62 +141,61 @@ fn breakable(nodes: &[Node], container: bool) -> bool {
         })
 }
 
-fn write_node(node: &Node, src: &str, depth: usize, out: &mut String) {
+fn write_node(node: &Node, src: &str, depth: usize, out: &mut String) -> ConvertResult<()> {
     match node {
         Node::Element(el) if breakable(&el.children, is_block_container(&el.name)) => {
-            write_element(el, src, depth, out);
+            write_element(el, src, depth, out)?;
         }
-        other => out.push_str(verbatim(src, other.span())),
+        other => out.push_str(dom::source(src, other.span())?),
     }
+    Ok(())
 }
 
-fn write_element(el: &Element, src: &str, depth: usize, out: &mut String) {
-    let (open, close) = tags(el, src);
+fn write_element(el: &Element, src: &str, depth: usize, out: &mut String) -> ConvertResult<()> {
+    let (open, close) = tags(el, src)?;
     out.push_str(open);
     for child in el.children.iter().filter(|n| !is_layout(n)) {
         out.push('\n');
         indent(depth + 1, out);
-        write_node(child, src, depth + 1, out);
+        write_node(child, src, depth + 1, out)?;
     }
     if !close.is_empty() {
         out.push('\n');
         indent(depth, out);
         out.push_str(close);
     }
+    Ok(())
 }
 
-fn minify_level(nodes: &[Node], src: &str, container: bool, out: &mut String) {
+fn minify_level(nodes: &[Node], src: &str, container: bool, out: &mut String) -> ConvertResult<()> {
     if !breakable(nodes, container) {
         if let (Some(first), Some(last)) = (nodes.first(), nodes.last()) {
-            out.push_str(verbatim(src, (first.span().0, last.span().1)));
+            out.push_str(dom::source(src, (first.span().0, last.span().1))?);
         }
-        return;
+        return Ok(());
     }
     for node in nodes.iter().filter(|n| !is_layout(n)) {
         match node {
             Node::Element(el) => {
-                let (open, close) = tags(el, src);
+                let (open, close) = tags(el, src)?;
                 out.push_str(open);
-                minify_level(&el.children, src, is_block_container(&el.name), out);
+                minify_level(&el.children, src, is_block_container(&el.name), out)?;
                 out.push_str(close);
             }
-            other => out.push_str(verbatim(src, other.span())),
+            other => out.push_str(dom::source(src, other.span())?),
         }
     }
+    Ok(())
 }
 
-fn tags<'s>(el: &Element, src: &'s str) -> (&'s str, &'s str) {
-    match (el.children.first(), el.children.last()) {
+fn tags<'s>(el: &Element, src: &'s str) -> ConvertResult<(&'s str, &'s str)> {
+    Ok(match (el.children.first(), el.children.last()) {
         (Some(first), Some(last)) => (
-            verbatim(src, (el.span.0, first.span().0)),
-            verbatim(src, (last.span().1, el.span.1)),
+            dom::source(src, (el.span.0, first.span().0))?,
+            dom::source(src, (last.span().1, el.span.1))?,
         ),
-        _ => (verbatim(src, el.span), ""),
-    }
-}
-
-fn verbatim(src: &str, (start, end): (usize, usize)) -> &str {
-    src.get(start..end).unwrap_or("")
+        _ => (dom::source(src, el.span)?, ""),
+    })
 }
 
 fn indent(depth: usize, out: &mut String) {

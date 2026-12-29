@@ -256,14 +256,15 @@ pub fn user_references(storage: &str) -> Vec<(String, String)> {
         ("username", "ri:username=\""),
     ] {
         let mut rest = storage;
-        while let Some(start) = rest.find(needle) {
-            rest = &rest[start + needle.len()..];
-            let Some(end) = rest.find('"') else { break };
-            let value = dom::unescape(&rest[..end]);
+        while let Some((_, after)) = rest.split_once(needle) {
+            let Some((value, after)) = after.split_once('"') else {
+                break;
+            };
+            let value = dom::unescape(value);
             if !value.is_empty() && !out.iter().any(|(_, v)| v == &value) {
                 out.push((attr.to_string(), value));
             }
-            rest = &rest[end + 1..];
+            rest = after;
         }
     }
     out

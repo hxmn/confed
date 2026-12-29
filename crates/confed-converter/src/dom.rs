@@ -63,12 +63,16 @@ pub struct Element {
     pub span: (usize, usize),
 }
 
+/// The part of `src` that `span`, from parsing it, covers.
+pub fn source(src: &str, (start, end): (usize, usize)) -> ConvertResult<&str> {
+    src.get(start..end)
+        .ok_or_else(|| ConvertError::Parse(format!("bytes {start}..{end} are no part of the body")))
+}
+
 impl Chars {
-    fn at(src: &str, span: (usize, usize)) -> Self {
-        Self {
-            span,
-            raw: src[span.0..span.1].to_string(),
-        }
+    fn new(src: &str, span: (usize, usize)) -> ConvertResult<Self> {
+        let raw = source(src, span)?.to_string();
+        Ok(Self { span, raw })
     }
 }
 
@@ -158,7 +162,7 @@ pub fn parse_fragment(src: &str) -> ConvertResult<Vec<Node>> {
             Event::Eof => break,
             Event::Start(e) if forest.open.len() >= MAX_DEPTH && !is_void(e.name().as_ref()) => {
                 let span = (start, skip_subtree(&mut reader, src.len()));
-                forest.push(Node::Deep(Chars::at(src, span)));
+                forest.push(Node::Deep(Chars::new(src, span)?));
             }
             Event::Start(e) => {
                 let element = Element::from_tag(&e, span);
@@ -171,12 +175,12 @@ pub fn parse_fragment(src: &str) -> ConvertResult<Vec<Node>> {
             Event::Empty(e) => forest.push(Node::Element(Element::from_tag(&e, span))),
             Event::End(e) => {
                 if !forest.close(e.name().as_ref(), span) {
-                    forest.push(Node::Text(Chars::at(src, span)));
+                    forest.push(Node::Text(Chars::new(src, span)?));
                 }
             }
-            Event::Text(_) | Event::GeneralRef(_) => forest.push_text(Chars::at(src, span)),
+            Event::Text(_) | Event::GeneralRef(_) => forest.push_text(Chars::new(src, span)?),
             Event::CData(_) => {
-                let mut chars = Chars::at(src, span);
+                let mut chars = Chars::new(src, span)?;
                 chars.raw = chars
                     .raw
                     .strip_prefix("<![CDATA[")
@@ -185,8 +189,8 @@ pub fn parse_fragment(src: &str) -> ConvertResult<Vec<Node>> {
                     .to_string();
                 forest.push(Node::CData(chars));
             }
-            Event::Comment(_) => forest.push(Node::Comment(Chars::at(src, span))),
-            _ => forest.push(Node::Raw(Chars::at(src, span))),
+            Event::Comment(_) => forest.push(Node::Comment(Chars::new(src, span)?)),
+            _ => forest.push(Node::Raw(Chars::new(src, span)?)),
         }
     }
 
@@ -592,45 +596,33 @@ pub(crate) const NAMED_ENTITIES: &[(&str, &str)] = &[
     ("zwnj", "\u{200c}"),
 ];
 
-const LONGEST_REFERENCE: usize = 32;
+const LONGEST_ENTITY: usize = 30;
 
 /// Expand XML, HTML and numeric entities; an unknown reference is left as it is.
 pub fn unescape(input: &str) -> String {
-    if !input.contains('&') {
-        return input.to_string();
-    }
     let mut out = String::with_capacity(input.len());
-    let bytes = input.as_bytes();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] != b'&' {
-            let ch_len = char_len(bytes[i]);
-            out.push_str(&input[i..i + ch_len]);
-            i += ch_len;
-            continue;
-        }
-        let limit = (i + LONGEST_REFERENCE).min(bytes.len());
-        let expanded = (i + 1..limit)
-            .find(|&j| bytes[j] == b';')
-            .and_then(|semi| Some((expand_entity(input.get(i + 1..semi)?)?, semi + 1)));
-        if let Some((text, end)) = expanded {
+    let mut rest = input;
+    while let Some((before, after)) = rest.split_once('&') {
+        out.push_str(before);
+        rest = if let Some((text, after)) = expand_leading(after) {
             out.push_str(&text);
-            i = end;
+            after
         } else {
             out.push('&');
-            i += 1;
-        }
+            after
+        };
     }
+    out.push_str(rest);
     out
 }
 
-fn char_len(first: u8) -> usize {
-    match first {
-        0x00..=0x7f => 1,
-        0xc0..=0xdf => 2,
-        0xe0..=0xef => 3,
-        _ => 4,
-    }
+fn expand_leading(after_ampersand: &str) -> Option<(String, &str)> {
+    let length = after_ampersand
+        .bytes()
+        .take(LONGEST_ENTITY + 1)
+        .position(|b| b == b';')?;
+    let (name, rest) = after_ampersand.split_at_checked(length)?;
+    Some((expand_entity(name)?, rest.strip_prefix(';')?))
 }
 
 fn expand_entity(name: &str) -> Option<String> {
