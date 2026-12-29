@@ -7,15 +7,20 @@ use std::collections::HashMap;
 /// The minimum a page needs for confed to decide where its file goes.
 #[derive(Clone, Debug)]
 pub struct PagePlacement {
+    /// The page's id on the server.
     pub page_id: String,
+    /// Its title, which its slug is made of.
     pub title: String,
+    /// Its parent; one that is not among the pages placed counts as none.
     pub parent_id: Option<String>,
+    /// Its place among its siblings, when the server gives one.
     pub position: Option<i64>,
 }
 
 /// Where a page's files live.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Placement {
+    /// The file's name without `.md`.
     pub slug: String,
     /// Workspace-relative path of the Markdown file.
     pub path: String,
@@ -23,12 +28,9 @@ pub struct Placement {
     pub sidecar: String,
 }
 
-/// Assign a path to every page, honoring the hierarchy and resolving collisions.
-///
-/// `existing` maps page id → the slug already on disk, so a page that has been
-/// pulled before keeps its filename even if a sibling would now sort first.
-/// Where every live page's file goes, from what fetch recorded: the same
-/// answer `pull` acts on, so `status` can name the file a new page will get.
+/// Where the file of every live page goes, by page id, from what fetch recorded. It is
+/// the answer `pull` acts on, so `status` can name the file a new page will get.
+#[must_use]
 pub fn plan_from_records(
     remote: &[crate::state::RemotePage],
     base: &[crate::state::PageRecord],
@@ -43,12 +45,7 @@ pub fn plan_from_records(
             position: r.position,
         })
         .collect();
-    // Every tracked page keeps the name it has on disk, and those names are
-    // reserved before any other is given out: a sibling renamed on the server,
-    // or a new page, never takes a file that is there. The one exception is a
-    // page renamed on the server whose slug is still the one confed derived
-    // from the title it last synced — its file follows the new title (a name
-    // the user chose for it wins, and only the title changes).
+    // a file on disk is never taken, except by a page renamed away from it (ADR-0021#d64)
     let titles: HashMap<&str, &str> = remote
         .iter()
         .map(|r| (r.page_id.as_str(), r.title.as_str()))
@@ -66,6 +63,14 @@ pub fn plan_from_records(
     plan_paths(&pages, &existing)
 }
 
+/// Assign a path to every page, by page id, following the hierarchy and telling apart
+/// pages whose titles make the same slug. `existing` maps a page id to the slug it has
+/// on disk, which it keeps.
+#[expect(
+    clippy::implicit_hasher,
+    reason = "every caller has a plain `HashMap`, and the result is one too"
+)]
+#[must_use]
 pub fn plan_paths(
     pages: &[PagePlacement],
     existing: &HashMap<String, String>,
@@ -73,10 +78,7 @@ pub fn plan_paths(
     let by_id: HashMap<&str, &PagePlacement> =
         pages.iter().map(|p| (p.page_id.as_str(), p)).collect();
 
-    // Group siblings so collisions are resolved per directory, not globally.
-    // A page whose parent is not in the listing (a folder, a restricted or
-    // trashed page) is placed at the top, so it is a sibling of the top-level
-    // pages there, not of the other children of its unseen parent.
+    // a page with an unlisted parent is a sibling of the top-level pages (ADR-0021#d65)
     let mut children: HashMap<Option<String>, Vec<&PagePlacement>> = HashMap::new();
     for page in pages {
         let parent = page
@@ -97,7 +99,6 @@ pub fn plan_paths(
     let mut slugs: HashMap<String, String> = HashMap::new();
     for siblings in children.values() {
         let mut allocator = SlugAllocator::new();
-        // Names already on disk win, so a re-pull never renames a stable file.
         for page in siblings {
             if let Some(slug) = existing.get(&page.page_id) {
                 allocator.reserve(slug, &page.page_id);
@@ -137,31 +138,29 @@ pub fn plan_paths(
     out
 }
 
-/// Slugs of a page's ancestors, root first. Cycles and missing parents are
-/// treated as "no parent" rather than looping forever.
 fn ancestor_slugs(
     page: &PagePlacement,
     by_id: &HashMap<&str, &PagePlacement>,
     slugs: &HashMap<String, String>,
 ) -> Vec<String> {
     let mut chain = Vec::new();
-    let mut seen = vec![page.page_id.clone()];
-    let mut current = page.parent_id.clone();
+    let mut seen = vec![page.page_id.as_str()];
+    let mut current = page.parent_id.as_deref();
 
     while let Some(parent_id) = current {
         if seen.contains(&parent_id) {
             break;
         }
-        let Some(parent) = by_id.get(parent_id.as_str()) else {
+        let Some(parent) = by_id.get(parent_id) else {
             break;
         };
         let slug = slugs
-            .get(&parent_id)
+            .get(parent_id)
             .cloned()
             .unwrap_or_else(|| slugify(&parent.title));
         chain.push(slug);
-        seen.push(parent_id.clone());
-        current = parent.parent_id.clone();
+        seen.push(parent_id);
+        current = parent.parent_id.as_deref();
     }
     chain.reverse();
     chain
@@ -183,8 +182,9 @@ pub fn relative_link(from: &str, to: &str) -> String {
         .take_while(|(a, b)| a == b)
         .count();
 
-    let mut out: Vec<String> = std::iter::repeat_n("..".to_string(), from_dir.len() - common)
-        .chain(to_parts[common..].iter().map(|s| (*s).to_string()))
+    let mut out: Vec<String> = std::iter::repeat_n("..", from_dir.len() - common)
+        .chain(to_parts.iter().skip(common).copied())
+        .map(str::to_string)
         .collect();
 
     if out.is_empty() {
@@ -193,21 +193,23 @@ pub fn relative_link(from: &str, to: &str) -> String {
     out.join("/")
 }
 
-/// The page's body exactly as Confluence stores it, kept in the sidecar next to
-/// the Markdown. It is a faithful copy for reading and diffing, not an input:
-/// pushes are built from the Markdown and the block map, so editing this file
-/// changes nothing.
+/// The page's body as Confluence stores it, kept in the sidecar for reading and
+/// diffing. Editing it changes nothing.
 pub const STORAGE_FILENAME: &str = "storage.xml";
 
 /// Where a page's storage-format copy lives: `a/Page.md` → `a/.Page/storage.xml`.
+#[must_use]
 pub fn storage_file_for(page_path: &str) -> String {
     format!("{}/{STORAGE_FILENAME}", sidecar_for(page_path))
 }
 
-/// The sidecar directory for a page file: `a/b/Page.md` → `a/b/.Page`.
-/// `path` as a place inside the workspace — relative, and not climbing out
-/// of it — or why it is not one. For paths a person typed: a page file goes
-/// nowhere else.
+/// `path`, as a person typed it, relative to the workspace root and with `/` between
+/// its parts.
+///
+/// # Errors
+///
+/// Fails with a usage error when the path is absolute, empty, or leads out of the
+/// workspace.
 pub fn checked_relative(path: &str) -> Result<String> {
     let path = path.replace('\\', "/");
     let absolute = path.starts_with('/')
@@ -230,6 +232,8 @@ pub fn checked_relative(path: &str) -> Result<String> {
     Ok(parts.join("/"))
 }
 
+/// The sidecar directory of a page file: `a/b/Page.md` → `a/b/.Page`.
+#[must_use]
 pub fn sidecar_for(path: &str) -> String {
     let stem = path.strip_suffix(".md").unwrap_or(path);
     match stem.rsplit_once('/') {
@@ -239,6 +243,7 @@ pub fn sidecar_for(path: &str) -> String {
 }
 
 /// The sidecar path as referenced from inside the page body (no directory part).
+#[must_use]
 pub fn sidecar_ref(path: &str) -> String {
     let stem = path.strip_suffix(".md").unwrap_or(path);
     let name = stem.rsplit('/').next().unwrap_or(stem);
@@ -246,6 +251,7 @@ pub fn sidecar_ref(path: &str) -> String {
 }
 
 /// The directory a page's children live in: `a/Page.md` → `a/Page`.
+#[must_use]
 pub fn children_dir(path: &str) -> String {
     path.strip_suffix(".md").unwrap_or(path).to_string()
 }
@@ -312,8 +318,6 @@ mod tests {
 
     #[test]
     fn a_page_whose_parent_is_not_listed_does_not_share_a_top_level_file() {
-        // Its parent (a folder, or a restricted page) is not in the listing,
-        // so it lands at the top, beside a page with the same slug.
         let pages = vec![
             page("1002", "Notes?", None),
             page("1003", "Notes:", Some("9999")),
@@ -426,10 +430,6 @@ mod tests {
         }
     }
 
-    /// A page renamed on the server onto the name of a sibling's file never
-    /// takes that file: every tracked page keeps the name it has on disk, and
-    /// the renamed one is told apart — whichever sorts first, and also when
-    /// the names differ only in case, Unicode normalization or a trailing dot.
     #[test]
     fn a_server_rename_never_takes_a_siblings_file() {
         for (sibling, renamed_to) in [
@@ -440,7 +440,6 @@ mod tests {
             ("Caf\u{e9}", "Cafe\u{301}"),
         ] {
             let sibling_slug = slugify(sibling);
-            // The renamed page sorts first, so it would win the plain name.
             let mut first = remote("1001", renamed_to);
             first.position = Some(1);
             let mut second = remote("1002", sibling);
@@ -464,7 +463,6 @@ mod tests {
         }
     }
 
-    /// A rename with no sibling in the way still moves the file.
     #[test]
     fn a_server_rename_moves_the_file() {
         let placed = plan_from_records(
@@ -477,8 +475,6 @@ mod tests {
         assert_eq!(placed["1001"].path, "Roadmap.md");
     }
 
-    /// A new page whose name a tracked sibling already has on disk is the
-    /// one told apart, even when it sorts first.
     #[test]
     fn a_new_page_never_takes_a_tracked_siblings_file() {
         let mut first = remote("1001", "nul-page");

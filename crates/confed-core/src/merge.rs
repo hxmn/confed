@@ -1,9 +1,8 @@
 //! Three-way merge for diverged pages.
 //!
-//! All three inputs are Markdown — base is regenerated from the storage body
-//! confed kept, ours is the working file, theirs is the freshly fetched remote
-//! version rendered through the same converter — so a line-based merge is
-//! meaningful rather than a comparison of two different representations.
+//! All three inputs are Markdown rendered by the same converter, so they can be
+//! compared line by line: base from the stored body, ours the working file, theirs the
+//! fetched page.
 
 use std::collections::BTreeSet;
 
@@ -17,12 +16,16 @@ pub enum MergeOutcome {
 }
 
 impl MergeOutcome {
+    /// The merged text, with conflict markers in it when it is conflicted.
+    #[must_use]
     pub fn text(&self) -> &str {
         match self {
             MergeOutcome::Clean(t) | MergeOutcome::Conflicted(t) => t,
         }
     }
 
+    /// Whether someone has to choose between the sides.
+    #[must_use]
     pub fn is_conflicted(&self) -> bool {
         matches!(self, MergeOutcome::Conflicted(_))
     }
@@ -31,8 +34,11 @@ impl MergeOutcome {
 /// How the remote side is described in conflict markers.
 #[derive(Clone, Debug, Default)]
 pub struct RemoteLabel {
+    /// The remote page's version.
     pub version: Option<u32>,
+    /// Who edited it, by display name.
     pub author: Option<String>,
+    /// When, as it should be shown.
     pub when: Option<String>,
 }
 
@@ -56,23 +62,21 @@ impl RemoteLabel {
     }
 }
 
-/// Merge page bodies. Conflict markers use confed's labels rather than diffy's
-/// defaults, so the file explains which side is which.
+/// Merge page bodies. In a conflict each side is under a label saying which it is, with
+/// the base text between them.
+#[must_use]
 pub fn merge_bodies(base: &str, ours: &str, theirs: &str, remote: &RemoteLabel) -> MergeOutcome {
     if ours == theirs {
         return MergeOutcome::Clean(ours.to_string());
     }
     if base == ours {
-        // Only the remote changed: fast-forward.
         return MergeOutcome::Clean(theirs.to_string());
     }
     if base == theirs {
-        // Only we changed.
         return MergeOutcome::Clean(ours.to_string());
     }
 
-    // Diff3 keeps the base section between the markers, so a human resolving the
-    // conflict can see what the text said before either side touched it.
+    // the base section shows what the text said before either edit (ADR-0016 §5)
     let mut options = diffy::MergeOptions::new();
     options.set_conflict_style(diffy::ConflictStyle::Diff3);
     match options.merge(base, ours, theirs) {
@@ -81,7 +85,6 @@ pub fn merge_bodies(base: &str, ours: &str, theirs: &str, remote: &RemoteLabel) 
     }
 }
 
-/// Rewrite diffy's `ours`/`original`/`theirs` marker labels into confed's.
 fn relabel(text: &str, remote: &RemoteLabel) -> String {
     let remote_label = remote.render();
     let mut out = String::with_capacity(text.len());
@@ -107,17 +110,18 @@ fn relabel(text: &str, remote: &RemoteLabel) -> String {
     out
 }
 
-/// Does this text still contain unresolved conflict markers?
+/// Whether any line of this text starts like a conflict marker.
+#[must_use]
 pub fn has_conflict_markers(text: &str) -> bool {
     text.lines()
         .any(|l| l.starts_with("<<<<<<<") || l.starts_with(">>>>>>>") || l.starts_with("|||||||"))
 }
 
-/// Does this text hold a whole conflict hunk as `merge_bodies` writes one —
-/// a `<<<<<<< local` line, then `=======`, then `>>>>>>> remote`?
+/// Whether this text holds a whole conflict as [`merge_bodies`] writes one.
 ///
-/// Stricter than [`has_conflict_markers`]: a stray `<<<<<<<` in prose is not
-/// enough, so a page that only quotes a marker is not refused.
+/// Stricter than [`has_conflict_markers`]: a page that only quotes a marker does not
+/// count.
+#[must_use]
 pub fn has_conflict_hunk(text: &str) -> bool {
     let mut stage = 0;
     for line in text.lines() {
@@ -131,7 +135,8 @@ pub fn has_conflict_hunk(text: &str) -> bool {
     false
 }
 
-/// Lines that still carry conflict markers, for error messages.
+/// The numbers, from 1, of the lines that carry conflict markers, for error messages.
+#[must_use]
 pub fn conflict_marker_lines(text: &str) -> Vec<usize> {
     text.lines()
         .enumerate()
@@ -144,6 +149,7 @@ pub fn conflict_marker_lines(text: &str) -> Vec<usize> {
 
 /// Three-way set merge for labels: additions from both sides are kept,
 /// deletions from either side are honored.
+#[must_use]
 pub fn merge_labels(base: &[String], ours: &[String], theirs: &[String]) -> Vec<String> {
     let base_set: BTreeSet<&String> = base.iter().collect();
     let ours_set: BTreeSet<&String> = ours.iter().collect();
@@ -165,14 +171,21 @@ pub fn merge_labels(base: &[String], ours: &[String], theirs: &[String]) -> Vec<
     result.into_iter().collect()
 }
 
-/// Merging a single value (title, parent): whichever side changed wins; if both
-/// changed to different values it is a conflict.
+/// The result of merging one value, such as a title or a parent.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ScalarMerge<T> {
+    /// The value to use: at most one side changed it, or both agree.
     Value(T),
-    Conflict { ours: T, theirs: T },
+    /// Both sides changed it, to different values.
+    Conflict {
+        /// The local value.
+        ours: T,
+        /// The server's value.
+        theirs: T,
+    },
 }
 
+/// Merge one value: whichever side changed it wins.
 pub fn merge_scalar<T: Clone + PartialEq>(base: &T, ours: &T, theirs: &T) -> ScalarMerge<T> {
     if ours == theirs {
         return ScalarMerge::Value(ours.clone());
@@ -249,7 +262,6 @@ mod tests {
             merge_bodies(base, "c\n", base, &label()),
             MergeOutcome::Clean("c\n".into())
         );
-        // Both sides made the same edit.
         assert_eq!(
             merge_bodies(base, "d\n", "d\n", &label()),
             MergeOutcome::Clean("d\n".into())
@@ -266,20 +278,19 @@ mod tests {
         assert!(!has_conflict_hunk(
             ">>>>>>> remote\n=======\n<<<<<<< local\n"
         ));
-        assert!(conflict_marker_lines("normal\n").is_empty());
-        // A line that merely mentions arrows is not a marker.
+        assert_eq!(conflict_marker_lines("normal\n"), [] as [usize; 0]);
         assert!(!has_conflict_markers("a --> b\n"));
     }
 
     #[test]
     fn labels_merge_as_a_three_way_set() {
         let base = vec!["hr".to_string(), "draft".to_string()];
-        let ours = vec!["hr".to_string(), "onboarding".to_string()]; // -draft +onboarding
+        let ours = vec!["hr".to_string(), "onboarding".to_string()];
         let theirs = vec![
             "hr".to_string(),
             "draft".to_string(),
             "reviewed".to_string(),
-        ]; // +reviewed
+        ];
 
         let merged = merge_labels(&base, &ours, &theirs);
         assert_eq!(merged, vec!["hr", "onboarding", "reviewed"]);
@@ -290,7 +301,6 @@ mod tests {
         let base = vec!["a".to_string(), "b".to_string()];
         assert_eq!(merge_labels(&base, &["a".to_string()], &base), vec!["a"]);
         assert_eq!(merge_labels(&base, &base, &["b".to_string()]), vec!["b"]);
-        // Both removed the same label.
         assert_eq!(merge_labels(&base, &["a".into()], &["a".into()]), vec!["a"]);
     }
 

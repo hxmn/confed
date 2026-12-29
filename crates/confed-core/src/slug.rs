@@ -5,28 +5,28 @@
 use std::collections::HashMap;
 use unicode_normalization::UnicodeNormalization;
 
-/// Longest slug in bytes. Keeps full paths comfortably inside the ~255-byte
-/// component limit on every filesystem confed targets, with room for the
-/// collision suffix and the `.md` extension.
+/// The longest slug in bytes. Leaves room for the collision suffix and `.md` under the
+/// 255 bytes a file name may have.
 pub const MAX_SLUG_BYTES: usize = 120;
 
 const ILLEGAL: &[char] = &['/', '\\', ':', '*', '?', '"', '<', '>', '|'];
 
-/// Names Windows refuses regardless of extension.
+// Windows refuses these names (SPEC-0005#s11)
 const RESERVED: &[&str] = &[
     "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
     "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 
 /// Turn a page title into a filesystem-safe component (no extension).
+/// Characters a file name cannot have become dashes, whitespace collapses, and a title
+/// with nothing left becomes `untitled`.
+#[must_use]
 pub fn slugify(title: &str) -> String {
     let normalized: String = title.nfc().collect();
 
     let mut out = String::with_capacity(normalized.len());
     let mut pending_space = false;
     for ch in normalized.chars() {
-        // Whitespace is tested first: newlines and tabs are also control
-        // characters, and they should collapse into a space rather than a dash.
         let mapped = if ch.is_whitespace() {
             pending_space = true;
             continue;
@@ -42,8 +42,7 @@ pub fn slugify(title: &str) -> String {
         out.push(mapped);
     }
 
-    // A leading dot would hide the file (and collide with the sidecar convention);
-    // trailing dots and spaces are invalid on Windows.
+    // a leading dot hides the file; Windows refuses trailing dots and spaces (SPEC-0005#s11)
     let mut slug = out.trim().trim_start_matches('.').trim().to_string();
     while slug.ends_with('.') || slug.ends_with(' ') {
         slug.pop();
@@ -54,8 +53,7 @@ pub fn slugify(title: &str) -> String {
     if slug.is_empty() {
         return "untitled".to_string();
     }
-    // Windows reserves a device name with any extension too: `CON.txt` is
-    // the console as much as `CON` is.
+    // Windows reserves a device name with any extension too (SPEC-0005#s11)
     let (stem, rest) = slug.split_at(slug.find('.').unwrap_or(slug.len()));
     if RESERVED
         .iter()
@@ -66,20 +64,19 @@ pub fn slugify(title: &str) -> String {
     slug
 }
 
-/// Truncate at a UTF-8 character boundary.
 fn truncate_bytes(s: &str, max: usize) -> &str {
     if s.len() <= max {
         return s;
     }
-    let mut end = max;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
+    (0..=max)
+        .rev()
+        .find_map(|end| s.get(..end))
+        .unwrap_or_default()
 }
 
-/// Disambiguate two sibling pages whose titles slug to the same string.
-/// Deterministic in the page id, so it survives re-pulls.
+/// Tell apart two sibling pages whose titles make the same slug. The same page id
+/// always gives the same name.
+#[must_use]
 pub fn disambiguate(slug: &str, page_id: &str) -> String {
     let tail: String = page_id
         .chars()
@@ -93,18 +90,16 @@ pub fn disambiguate(slug: &str, page_id: &str) -> String {
     format!("{}~{}", truncate_bytes(slug, room).trim_end(), tail)
 }
 
-/// Assigns collision-free slugs to a set of siblings.
-///
-/// The first page (in the caller's order — confed uses server position, then
-/// title, then id) keeps the plain slug; later ones get the `~id` suffix.
+/// Assigns names to a set of siblings so that none collide. The first page to ask keeps
+/// the plain slug; a later one gets a `~id` suffix.
 #[derive(Debug, Default)]
 pub struct SlugAllocator {
-    /// Lowercased slug → page id that owns it. Case-insensitive because macOS
-    /// and Windows filesystems are.
     taken: HashMap<String, String>,
 }
 
 impl SlugAllocator {
+    /// An allocator with every name free.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -134,24 +129,21 @@ impl SlugAllocator {
     }
 }
 
-/// Two names are the same file where they would be on some file system
-/// confed runs on: case-insensitively (macOS, Windows), and in either Unicode
-/// normalization (macOS stores names decomposed).
+// names differing only in case or normalization can be one file (SPEC-0005#s12)
 fn fs_key(slug: &str) -> String {
     use unicode_normalization::UnicodeNormalization;
     slug.nfc().collect::<String>().to_lowercase()
 }
 
-/// The hidden sidecar directory that holds a page's attachments and comments:
-/// `Onboarding.md` → `.Onboarding`.
+/// The hidden directory that holds a page's attachments and comments: `Onboarding`
+/// becomes `.Onboarding`.
+#[must_use]
 pub fn sidecar_dir_name(slug: &str) -> String {
     format!(".{slug}")
 }
 
-/// Build the Markdown path for a page from its ancestors' slugs.
-///
-/// `ancestors` runs root-first and excludes the page itself. A page's children
-/// live in a directory named after its slug, next to its `.md` file.
+/// The path of a page's Markdown file, from its ancestors' slugs, root first and
+/// without the page itself. Children live in a directory named after the parent's slug.
 pub fn page_path(ancestors: &[String], slug: &str) -> String {
     let mut parts: Vec<&str> = ancestors.iter().map(String::as_str).collect();
     let file = format!("{slug}.md");
@@ -183,7 +175,6 @@ mod tests {
         assert_eq!(slugify("trailing dots..."), "trailing dots");
         assert_eq!(slugify("trailing space "), "trailing space");
         assert_eq!(slugify("CON"), "CON-page");
-        // …with any extension, too.
         assert_eq!(slugify("CON.txt"), "CON-page.txt");
         assert_eq!(slugify("aux.tar.gz"), "aux-page.tar.gz");
         assert_eq!(slugify("Com1.md"), "Com1-page.md");
@@ -217,7 +208,6 @@ mod tests {
         let mut alloc = SlugAllocator::new();
         assert_eq!(alloc.allocate("Plan", "163841"), "Plan");
         assert_eq!(alloc.allocate("Plan", "163842"), "Plan~163842");
-        // Same page asking again keeps its name.
         assert_eq!(alloc.allocate("Plan", "163841"), "Plan");
 
         let mut again = SlugAllocator::new();

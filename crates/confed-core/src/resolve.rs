@@ -21,13 +21,14 @@ use crate::workspace::Workspace;
 /// >>>>>>> remote (v9)
 /// ```
 ///
-/// Each side keeps its line terminators, so the pieces concatenate back into
-/// the file byte for byte.
+/// Each side keeps its line endings.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ConflictHunk {
+    /// The local side.
     pub ours: String,
-    /// Empty unless the merge used the diff3 style (confed always does).
+    /// The text both sides started from; empty when the markers have no base section.
     pub base: String,
+    /// The server's side.
     pub theirs: String,
     /// Text after `>>>>>>> `, e.g. `remote (v9, edited by Ada)`.
     pub label: String,
@@ -36,15 +37,17 @@ pub struct ConflictHunk {
 /// A file split into plain text and conflict blocks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Segment {
+    /// Text outside any conflict.
     Text(String),
+    /// One conflict to choose a side of.
     Conflict(ConflictHunk),
 }
 
 /// Split a merged file into text and conflict blocks.
 ///
-/// Unterminated blocks (a `<<<<<<<` with no `>>>>>>>`) are still returned as a
-/// conflict, so the resolver shows something rather than silently dropping the
-/// tail of the file.
+/// A block with no closing marker is still returned as a conflict, so nothing of the
+/// file is lost.
+#[must_use]
 pub fn split_conflicts(content: &str) -> Vec<Segment> {
     #[derive(PartialEq)]
     enum Section {
@@ -100,7 +103,8 @@ pub fn split_conflicts(content: &str) -> Vec<Segment> {
     segments
 }
 
-/// Keep one side of every conflict block and drop the markers.
+/// Keep one side of every conflict, the local one when `ours`, and drop the markers.
+#[must_use]
 pub fn take_side(content: &str, ours: bool) -> String {
     let mut out = String::with_capacity(content.len());
     for segment in split_conflicts(content) {
@@ -114,9 +118,15 @@ pub fn take_side(content: &str, ours: bool) -> String {
 
 /// Write a resolved page and clear its conflicted state.
 ///
-/// Returns the lines that still carry conflict markers; when that list is not
-/// empty nothing is written and the page stays conflicted. The TUI resolver and
-/// `confed resolve` both go through here so they agree on what "resolved" means.
+/// Returns the lines that still carry conflict markers: when there are any, nothing is
+/// written and the page stays conflicted. The resolved text counts as a local edit,
+/// still to be pushed.
+///
+/// # Errors
+///
+/// Fails when `resolved` is not a valid page, when the workspace is locked, when the
+/// page or its file changed since the caller read `original`, or when the file or the
+/// database cannot be written.
 pub fn finish_resolution(
     ws: &mut Workspace,
     record: &PageRecord,
@@ -127,14 +137,10 @@ pub fn finish_resolution(
     if !markers.is_empty() {
         return Ok(markers);
     }
-    // Still a valid page, before anything is written.
     crate::frontmatter::parse(resolved, &record.local_path)?;
 
     let _lock = ws.lock()?;
-    // What the caller read came before the lock: another confed may have
-    // pulled or pushed this page since. Writing the resolution over that, or
-    // the old record back, would undo it — so both are read again here, and
-    // a page that moved on is refused rather than resolved.
+    // another confed may have pulled or pushed the page before the lock (ADR-0021#d60)
     let changed = || {
         ConfedError::state_with_hint(
             format!("{} changed since it was read", record.local_path),
@@ -161,11 +167,7 @@ pub fn finish_resolution(
         write_atomic(&path, resolved)?;
     }
 
-    // Only the conflicted state changes. `markdown_hash` stays pointing at
-    // what the last sync wrote: the resolved text is a local edit on top of
-    // it, so `status` says "modified" and `push` has something to send.
-    // Adopting the resolved hash here would mark the page clean and silently
-    // strand the merge on disk.
+    // `markdown_hash` stays, so the resolution shows as an edit to push (ADR-0021#d61)
     ws.atomically(|ws| {
         ws.state()
             .set_sync_state(&record.page_id, SyncState::Clean)?;
@@ -177,8 +179,7 @@ pub fn finish_resolution(
             "ok",
             None,
         )?;
-        // A conflicted file carried no inline comment marks; now that the
-        // hunks are gone they can be placed again.
+        // a conflicted file carries no marks, so they are placed again now (ADR-0017 §5)
         crate::sync::sync_marks(ws, &record.page_id, &record.local_path)
     })?;
     Ok(Vec::new())
@@ -220,7 +221,6 @@ mod tests {
         assert_eq!(split_conflicts(plain), [Segment::Text(plain.into())]);
     }
 
-    /// A page file with one conflict in its body, as `pull` leaves it.
     fn merged_page() -> String {
         use crate::frontmatter::{Frontmatter, Managed, MarkdownFile};
         let mut managed = Managed::new("1", "DOCS", 2);
@@ -231,7 +231,7 @@ mod tests {
                 labels: Vec::new(),
                 parent_id: None,
                 managed: Some(managed),
-                extra: Default::default(),
+                extra: serde_norway::Mapping::default(),
             },
             "<<<<<<< local\nours\n||||||| base\nbase\n=======\ntheirs\n>>>>>>> remote (v2)\n",
         )
@@ -271,15 +271,11 @@ mod tests {
         (dir, ws, record, page)
     }
 
-    /// A pull or push by another confed between reading the page and
-    /// resolving it is not undone: the resolution is refused, and neither the
-    /// file nor the newer record is touched.
     #[test]
     fn a_page_that_moved_on_since_it_was_read_is_not_resolved() {
         let (dir, mut ws, record, page) = conflicted_workspace();
         let resolved = take_side(&page, true);
 
-        // Another process advances the base meanwhile.
         let mut newer = record.clone();
         newer.version = 3;
         newer.storage_hash = "sh3".into();
@@ -299,7 +295,6 @@ mod tests {
             page
         );
 
-        // Or rewrites the file.
         ws.state().upsert_page(&record).unwrap();
         std::fs::write(dir.path().join("Runbook.md"), "rewritten").unwrap();
         let err = finish_resolution(&mut ws, &record, &page, &resolved).unwrap_err();
@@ -317,15 +312,13 @@ mod tests {
         );
     }
 
-    /// Resolving clears the conflict, but the merge result is a local edit that
-    /// still has to reach the server — the page must not come back "clean".
     #[test]
     fn a_resolved_page_stays_pushable() {
         let (_dir, mut ws, record, page) = conflicted_workspace();
         let resolved = take_side(&page, true);
 
         let markers = finish_resolution(&mut ws, &record, &page, &resolved).unwrap();
-        assert!(markers.is_empty());
+        assert_eq!(markers, [] as [usize; 0]);
 
         let stored = ws.state().get_page("1").unwrap().unwrap();
         assert_eq!(stored.sync_state, SyncState::Clean);
@@ -392,7 +385,6 @@ mod tests {
         assert_eq!(hunks[1].label, "remote (v2)");
     }
 
-    /// An empty side is common: one party deleted the lines the other edited.
     #[test]
     fn empty_sides_survive_the_round_trip() {
         let text = "<<<<<<< local\n||||||| base\nold\n=======\nnew\n>>>>>>> remote (v3)\n";
@@ -400,7 +392,7 @@ mod tests {
         let Segment::Conflict(hunk) = &segments[0] else {
             panic!("expected a conflict")
         };
-        assert!(hunk.ours.is_empty());
+        assert_eq!(hunk.ours, "");
         assert_eq!(hunk.theirs, "new\n");
         assert_eq!(take_side(text, true), "");
         assert_eq!(take_side(text, false), "new\n");

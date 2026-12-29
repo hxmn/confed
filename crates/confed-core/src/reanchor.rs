@@ -1,39 +1,26 @@
 //! Re-anchoring inline comments after the page text has been edited.
 //!
-//! confed stores inline comments in a sidecar rather than as invisible markers
-//! in the body (see docs/design/03-conversion-and-conflicts.md §4), which means
-//! an anchor has to be *found* again each time the body changes. The rules, in
-//! order, are deliberately conservative: it is far better to mark a comment
-//! orphaned than to attach it to the wrong sentence.
-//!
-//! 1. The anchor text with its original surrounding context, matched exactly.
-//! 2. The anchor text alone, if it occurs exactly once.
-//! 3. The anchor text occurring several times — pick the occurrence whose
-//!    context matches best, and only if one clearly wins.
-//! 4. A fuzzy window match above a high similarity threshold.
-//! 5. Otherwise: orphaned. Never guessed at, and never deleted server-side.
+//! Inline comments sit in a sidecar, not as markers in the body, so an anchor has to be
+//! found again whenever the body changes (ADR-0016 §4). A comment whose place is not
+//! certain is marked orphaned, never attached to the wrong sentence and never deleted
+//! on the server.
 
 use std::collections::HashMap;
 
 use confed_api::InlineAnchor;
 
-/// How much of the surrounding text is kept as context.
 const CONTEXT_CHARS: usize = 32;
 
-/// Minimum similarity for a fuzzy match. High on purpose: a wrong anchor is
-/// worse than an orphaned one.
+// high on purpose, a wrong anchor is worse than an orphaned one (ADR-0016 §4)
 const FUZZY_THRESHOLD: f64 = 0.75;
 
-/// A fuzzy match only wins if it beats the runner-up by this margin, so
-/// repeated boilerplate does not get anchored arbitrarily.
+// keeps repeated boilerplate from being anchored arbitrarily (ADR-0016 §4)
 const AMBIGUITY_MARGIN: f64 = 0.05;
 
-/// When fewer occurrences of an anchor's text are left than there were, the
-/// one it was on may be among those deleted: an occurrence that is left only
-/// counts as its own if the text around it is at least this much like the
-/// recorded context.
+// how alike the surroundings must be once some occurrences are gone (ADR-0021#d68)
 const LOST_OCCURRENCE_CONTEXT: f64 = 0.5;
 
+/// How an anchor was found again, from the surest to none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MatchKind {
     /// Text and context both matched exactly.
@@ -48,27 +35,33 @@ pub enum MatchKind {
     Orphaned,
 }
 
+/// An anchor after a search for it in a body.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reanchored {
+    /// The anchor, with context from the new body when it was found and marked
+    /// `orphaned` when not.
     pub anchor: InlineAnchor,
+    /// How it was found.
     pub kind: MatchKind,
     /// Byte offset of the anchor text in the body, when it was found.
     pub offset: Option<usize>,
 }
 
 impl Reanchored {
+    /// Whether the comment has lost its place.
+    #[must_use]
     pub fn is_orphaned(&self) -> bool {
         self.kind == MatchKind::Orphaned
     }
 }
 
 /// Locate `anchor` in `body` and return it with refreshed context.
+#[must_use]
 pub fn reanchor(anchor: &InlineAnchor, body: &str) -> Reanchored {
     if anchor.text.is_empty() {
         return orphan(anchor);
     }
 
-    // 1. Text plus its recorded context, exactly as it was.
     let with_context = format!(
         "{}{}{}",
         anchor.context_before, anchor.text, anchor.context_after
@@ -81,43 +74,33 @@ pub fn reanchor(anchor: &InlineAnchor, body: &str) -> Reanchored {
     }
 
     let occurrences: Vec<usize> = body.match_indices(&anchor.text).map(|(i, _)| i).collect();
-    // The text was one of several, and some are gone: the one the comment
-    // was on may be among them, and is never swapped for another.
+    // the comment's own occurrence may be among those deleted (ADR-0021#d68)
     let some_gone = anchor
         .match_count
         .is_some_and(|was| occurrences.len() < was);
 
-    // 2. Exactly one occurrence: unambiguous — unless it is all that is left
-    //    of several and its surroundings say it is another one.
-    if occurrences.len() == 1 {
-        if some_gone && context_similarity(anchor, body, occurrences[0]) < LOST_OCCURRENCE_CONTEXT {
+    if let [only] = occurrences[..] {
+        if some_gone && context_similarity(anchor, body, only) < LOST_OCCURRENCE_CONTEXT {
             return orphan(anchor);
         }
-        return found(anchor, body, occurrences[0], MatchKind::Unique);
+        return found(anchor, body, only, MatchKind::Unique);
     }
 
-    // 3. Several occurrences: let the surrounding text decide, but only if one
-    //    candidate is clearly better than the rest.
-    if occurrences.len() > 1 {
-        let mut scored: Vec<(usize, f64)> = occurrences
-            .iter()
-            .map(|&offset| (offset, context_similarity(anchor, body, offset)))
-            .collect();
-        scored.sort_by(|a, b| b.1.total_cmp(&a.1));
-
-        let (best_offset, best_score) = scored[0];
-        let runner_up = scored[1].1;
+    let mut scored: Vec<(usize, f64)> = occurrences
+        .iter()
+        .map(|&offset| (offset, context_similarity(anchor, body, offset)))
+        .collect();
+    scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+    if let [(best_offset, best_score), (_, runner_up), ..] = scored[..] {
         if some_gone && best_score < LOST_OCCURRENCE_CONTEXT {
             return orphan(anchor);
         }
         if best_score > runner_up + AMBIGUITY_MARGIN {
             return found(anchor, body, best_offset, MatchKind::ByContext);
         }
-        // Equally plausible everywhere — refuse to guess.
         return orphan(anchor);
     }
 
-    // 4. The text itself changed: look for something close enough.
     if let Some((offset, score)) = best_fuzzy_window(&anchor.text, body) {
         if score >= FUZZY_THRESHOLD {
             return found(anchor, body, offset, MatchKind::Fuzzy);
@@ -127,12 +110,10 @@ pub fn reanchor(anchor: &InlineAnchor, body: &str) -> Reanchored {
     orphan(anchor)
 }
 
-/// [`reanchor`] for an anchor taken from `base`, the body it was on. When
-/// fewer occurrences of its text are left in `body` than `base` had, the one
-/// found is the anchor's only if the line the anchor was on is still there,
-/// as the line it is on: a diff of the two bodies says where each line went.
-/// Two alike paragraphs share most of their context, so looking like the
-/// anchor's surroundings is not enough — the one left may be the other.
+/// [`reanchor`] for an anchor taken from `base`, the body it was on. Use it when `base`
+/// is at hand: of several alike passages, some deleted, it tells whether the one left
+/// is the anchor's own.
+#[must_use]
 pub fn reanchor_from(anchor: &InlineAnchor, base: &str, body: &str) -> Reanchored {
     let found = reanchor(anchor, body);
     let (Some(offset), Some(mine)) = (found.offset, anchor.match_index) else {
@@ -145,8 +126,10 @@ pub fn reanchor_from(anchor: &InlineAnchor, base: &str, body: &str) -> Reanchore
     let Some(&at) = was.get(mine) else {
         return orphan(anchor);
     };
-    let line_of = |text: &str, offset: usize| text[..offset].matches('\n').count();
+    let line_of =
+        |text: &str, offset: usize| text.get(..offset).map_or(0, |t| t.matches('\n').count());
     let (base_line, body_line) = (line_of(base, at), line_of(body, offset));
+    // a diff says where the anchor's line went; alike context is not enough (ADR-0021#d68)
     let diff = similar::TextDiff::from_lines(base, body);
     for op in diff.ops() {
         match *op {
@@ -178,10 +161,11 @@ pub fn reanchor_from(anchor: &InlineAnchor, base: &str, body: &str) -> Reanchore
     found
 }
 
-/// The anchor for the span `body[start..end]`, with fresh context — what a
-/// mark found in the file says about where its comment sits.
+/// The anchor for the bytes `start..end` of `body`, with the context around them. Use
+/// it for a mark found in a page file. A range outside `body` gives an empty text.
+#[must_use]
 pub fn anchor_at(body: &str, start: usize, end: usize, marker_ref: Option<String>) -> InlineAnchor {
-    let text = &body[start..end];
+    let text = body.get(start..end).unwrap_or_default();
     let (match_index, match_count) = occurrence(body, text, start);
     InlineAnchor {
         text: text.to_string(),
@@ -194,7 +178,6 @@ pub fn anchor_at(body: &str, start: usize, end: usize, marker_ref: Option<String
     }
 }
 
-/// Which occurrence of `text` the one at `start` is, and how many there are.
 fn occurrence(body: &str, text: &str, start: usize) -> (Option<usize>, Option<usize>) {
     if text.is_empty() {
         return (None, None);
@@ -207,7 +190,8 @@ fn occurrence(body: &str, text: &str, start: usize) -> (Option<usize>, Option<us
     (Some(index.min(count.saturating_sub(1))), Some(count))
 }
 
-/// Re-anchor a batch, reporting how many ended up orphaned.
+/// [`reanchor`] for each of `anchors`, in the same order.
+#[must_use]
 pub fn reanchor_all(anchors: &[InlineAnchor], body: &str) -> Vec<Reanchored> {
     anchors.iter().map(|a| reanchor(a, body)).collect()
 }
@@ -241,20 +225,16 @@ fn orphan(anchor: &InlineAnchor) -> Reanchored {
     }
 }
 
-/// How well the text around `offset` matches the anchor's recorded context.
 fn context_similarity(anchor: &InlineAnchor, body: &str, offset: usize) -> f64 {
     let before = take_before(body, offset);
     let after = take_after(body, offset + anchor.text.len());
-    (similarity(&anchor.context_before, &before) + similarity(&anchor.context_after, &after)) / 2.0
+    f64::midpoint(
+        similarity(&anchor.context_before, &before),
+        similarity(&anchor.context_after, &after),
+    )
 }
 
-/// Best approximate match for `needle`, scanning windows of the body.
-///
-/// Several window widths are tried, because the common edit is a few words
-/// inserted into or removed from the anchored span: a window fixed at the
-/// original length can never score well against "first week *onboarding*
-/// checklist". Windows start at character boundaries and are stepped coarsely —
-/// this is a best-effort fallback, not a search engine.
+// several widths, since words are often added or removed inside an anchor (ADR-0021#d69)
 fn best_fuzzy_window(needle: &str, body: &str) -> Option<(usize, f64)> {
     if body.is_empty() {
         return None;
@@ -275,10 +255,7 @@ fn best_fuzzy_window(needle: &str, body: &str) -> Option<(usize, f64)> {
     .map(|w| w.max(1))
     .collect();
 
-    // Candidate starts: a coarse sweep, plus every place the anchor's opening
-    // words still appear. Alignment matters more than density — a window that
-    // begins a few characters early carries junk that drags the score below the
-    // threshold even when the rest matches well.
+    // a window aligned with the anchor's first words scores best (ADR-0021#d69)
     let step = (needle_len / 4).max(1);
     let mut starts: Vec<usize> = (0..chars.len()).step_by(step).collect();
     for lead in leading_words(needle) {
@@ -290,15 +267,12 @@ fn best_fuzzy_window(needle: &str, body: &str) -> Option<(usize, f64)> {
     starts.sort_unstable();
     starts.dedup();
 
-    // Every width from one start is a prefix of the widest window, so a single
-    // pass over that window scores them all — at the cost of reading it once,
-    // rather than diffing each window from scratch.
     let lcs = Lcs::new(needle);
     let mut best: Option<(usize, f64)> = None;
     for start in starts {
-        if start >= chars.len() {
+        let Some(&(offset, _)) = chars.get(start) else {
             continue;
-        }
+        };
         let mut scan = lcs.scan();
         let mut read = start;
         for &width in &widths {
@@ -310,19 +284,15 @@ fn best_fuzzy_window(needle: &str, body: &str) -> Option<(usize, f64)> {
 
             let score = ratio(lcs.length(&scan), needle_len, end_index - start);
             if best.is_none_or(|(_, b)| score > b) {
-                best = Some((chars[start].0, score));
+                best = Some((offset, score));
             }
         }
     }
     best
 }
 
-/// The length of the longest common subsequence of a fixed pattern and a text
-/// read one character at a time, so that every prefix of the text is measured
-/// in a single pass: the bit-parallel form of Hyyrö (2004), one bit per pattern
-/// character.
+// bit-parallel, so one pass scores every prefix of the text (ADR-0021#d70)
 struct Lcs {
-    /// For each character, the pattern positions it occupies.
     masks: HashMap<char, Vec<u64>>,
     words: usize,
     len: usize,
@@ -334,20 +304,19 @@ impl Lcs {
         let words = len.div_ceil(64).max(1);
         let mut masks: HashMap<char, Vec<u64>> = HashMap::new();
         for (i, c) in pattern.chars().enumerate() {
-            masks.entry(c).or_insert_with(|| vec![0; words])[i / 64] |= 1 << (i % 64);
+            let mask = masks.entry(c).or_insert_with(|| vec![0; words]);
+            if let Some(word) = mask.get_mut(i / 64) {
+                *word |= 1 << (i % 64);
+            }
         }
         Lcs { masks, words, len }
     }
 
-    /// The state before any text has been read.
     fn scan(&self) -> Vec<u64> {
         vec![!0; self.words]
     }
 
-    /// Read one more character of the text: `V' = (V + (V & M)) | (V & !M)`,
-    /// added across the words with carry.
     fn push(&self, scan: &mut [u64], c: char) {
-        // A character the pattern lacks leaves the state as it is.
         let Some(mask) = self.masks.get(&c) else {
             return;
         };
@@ -360,8 +329,6 @@ impl Lcs {
         }
     }
 
-    /// The LCS of the pattern and the text read so far: the zero bits among
-    /// the pattern's positions.
     fn length(&self, scan: &[u64]) -> usize {
         let ones: usize = scan
             .iter()
@@ -376,8 +343,10 @@ impl Lcs {
     }
 }
 
-/// The similarity of two texts of `a` and `b` characters sharing a common
-/// subsequence of `common`, as `similarity` measures it.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a page is far shorter than 2^52 characters"
+)]
 fn ratio(common: usize, a: usize, b: usize) -> f64 {
     match (a, b) {
         (0, 0) => 1.0,
@@ -386,15 +355,13 @@ fn ratio(common: usize, a: usize, b: usize) -> f64 {
     }
 }
 
-/// The first word and first two words of the anchor, when they are long enough
-/// to be worth searching for.
 fn leading_words(needle: &str) -> Vec<String> {
     let words: Vec<&str> = needle.split_whitespace().collect();
     let mut out = Vec::new();
     if let Some(first) = words.first().filter(|w| w.chars().count() >= 3) {
         out.push((*first).to_string());
-        if words.len() > 1 {
-            out.push(format!("{first} {}", words[1]));
+        if let Some(second) = words.get(1) {
+            out.push(format!("{first} {second}"));
         }
     }
     out
@@ -404,7 +371,6 @@ fn char_index(chars: &[(usize, char)], byte_offset: usize) -> usize {
     chars.partition_point(|(i, _)| *i < byte_offset)
 }
 
-/// Character-level similarity in `[0, 1]`.
 fn similarity(a: &str, b: &str) -> f64 {
     if a.is_empty() && b.is_empty() {
         return 1.0;
@@ -412,13 +378,13 @@ fn similarity(a: &str, b: &str) -> f64 {
     if a.is_empty() || b.is_empty() {
         return 0.0;
     }
-    similar::TextDiff::from_chars(a, b).ratio() as f64
+    f64::from(similar::TextDiff::from_chars(a, b).ratio())
 }
 
 fn take_before(body: &str, offset: usize) -> String {
     let start = floor_boundary(body, offset.saturating_sub(CONTEXT_CHARS * 4));
-    let slice = &body[start..offset.min(body.len())];
-    slice
+    body.get(start..offset.min(body.len()))
+        .unwrap_or_default()
         .chars()
         .rev()
         .take(CONTEXT_CHARS)
@@ -433,7 +399,11 @@ fn take_after(body: &str, offset: usize) -> String {
         return String::new();
     }
     let start = ceil_boundary(body, offset);
-    body[start..].chars().take(CONTEXT_CHARS).collect()
+    body.get(start..)
+        .unwrap_or_default()
+        .chars()
+        .take(CONTEXT_CHARS)
+        .collect()
 }
 
 fn floor_boundary(text: &str, mut index: usize) -> usize {
@@ -491,7 +461,6 @@ mod tests {
 
         assert_eq!(result.kind, MatchKind::Unique);
         assert!(!result.is_orphaned());
-        // The context is refreshed so the next edit has better information.
         assert!(result.anchor.context_before.contains("lead-in"));
     }
 
@@ -506,12 +475,9 @@ mod tests {
         assert_eq!(result.kind, MatchKind::Orphaned);
         assert!(result.anchor.orphaned);
         assert_eq!(result.offset, None);
-        // The original anchor text is preserved so a human can still find it.
         assert_eq!(result.anchor.text, "quarterly revenue projections");
     }
 
-    /// A comment on the second of two occurrences whose sentence was deleted
-    /// is orphaned — never moved onto the occurrence that is left.
     #[test]
     fn the_commented_occurrence_deleted_orphans_the_comment() {
         let before = "Alpha beta Gamma delta one.\n\nThen later on, Gamma delta two.";
@@ -523,8 +489,6 @@ mod tests {
         let result = reanchor(&stored, after);
         assert_eq!(result.kind, MatchKind::Orphaned, "{result:?}");
 
-        // The other occurrence deleted instead: the comment's own is left, and
-        // its context says so.
         let after = "Then later on, Gamma delta two.";
         let result = reanchor(&stored, after);
         assert!(!result.is_orphaned(), "{result:?}");
@@ -534,7 +498,6 @@ mod tests {
             (Some(0), Some(1))
         );
 
-        // One of three gone: the two left are not a pick between them.
         let x = "In the first chapter we meet Gamma delta and friends.";
         let y = "Somewhere in the middle part, Gamma delta returns home.";
         let z = "At the very end of the story, Gamma delta waves goodbye.";
@@ -559,8 +522,6 @@ mod tests {
 
     #[test]
     fn repeated_text_is_disambiguated_by_similar_context() {
-        // The context drifted (a comma became a colon), so the exact path fails
-        // and the nearby wording has to decide which occurrence is meant.
         let body = "Step one: click save.\n\nLater on, in the admin panel: click save.";
         let result = reanchor(&anchor("click save", "in the admin panel, ", ""), body);
 
@@ -610,8 +571,7 @@ mod tests {
 
         assert!(!result.is_orphaned());
         assert!(body.is_char_boundary(result.offset.unwrap()));
-        // Refreshed context must itself be valid UTF-8 slices of the body.
-        assert!(!result.anchor.context_before.is_empty());
+        assert_ne!(result.anchor.context_before, "");
     }
 
     #[test]
@@ -636,8 +596,6 @@ mod tests {
     }
 
     proptest::proptest! {
-        /// The one-pass measure scores every prefix exactly as a diff of it
-        /// does, so the fuzzy fallback finds what it found before, only faster.
         #[test]
         fn one_pass_scores_match_a_diff(
             pattern in "[abc я\u{e9}]{0,100}",
@@ -664,9 +622,6 @@ mod tests {
 
     #[test]
     fn an_anchor_that_is_gone_from_a_long_page_is_given_up_on_quickly() {
-        // Every pull re-checks every orphaned anchor, so a page with many of
-        // them must not take seconds. A diff per window took about half a
-        // second for this one.
         let words = [
             "Фраза",
             "данные",
@@ -685,9 +640,7 @@ mod tests {
         let started = std::time::Instant::now();
         assert!(reanchor(&gone, &body).is_orphaned());
         let took = started.elapsed();
-        // The regression this guards against took about 500 ms; an unoptimized
-        // build on a busy machine (the rest of the suite running beside it)
-        // can take 300, so its budget is wider.
+        // the slow version took 500 ms; a debug build on a busy machine takes 300 (ADR-0021#d70)
         let budget = if cfg!(debug_assertions) { 450 } else { 250 };
         assert!(
             took < std::time::Duration::from_millis(budget),
@@ -708,11 +661,6 @@ mod tests {
         assert_eq!(twice.kind, MatchKind::Exact);
     }
 
-    /// Of two alike paragraphs, the second is deleted: the one left is the
-    /// first, though its surroundings are much like the second's. A comment
-    /// on the second is orphaned, one on the first stays. Next to each
-    /// other, deleting either leaves the same text; the diff, as git's
-    /// would, calls the later one gone.
     #[test]
     fn the_occurrence_left_of_two_alike_is_the_one_the_diff_keeps() {
         for (base, body) in [

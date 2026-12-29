@@ -1,7 +1,5 @@
 //! Changes to a workspace that need no server: moving, renaming and removing
-//! a page's file. Each takes the workspace lock and records what it did in
-//! `.state.db`, so a push later sends it — `confed mv` and `confed rm` without
-//! `--push` are these and nothing more.
+//! a page's file. Each is recorded in `.state.db`, so a later push sends it.
 
 use crate::error::{ConfedError, Result};
 use crate::paths;
@@ -13,17 +11,28 @@ use crate::workspace::Workspace;
 /// What [`move_page`] did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalMove {
+    /// The page that moved.
     pub page_id: String,
+    /// Where its file was, relative to the workspace root.
     pub from: String,
+    /// Where its file is now.
     pub to: String,
+    /// Whether the move renamed the page.
     pub title_changed: bool,
+    /// Whether the move gave the page another parent.
     pub parent_changed: bool,
 }
 
 /// Move or rename a page's file to `destination`, a workspace-relative path
-/// (`.md` optional). Its sidecar and its children's folder follow it, and
-/// its frontmatter takes the new title and parent. The file name is the new
-/// title unless `rename_title` is false and the name is the old title's.
+/// (`.md` optional), with its sidecar and its children's folder. The frontmatter takes
+/// the new title and parent. Unless `rename_title` is set, a file name that did not
+/// change keeps the title.
+///
+/// # Errors
+///
+/// Fails when the destination is outside the workspace or taken, when the page is not
+/// known, when the workspace is locked, or when the files or the database cannot be
+/// written. A page whose sidecar or children cannot follow is put back.
 pub fn move_page(
     ws: &Workspace,
     page_id: &str,
@@ -46,8 +55,7 @@ pub fn move_page(
     };
     let old_dir = old_path.rsplit_once('/').map(|(d, _)| d.to_string());
     let parent_changed = dir != old_dir;
-    // Renaming the file renames the page; moving it under the name it has
-    // does not — that name is the title's slug, which need not be the title.
+    // a file name is the title's slug, so keeping it does not rename the page (ADR-0021#d62)
     let old_name = old_path
         .rsplit('/')
         .next()
@@ -65,9 +73,7 @@ pub fn move_page(
             std::fs::create_dir_all(parent)
                 .map_err(|e| ConfedError::io(format!("creating {}", parent.display()), e))?;
         }
-        // The page, then its sidecar and children directory. Should one of
-        // them fail to follow, what already moved goes back: a page apart
-        // from its attachments and children is worse than a move refused.
+        // a page apart from its attachments is worse than a refused move (ADR-0021#d63)
         let mut moved: Vec<(std::path::PathBuf, std::path::PathBuf)> = Vec::new();
         let steps = [
             (old_path.clone(), new_path.clone(), true),
@@ -97,7 +103,6 @@ pub fn move_page(
         }
     }
 
-    // The file's own frontmatter follows its new home.
     let content = std::fs::read_to_string(&absolute_new)
         .map_err(|e| ConfedError::io(format!("reading {new_path}"), e))?;
     let mut file = crate::frontmatter::parse(&content, &new_path)?;
@@ -116,7 +121,7 @@ pub fn move_page(
     write_atomic(&absolute_new, &file.render()?)?;
 
     let mut updated = record;
-    updated.local_path = new_path.clone();
+    updated.local_path.clone_from(&new_path);
     updated.slug = new_path
         .rsplit('/')
         .next()
@@ -134,14 +139,22 @@ pub fn move_page(
     })
 }
 
-/// The page, if it may be removed: one with child pages may not, since
-/// deleting it would orphan them on the server.
+/// The page, if it may be removed. One with child pages may not, since deleting it
+/// would orphan them on the server.
+///
+/// # Errors
+///
+/// Fails when the page is not known or has child pages.
 pub fn removable(ws: &Workspace, page_id: &str) -> Result<PageRecord> {
     Ok(removable_pages(ws, &[page_id.to_string()])?.remove(0))
 }
 
 /// The pages, if every one of them may be removed. A parent may go with its
 /// children when they all go together; a child left behind refuses it.
+///
+/// # Errors
+///
+/// Fails when a page is not known, or has a child page that is not in the list.
 pub fn removable_pages(ws: &Workspace, page_ids: &[String]) -> Result<Vec<PageRecord>> {
     let index = ws.state().page_index()?;
     let mut records = Vec::with_capacity(page_ids.len());
@@ -164,15 +177,23 @@ pub fn removable_pages(ws: &Workspace, page_ids: &[String]) -> Result<Vec<PageRe
     Ok(records)
 }
 
-/// Remove a page's file and sidecar — or, with `keep_local`, nothing on disk
-/// — leaving its base record, which is what tells the next push there is a
-/// deletion to send.
+/// Remove a page's file and sidecar; with `keep_local`, remove nothing on disk. Its base
+/// record stays: that is what tells the next push there is a deletion to send.
+///
+/// # Errors
+///
+/// Fails when the page is not known or has child pages, when the workspace is locked,
+/// or when the files cannot be removed.
 pub fn remove_page(ws: &Workspace, page_id: &str, keep_local: bool) -> Result<PageRecord> {
     Ok(remove_pages(ws, &[page_id.to_string()], keep_local)?.remove(0))
 }
 
-/// [`remove_page`] for several, all checked before any is removed: one that
-/// may not go stops the lot, rather than leaving the ones before it removed.
+/// [`remove_page`] for several. All are checked before any is removed.
+///
+/// # Errors
+///
+/// Fails when a page is not known or has a child page that is not in the list, when the
+/// workspace is locked, or when the files cannot be removed.
 pub fn remove_pages(
     ws: &Workspace,
     page_ids: &[String],
@@ -198,7 +219,6 @@ pub fn remove_pages(
                 )
             })?;
         }
-        // A folder left empty — the parent's children folder, say — goes too.
         if let Some(parent) = path.parent() {
             prune_empty_dirs(ws.root(), parent);
         }
@@ -256,7 +276,6 @@ mod tests {
         (dir, ws)
     }
 
-    /// `rm A B` where B may not go removes neither.
     #[test]
     fn removing_several_checks_them_all_first() {
         let (dir, ws) = workspace_with(&[
@@ -272,15 +291,12 @@ mod tests {
             "nothing removed"
         );
 
-        // With its child, the parent may go.
         let ids = ["1002".to_string(), "1003".to_string()];
         remove_pages(&ws, &ids, false).unwrap();
         assert!(!dir.path().join("Onboarding.md").exists());
         assert!(!dir.path().join("Onboarding/Week One.md").exists());
     }
 
-    /// Moving a file to another folder under the name it has keeps the page's
-    /// title, though the name is the title's slug, not the title.
     #[test]
     fn a_move_to_another_folder_keeps_the_title() {
         let (dir, ws) = workspace_with(&[
@@ -304,20 +320,17 @@ mod tests {
         let file = std::fs::read_to_string(dir.path().join("Archive/Q- what -x-.md")).unwrap();
         assert!(file.contains(title), "{file}");
 
-        // A new name is a new title.
         let moved = move_page(&ws, "1002", "Archive/Questions.md", false).unwrap();
         assert!(moved.title_changed);
         let file = std::fs::read_to_string(dir.path().join("Archive/Questions.md")).unwrap();
         assert!(file.contains("title: Questions"), "{file}");
     }
 
-    /// A sidecar that cannot follow its page puts the page back.
     #[test]
     fn a_move_whose_sidecar_cannot_follow_is_undone() {
         let (dir, ws) = workspace_with(&[("1001", "Team Handbook.md", None)]);
         let sidecar = dir.path().join(paths::sidecar_for("Team Handbook.md"));
         std::fs::create_dir_all(&sidecar).unwrap();
-        // The sidecar's new name is taken by a directory that is not empty.
         let blocked = dir.path().join(paths::sidecar_for("Handbook.md"));
         std::fs::create_dir_all(blocked.join("inside")).unwrap();
         let err = move_page(&ws, "1001", "Handbook.md", false).unwrap_err();
