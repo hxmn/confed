@@ -1,88 +1,108 @@
-//! API-layer errors. `confed-core` maps these onto process exit codes.
+//! Why a call to a Confluence server failed, and how an answer is classified.
 
 use thiserror::Error;
 
+/// What every call to a Confluence server returns.
 pub type ApiResult<T> = std::result::Result<T, ApiError>;
 
+/// Why a call to a Confluence server failed. Commands turn each kind into an exit code.
 #[derive(Debug, Error)]
 pub enum ApiError {
-    /// 401: the credential itself was refused.
+    /// The server refused the credential itself.
     #[error("authentication failed: {0}")]
     Auth(String),
 
-    /// 403: the credential is fine, but may not do this — a restricted page,
-    /// a missing space permission.
+    /// The credential is good, but may not do this: a restricted page, or a missing space
+    /// permission.
     #[error("permission denied: {0}")]
     Forbidden(String),
 
-    /// Transport failure, TLS problem, timeout, or retries exhausted.
-    /// `message` already names the causes, for whoever prints only it;
-    /// `source` keeps the error itself, for whoever walks the chain.
+    /// No usable answer came: a connection or TLS failure, a timeout, a gateway that could not
+    /// reach Confluence.
     #[error("network error: {message}")]
     Network {
+        /// What failed, with its causes, for a caller that prints only this.
         message: String,
+        /// The underlying error, for a caller that walks the chain.
         #[source]
         source: Option<Box<dyn std::error::Error + Send + Sync>>,
     },
 
-    /// 404 for a page/space/attachment/comment.
+    /// There is no such page, space, attachment, comment or person.
     #[error("not found: {0}")]
     NotFound(String),
 
-    /// 409 or a stale version: someone else changed the page first.
+    /// Somebody else changed the page first; a pull and a retry fix it.
     #[error("version conflict: {0}")]
     Conflict(String),
 
-    /// The connected flavor has no API for this operation.
+    /// The connected server has no API for this operation.
     #[error("unsupported on {flavor}: {operation}")]
     Unsupported {
+        /// The flavor's name, as [`Flavor::as_str`](crate::types::Flavor::as_str) gives it.
         flavor: &'static str,
+        /// What was asked for, such as "create a space".
         operation: String,
     },
 
-    /// Retries exhausted against 429.
+    /// The server still answered 429 after the retries.
     #[error("rate limited: {0}")]
     RateLimited(String),
 
-    /// The server understood the request and refused it as stated — e.g. an
-    /// inline comment whose text selection does not match the page (412).
+    /// The server understood the request and refused it as stated, such as an inline comment on
+    /// text that does not match the page.
     #[error("{0}")]
     Rejected(String),
 
-    /// The server refused to create a space, for a reason confed names.
+    /// The server refused to create a space, for a reason confed can name.
     #[error("{message}")]
     SpaceRefused {
+        /// The reason, for a caller that acts on it.
         reason: crate::types::SpaceRefusal,
+        /// The reason in words, naming the space key.
         message: String,
     },
 
-    /// Any other non-success status.
+    /// Any other failure status, or an answer that cannot be complete.
     #[error("server returned {status}: {body}")]
-    Server { status: u16, body: String },
+    Server {
+        /// The HTTP status, which is 200 for an answer that cannot be complete.
+        status: u16,
+        /// The request and the start of what the server said.
+        body: String,
+    },
 
-    /// The response did not look like what the endpoint promised.
+    /// The answer is not what the endpoint promises.
     #[error("could not parse response from {context}: {source}")]
     Decode {
+        /// The request whose answer it was.
         context: String,
+        /// Where the JSON does not fit.
         #[source]
         source: serde_json::Error,
     },
 
+    /// The address is malformed, or not one confed sends its credential to.
     #[error("invalid URL: {0}")]
     Url(String),
 
+    /// A local file could not be read or written during a transfer.
     #[error("{0}")]
     Io(#[from] std::io::Error),
 }
 
 impl ApiError {
-    /// Classify a non-success HTTP response.
+    /// The error for a failure status, judged from the status and the body the server sent.
+    /// `context` names the request in the message.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "every caller has the body and no use for it afterwards"
+    )]
+    #[must_use]
     pub fn from_status(status: u16, body: String, context: &str) -> Self {
         match status {
             401 => ApiError::Auth(format!("{context}: HTTP {status}: {}", truncate(&body))),
-            // Cloud answers a wrong or revoked API token with a 403 that says
-            // the caller cannot use Confluence at all: the credential, not a
-            // permission.
+            // Cloud says so of a revoked token, not of a permission (SPEC-0002#s2)
             403 if body.contains("caller cannot access Confluence")
                 || body.contains("not permitted to use Confluence") =>
             {
@@ -90,23 +110,18 @@ impl ApiError {
             }
             403 => ApiError::Forbidden(format!("{context}: HTTP {status}: {}", truncate(&body))),
             404 => ApiError::NotFound(format!("{context}: {}", truncate(&body))),
-            // Confluence answers some writes to deleted content with a 400 that
-            // says so, rather than a 404.
+            // A write to deleted content can be a 400, not a 404 (SPEC-0003#s2)
             400 if body.contains("content.doesnt.exist") => {
                 ApiError::NotFound(format!("{context}: {}", truncate(&body)))
             }
-            // Cloud answers an account id nobody has with a 400 too: a person
-            // not found, as a group or space would be.
+            // Cloud's answer to an account id nobody has (SPEC-0002#s3)
             400 if body.contains("User not found") || body.contains("No user found") => {
                 ApiError::NotFound(format!("{context}: {}", truncate(&body)))
             }
-            // A stale version, in the server's own words; judged from the body
-            // as it came, before it is prefixed and cut short for the message.
             409 | 400 if is_stale_version(status, &body) => {
                 ApiError::Conflict(format!("{context}: {}", truncate(&body)))
             }
-            // A gateway that still cannot reach Confluence after the retries:
-            // the network, from where confed stands, not a server answer.
+            // A gateway's answer is not Confluence's (ADR-0021#d26)
             502..=504 => ApiError::network(format!(
                 "{context}: HTTP {status} from a gateway in front of Confluence"
             )),
@@ -118,7 +133,7 @@ impl ApiError {
         }
     }
 
-    /// A network failure with nothing beneath it to keep.
+    /// A network failure with no underlying error to keep.
     pub fn network(message: impl Into<String>) -> Self {
         ApiError::Network {
             message: message.into(),
@@ -126,6 +141,7 @@ impl ApiError {
         }
     }
 
+    /// An operation that `flavor` has no API for.
     pub fn unsupported(flavor: crate::types::Flavor, operation: impl Into<String>) -> Self {
         ApiError::Unsupported {
             flavor: flavor.as_str(),
@@ -133,7 +149,8 @@ impl ApiError {
         }
     }
 
-    /// True when the failure is worth surfacing as "try again later".
+    /// Whether trying again later may help.
+    #[must_use]
     pub fn is_transient(&self) -> bool {
         matches!(self, ApiError::Network { .. } | ApiError::RateLimited(_))
     }
@@ -141,9 +158,6 @@ impl ApiError {
 
 impl From<reqwest::Error> for ApiError {
     fn from(e: reqwest::Error) -> Self {
-        // reqwest's own message is only the outermost layer ("error sending
-        // request for url …"); why — a refused certificate, a reset, a name
-        // that does not resolve — is further down the chain.
         let detail = with_causes(&e);
         let message = if e.is_timeout() {
             format!("request timed out: {detail}")
@@ -159,12 +173,9 @@ impl From<reqwest::Error> for ApiError {
     }
 }
 
-/// Whether a refused write says the version it was based on is stale — the
-/// one refusal a pull and a retry fix. A 409 always does. Some servers send
-/// a 400 instead, and then it is the server's own messages, read from its
-/// JSON error body, that say so: a 400 that merely mentions a version (a
-/// macro's, the API's) is some other refusal, and calling it a conflict
-/// would send the user to pull for nothing.
+/// Whether a refused write says that the version it was based on is stale, the one refusal that a
+/// pull and a retry fix.
+#[must_use]
 pub fn is_stale_version(status: u16, body: &str) -> bool {
     match status {
         409 => true,
@@ -173,6 +184,7 @@ pub fn is_stale_version(status: u16, body: &str) -> bool {
     }
 }
 
+// Judged by the server's messages, not by any mention of a version (ADR-0021#d27)
 fn names_stale_version(message: &str) -> bool {
     let m = message.to_ascii_lowercase();
     m.contains("version must be incremented")
@@ -180,9 +192,7 @@ fn names_stale_version(message: &str) -> bool {
         || (m.contains("version") && (m.contains("stale") || m.contains("conflict")))
 }
 
-/// The human-readable messages in a Confluence error body: `message` on Data
-/// Center, `errors[].title` and `detail` on Cloud, `message.translation`
-/// inside `data.errors[]` on both. A body that is not JSON is its own message.
+// Each flavor puts its messages in other fields (SPEC-0002#s4)
 fn error_messages(body: &str) -> Vec<String> {
     fn walk(value: &serde_json::Value, out: &mut Vec<String>) {
         match value {
@@ -211,7 +221,7 @@ fn error_messages(body: &str) -> Vec<String> {
     }
 }
 
-/// An error's message followed by each cause beneath it that adds something.
+/// An error's message, followed by each cause beneath it that adds something.
 pub fn with_causes(e: &(dyn std::error::Error + 'static)) -> String {
     let mut out = e.to_string();
     let mut cause = e.source();
@@ -226,7 +236,8 @@ pub fn with_causes(e: &(dyn std::error::Error + 'static)) -> String {
     out
 }
 
-/// Whether a network failure was the server's certificate being refused.
+/// Whether the message of a network failure says that the server's certificate was refused.
+#[must_use]
 pub fn is_certificate_error(message: &str) -> bool {
     let m = message.to_ascii_lowercase();
     m.contains("certificate") || m.contains("unknownissuer") || m.contains("unknown issuer")
@@ -244,51 +255,49 @@ fn truncate(body: &str) -> String {
     if trimmed.is_empty() {
         return "(the server sent no body)".to_string();
     }
-    // A web page — a site's own 404, a login page, a proxy's error — is
-    // never put in a message whole: its title says what it is. Often it
-    // means the address is not Confluence's (on Cloud, the `/wiki` left off).
-    let head = trimmed
-        .get(..trimmed.len().min(200))
-        .unwrap_or(trimmed)
-        .to_ascii_lowercase();
-    if head.starts_with("<!doctype html") || head.starts_with("<html") {
-        let lower = trimmed.to_ascii_lowercase();
-        let title = lower
-            .find("<title")
-            .and_then(|at| Some(at + lower[at..].find('>')? + 1))
-            .and_then(|start| Some((start, start + lower[start..].find("</title>")?)))
-            .map(|(start, end)| {
-                trimmed[start..end]
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            })
-            .filter(|t| !t.is_empty());
-        return match title {
-            Some(title) => format!(
-                "a web page (\"{title}\"), not a Confluence answer: check the base URL — on \
-                 Cloud it ends in /wiki"
-            ),
-            None => "a web page, not a Confluence answer: check the base URL — on Cloud it \
-                     ends in /wiki"
-                .to_string(),
-        };
+    if is_web_page(trimmed) {
+        return describe_web_page(trimmed);
     }
     if trimmed.len() <= MAX {
         return trimmed.to_string();
     }
-    let mut end = MAX;
-    while !trimmed.is_char_boundary(end) {
-        end -= 1;
+    let start = (0..=MAX).rev().find_map(|end| trimmed.get(..end));
+    format!("{}…", start.unwrap_or_default())
+}
+
+fn is_web_page(body: &str) -> bool {
+    let starts_with = |tag: &str| {
+        body.get(..tag.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(tag))
+    };
+    starts_with("<!doctype html") || starts_with("<html")
+}
+
+fn describe_web_page(page: &str) -> String {
+    match page_title(page) {
+        Some(title) => format!(
+            "a web page (\"{title}\"), not a Confluence answer: check the base URL — on \
+             Cloud it ends in /wiki"
+        ),
+        None => "a web page, not a Confluence answer: check the base URL — on Cloud it \
+                 ends in /wiki"
+            .to_string(),
     }
-    format!("{}…", &trimmed[..end])
+}
+
+fn page_title(page: &str) -> Option<String> {
+    let lower = page.to_ascii_lowercase();
+    let tag = lower.find("<title")?;
+    let start = tag + lower.get(tag..)?.find('>')? + 1;
+    let end = start + lower.get(start..)?.find("</title>")?;
+    let words: Vec<&str> = page.get(start..end)?.split_whitespace().collect();
+    (!words.is_empty()).then(|| words.join(" "))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A web page in an answer is named by its title, never quoted whole.
     #[test]
     fn a_web_page_is_named_by_its_title() {
         let page = "<!DOCTYPE html><html><head><title>Page not\n found | Atlassian</title>\
@@ -302,7 +311,6 @@ mod tests {
         );
     }
 
-    /// Cloud's 400s for an account id nobody has are a person not found.
     #[test]
     fn an_unknown_cloud_user_is_not_found() {
         for body in [
@@ -320,7 +328,7 @@ mod tests {
     }
 
     #[test]
-    fn status_classification() {
+    fn a_status_decides_the_kind_of_error() {
         assert!(matches!(
             ApiError::from_status(401, "no".into(), "whoami"),
             ApiError::Auth(_)
@@ -381,14 +389,11 @@ mod tests {
         ));
     }
 
-    /// What the clients see: the classification made from the body as the
-    /// server sent it, not from the message built around it.
     #[test]
     fn a_stale_version_400_is_classified_as_a_conflict() {
         let stale = r#"{"statusCode":400,"message":"Version must be incremented when updating a page. Current Version is: 5. Version in request: 5"}"#;
         let err = ApiError::from_status(400, stale.into(), "PUT rest/api/content/1001");
         assert!(matches!(err, ApiError::Conflict(_)), "{err:?}");
-        // The same words inside a body too long to keep whole.
         let long = format!(
             r#"{{"statusCode":400,"data":{{"padding":"{}"}},"message":"Version must be incremented"}}"#,
             "x".repeat(2000)
@@ -408,17 +413,14 @@ mod tests {
     #[test]
     fn only_a_stale_version_is_a_conflict() {
         assert!(is_stale_version(409, "anything"));
-        // Data Center's words for it.
         assert!(is_stale_version(
             400,
             r#"{"statusCode":400,"message":"Version must be incremented when updating a page. Current Version is: 5. Version in request: 5"}"#
         ));
-        // Cloud's.
         assert!(is_stale_version(
             400,
             r#"{"errors":[{"status":400,"code":"INVALID_REQUEST_PARAMETER","title":"Version number must be greater than the current version"}]}"#
         ));
-        // A 400 that mentions a version and is about something else.
         assert!(!is_stale_version(
             400,
             r#"{"statusCode":400,"message":"Unsupported macro version for macro 'code'"}"#
