@@ -30,8 +30,8 @@ async fn create(ctx: &mut Context, args: &SpaceCreateArgs) -> Result<Output> {
     let new = new_space(ctx, args, client.flavor())?;
     let checks = check(client.as_ref(), &new, args.dry_run).await?;
     if args.dry_run {
-        let steps = vec![create_step(&new, client.base_url())];
-        return Ok(plan(ctx, &new, &checks, steps));
+        let steps = [create_step(&new, client.base_url())];
+        return Ok(plan(ctx, &new, &checks, &steps));
     }
     checks.refuse_taken()?;
     if !confirmed(
@@ -257,11 +257,11 @@ pub fn create_step(new: &NewSpace, base_url: &str) -> String {
 
 /// A dry run: what would be done, what the server said, and — when it would
 /// be refused — each reason in `errors`, with exit 7 (or 2).
-pub fn plan(ctx: &Context, new: &NewSpace, checks: &Checks, steps: Vec<String>) -> Output {
+pub fn plan(ctx: &Context, new: &NewSpace, checks: &Checks, steps: &[String]) -> Output {
     let style = &ctx.style;
     let problems = checks.problems(&new.key);
     let mut human = format!("{}\nWould:\n", style.dim("Dry run — nothing was written."));
-    for step in &steps {
+    for step in steps {
         let _ = writeln!(human, "  {step}");
     }
     let _ = writeln!(human, "Checks:");
