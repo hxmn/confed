@@ -1,16 +1,10 @@
-//! `confed admin` — users, groups and space permissions.
+//! `confed admin`: users, groups and space permissions.
 //!
-//! Every write takes `--dry-run`, which checks what it can by reading (the
-//! operations, the site's role mode, the role named) and then says what it
-//! would do without doing it. Deleting a user or a group and revoking ask first
-//! on a terminal, as `comment rm` does.
-//!
-//! No workspace is needed. At an instance root the credential is the
-//! instance's, read as `confed instance` reads it; users and groups belong to
-//! the whole site, and a `perms` command names its space with `KEY:` or
-//! `--space`.
+//! No workspace is needed. At an instance root the credential is the instance's, and a
+//! `perms` command names its space with `KEY:` or `--space`.
 
 use crate::cli::{AdminCommand, AdminGroupCommand, AdminPermsCommand, AdminUserCommand};
+use crate::commands::space::confirmed;
 use crate::context::Context;
 use crate::output::{ErrorEntry, Output};
 use crate::pageref::{self, UrlRef};
@@ -24,12 +18,15 @@ use serde_json::{json, Value};
 use std::fmt::Write;
 use std::sync::Arc;
 
-/// The synchronous half: read the credential before the runtime starts.
+/// Reads the credential, before the async runtime starts: the OS keyring blocks.
 ///
-/// At an instance root there is no workspace to read one from, so it is the
-/// instance's, found as `confed instance` finds it: the root's shared one, else
-/// the first workspace's own. A base URL given by flag or environment names
-/// another server, and takes the ordinary path.
+/// At an instance root it is the instance's, unless a base URL given by flag or
+/// environment names another server.
+///
+/// # Errors
+///
+/// Fails when no credential is found or the stored one cannot be read, and when the
+/// instance records no base URL.
 pub fn prepare(ctx: &mut Context) -> Result<()> {
     let elsewhere = ctx
         .resolver
@@ -43,6 +40,13 @@ pub fn prepare(ctx: &mut Context) -> Result<()> {
     ctx.preload_credentials()
 }
 
+/// Runs one `confed admin` command, after [`prepare`].
+///
+/// # Errors
+///
+/// Fails on arguments that name no subject, space or operation, on a user, group or role
+/// the server does not know, on an operation this flavor or the site's role mode does not
+/// have, and on any request the server refuses.
 pub async fn run(ctx: &mut Context, command: &AdminCommand) -> Result<Output> {
     let action = command.action();
     match command {
@@ -51,8 +55,6 @@ pub async fn run(ctx: &mut Context, command: &AdminCommand) -> Result<Output> {
         AdminCommand::Perms(c) => perms(ctx, action, c).await,
     }
 }
-
-// ----------------------------------------------------------------- users ---
 
 #[expect(
     clippy::too_many_lines,
@@ -173,12 +175,11 @@ async fn user(ctx: &mut Context, action: &str, command: &AdminUserCommand) -> Re
         }
         AdminUserCommand::Groups { user } => {
             let client = ctx.build_client()?;
-            // Somebody the server does not know is named as such (exit 6,
-            // `kind` unknown_user), not a raw answer. Cloud says so with a 400.
             let groups = admin(&client)?
                 .user_groups(user)
                 .await
                 .map_err(|e| match e {
+                    // Not found means the user, not the groups (ADR-0021#d144)
                     confed_api::ApiError::NotFound(_) => unknown_user(user),
                     e => e.into(),
                 })?;
@@ -211,8 +212,6 @@ fn read_password_line() -> Result<Secret> {
     Ok(Secret::new(password))
 }
 
-// ---------------------------------------------------------------- groups ---
-
 #[expect(
     clippy::too_many_lines,
     reason = "one arm per subcommand, each complete in itself"
@@ -221,9 +220,8 @@ async fn group(ctx: &mut Context, action: &str, command: &AdminGroupCommand) -> 
     let client = ctx.build_client()?;
     match command {
         AdminGroupCommand::List { matching, limit } => {
-            // A match is looked for in every group, then cut to the limit.
-            let fetch = if matching.is_some() { None } else { *limit };
-            let mut groups = admin(&client)?.list_groups(fetch).await?;
+            let list_limit = if matching.is_some() { None } else { *limit };
+            let mut groups = admin(&client)?.list_groups(list_limit).await?;
             if let Some(text) = matching {
                 let wanted = text.to_lowercase();
                 groups.retain(|g| g.name.to_lowercase().contains(&wanted));
@@ -250,8 +248,7 @@ async fn group(ctx: &mut Context, action: &str, command: &AdminGroupCommand) -> 
             members_from,
             dry_run,
         } => {
-            // Whose members to copy is read first: a source that is not
-            // there stops the command before the group is made.
+            // A missing source stops the command before the group is made (ADR-0021#d145)
             let copied = match members_from {
                 Some(source) => Some((source, read_members(&client, source, name).await?)),
                 None => None,
@@ -271,7 +268,7 @@ async fn group(ctx: &mut Context, action: &str, command: &AdminGroupCommand) -> 
                 )
             };
             if *dry_run {
-                // A member listing answers only for a group that is there.
+                // A member listing answers only for a group that is there (ADR-0021#d145)
                 match admin(&client)?.group_members(name, Some(1)).await {
                     Ok(_) => return Err(exists(name)),
                     Err(confed_api::ApiError::NotFound(_)) => {}
@@ -301,8 +298,8 @@ async fn group(ctx: &mut Context, action: &str, command: &AdminGroupCommand) -> 
             let Some((source, users)) = copied else {
                 return Ok(Output::new(result, human));
             };
-            // A new group has nobody in it: there is no need to ask.
-            let changed = change_members(&client, name, &users, true, Some(Vec::new())).await?;
+            let nobody_yet = Some(Vec::new());
+            let changed = change_members(&client, name, &users, true, nobody_yet).await?;
             result["members_from"] = json!(source);
             changed.report(&mut result, true);
             changed.describe(&mut human, name, true);
@@ -392,21 +389,13 @@ async fn group(ctx: &mut Context, action: &str, command: &AdminGroupCommand) -> 
     }
 }
 
-/// What became of a change to who is in a group.
 struct Membership {
-    /// The users added or removed.
     changed: Vec<String>,
-    /// Adding: already in the group. Removing: not in it. Nothing was sent
-    /// for them.
     unchanged: Vec<String>,
-    /// Those that failed, with why; an unknown user is one of them.
     failed: Vec<(String, ConfedError)>,
-    /// Who is in the group now, read back after the change.
     members: Vec<User>,
 }
 
-/// Whether a listed member is the user the command line named: by username
-/// on Data Center, by account id on Cloud.
 fn is_user(member: &User, named: &str) -> bool {
     member
         .username
@@ -416,7 +405,6 @@ fn is_user(member: &User, named: &str) -> bool {
         || member.user_key.as_deref() == Some(named)
 }
 
-/// How a member is named on the command line.
 fn user_arg(member: &User) -> Option<String> {
     member
         .username
@@ -424,8 +412,6 @@ fn user_arg(member: &User) -> Option<String> {
         .or_else(|| member.account_id.clone())
 }
 
-/// Ask the server whether it knows `user`, named as the command line names
-/// one: a username on Data Center, an account id on Cloud.
 async fn check_user(client: &Arc<dyn ConfluenceClient>, user: &str) -> confed_api::ApiResult<()> {
     let reference = match client.flavor() {
         confed_api::Flavor::Cloud => confed_api::UserReference::AccountId(user.to_string()),
@@ -447,8 +433,6 @@ fn unknown_user(user: &str) -> ConfedError {
     )
 }
 
-/// Everybody in `source`, named as `group add` takes them, to be added to
-/// `target`.
 async fn read_members(
     client: &Arc<dyn ConfluenceClient>,
     source: &str,
@@ -463,9 +447,6 @@ async fn read_members(
     Ok(members.iter().filter_map(user_arg).collect())
 }
 
-/// Add `users` to `group`, or remove them, one at a time, carrying on past a
-/// failure. `before` is who is in the group, when the caller knows; reading it
-/// here also says that a group does not exist before anything is sent.
 async fn change_members(
     client: &Arc<dyn ConfluenceClient>,
     group: &str,
@@ -493,8 +474,7 @@ async fn change_members(
         let member = before.iter().any(|m| is_user(m, user));
         let outcome = match (add, member) {
             (true, true) | (false, false) => {
-                // Nothing to send. Somebody who is not in the group may be
-                // nobody at all, which only the server can say.
+                // Only the server can say that a non-member is nobody at all (ADR-0021#d144)
                 let known = if member {
                     Ok(())
                 } else {
@@ -513,15 +493,14 @@ async fn change_members(
         };
         match outcome {
             Ok(()) => done.changed.push(user.clone()),
-            // The group is there: what was not found is the user.
+            // The group is there, so it is the user that is not (ADR-0021#d144)
             Err(confed_api::ApiError::NotFound(_)) => {
                 done.failed.push((user.clone(), unknown_user(user)));
             }
             Err(e) => done.failed.push((user.clone(), e.into())),
         }
     }
-    // Cloud's membership listing trails a change by a second or few: read
-    // it back until it shows the change, for a few seconds at most.
+    // Cloud's member listing trails a change by some seconds (SPEC-0002#s45)
     let shows = |members: &[User]| {
         done.changed
             .iter()
@@ -539,12 +518,9 @@ async fn change_members(
     Ok(done)
 }
 
-/// How many more times a membership change is read back before the listing
-/// is reported as it is.
 const MEMBERSHIP_READ_BACKS: usize = 5;
 
 impl Membership {
-    /// The users that failed because the server knows nobody by that name.
     fn unknown(&self) -> Vec<&str> {
         self.failed
             .iter()
@@ -553,7 +529,6 @@ impl Membership {
             .collect()
     }
 
-    /// The fields every membership change reports, beside its own.
     fn report(&self, result: &mut Value, add: bool) {
         result["users"] = json!(self.changed);
         result[if add {
@@ -592,8 +567,6 @@ impl Membership {
         };
     }
 
-    /// The exit code and the errors of a change some of which failed: a
-    /// partial success when anybody went through, else the first failure's.
     fn finish(self, mut output: Output) -> Output {
         let Some(first) = self.failed.first().map(|(_, e)| e.exit_code()) else {
             return output;
@@ -609,7 +582,6 @@ impl Membership {
     }
 }
 
-/// `group add` and `group remove`.
 async fn update_membership(
     client: Arc<dyn ConfluenceClient>,
     action: &str,
@@ -618,7 +590,7 @@ async fn update_membership(
     add: bool,
 ) -> Result<Output> {
     let mut done = change_members(&client, group, users, add, None).await?;
-    // One user, and it failed: that is the command's own failure.
+    // One user, and it failed: that is the command's failure (ADR-0021#d146)
     if users.len() == 1 && !done.failed.is_empty() {
         return Err(done.failed.remove(0).1);
     }
@@ -628,8 +600,6 @@ async fn update_membership(
     done.describe(&mut human, group, add);
     Ok(done.finish(Output::new(result, human)))
 }
-
-// ----------------------------------------------------------- permissions ---
 
 struct PermsScope<'a> {
     action: &'a str,
@@ -825,8 +795,6 @@ async fn grant_role(
         .iter()
         .find(|r| r.id == role || r.name.eq_ignore_ascii_case(role))
         .ok_or_else(|| {
-            // A role the space does not have is not found (6), as
-            // an unknown group or user is.
             ConfedError::refused(
                 "unknown_role",
                 ExitCode::NotFound,
@@ -843,7 +811,7 @@ async fn grant_role(
         })?;
     let sentence = format!("give {who} the {} role in {space}", found.name);
     if dry_run {
-        // What the real run is refused, the dry run is too.
+        // A dry run is refused what the real run would be (ADR-0021#d147)
         if matches!(who, Subject::Anonymous) && client.flavor() == confed_api::Flavor::Cloud {
             return Err(confed_api::ApiError::unsupported(
                 client.flavor(),
@@ -856,10 +824,7 @@ async fn grant_role(
     admin(client)?
         .set_space_role(space, &who, Some(&found.id))
         .await
-        .map_err(|e| match e {
-            confed_api::ApiError::NotFound(_) => no_such_subject(&who, e),
-            e => e.into(),
-        })?;
+        .map_err(|e| no_such_subject(&who, e))?;
     Ok(done(
         action,
         json!({ "space": space, "subject": subject, "role": found.name, "role_id": found.id }),
@@ -889,15 +854,10 @@ async fn grant_operations(
             &[format!("grant {who} {listed} in {space}")],
         ));
     }
-    // A subject the server cannot find is named, with its kind, as
-    // `perms copy --as` names it.
     admin(client)?
         .grant_space_permissions(space, &who, &operations)
         .await
-        .map_err(|e| match e {
-            confed_api::ApiError::NotFound(_) => no_such_subject(&who, e),
-            e => e.into(),
-        })?;
+        .map_err(|e| no_such_subject(&who, e))?;
     let held = read_held(client, space, &who).await?;
     Ok(done(
         action,
@@ -928,8 +888,6 @@ async fn revoke_role(
     } = *scope;
     let who = parse_subject(subject)?;
     require_roles(mode, "take a space role away")?;
-    // A subject with no role has none to take away: said, and
-    // nothing is sent.
     let holds = admin(client)?
         .space_role_assignments(space)
         .await?
@@ -1004,7 +962,6 @@ async fn revoke_operations(
     ))
 }
 
-/// `perms copy`.
 async fn copy(
     ctx: &mut Context,
     action: &str,
@@ -1021,7 +978,7 @@ async fn copy(
         ));
     }
     let client = ctx.build_client()?;
-    // Whoever --as names has to be there before anything is granted.
+    // Whoever --as names is there before anything is granted (ADR-0021#d145)
     if let Some(subject) = &grantee {
         check_subject(&client, subject).await?;
     }
@@ -1032,10 +989,10 @@ async fn copy(
         only: only.as_ref(),
         renames: &renames,
         dry_run,
-        read_destination: true,
+        dest_exists: true,
     };
     let mut copied = copy_permissions(&client, &request).await?;
-    // One subject, and it failed: that is the command's own failure.
+    // One subject, and it failed: that is the command's failure (ADR-0021#d146)
     if only.is_some() && !copied.failed.is_empty() {
         return Err(copied.failed.remove(0));
     }
@@ -1056,39 +1013,27 @@ async fn copy(
     Ok(copied.finish(Output::new(result, human)))
 }
 
-/// What to copy, from where to where.
 pub(crate) struct CopyRequest<'a> {
     pub from: &'a str,
     pub to: &'a str,
-    /// One subject's, or with `None` every subject's.
     pub only: Option<&'a Subject>,
-    /// Subjects whose permissions go to another subject: who holds them in
-    /// the source, and who gets them.
     pub renames: &'a [(Subject, Subject)],
     pub dry_run: bool,
-    /// False when the destination is not there yet (a space about to be
-    /// created): then nothing is read from it, and nothing is "already there".
-    pub read_destination: bool,
+    pub dest_exists: bool,
 }
 
-/// What a copy of permissions did, or under `--dry-run` would do.
 pub(crate) struct PermsCopy {
     from: String,
     to: String,
     mode: RoleMode,
-    /// One entry per subject copied.
     copied: Vec<Value>,
-    /// Subjects no command can grant to, each with why.
     skipped: Vec<Value>,
-    /// One sentence per change, for a dry run.
     pub planned: Vec<String>,
     pub human: String,
-    /// The subjects that could not be granted to.
     pub failed: Vec<ConfedError>,
 }
 
 impl PermsCopy {
-    /// The fields a copy reports, beside the command's own.
     pub(crate) fn report(&self, result: &mut Value) {
         result["from"] = json!(self.from);
         result["to"] = json!(self.to);
@@ -1097,8 +1042,6 @@ impl PermsCopy {
         result["skipped"] = json!(self.skipped);
     }
 
-    /// The exit code and the errors of a copy some of which failed: a partial
-    /// success when any subject went through, else the first failure's code.
     pub(crate) fn finish(self, mut output: Output) -> Output {
         let Some(first) = self.failed.first().map(ConfedError::exit_code) else {
             return output;
@@ -1109,15 +1052,10 @@ impl PermsCopy {
     }
 }
 
-/// What `instance create --permissions-from` asks for, checked while there is
-/// still nothing to undo: the source is readable, every `--map` names a
-/// subject that holds something there, and whoever it maps to exists or is a
-/// group that will be made.
 pub(crate) struct PermissionPlan {
     from: String,
     renames: Vec<(Subject, Subject)>,
     groups: Vec<NewGroup>,
-    /// What the copy would grant in a space that grants nothing yet.
     preview: PermsCopy,
 }
 
@@ -1128,7 +1066,6 @@ struct NewGroup {
 }
 
 impl PermissionPlan {
-    /// One sentence per change, for a dry run.
     pub(crate) fn steps(&self) -> Vec<String> {
         let groups = self.groups.iter().map(|group| match &group.members_from {
             Some(source) => format!(
@@ -1141,7 +1078,6 @@ impl PermissionPlan {
         groups.chain(self.preview.planned.iter().cloned()).collect()
     }
 
-    /// What a dry run reports as `permissions`.
     pub(crate) fn preview(&self) -> Value {
         let mut result = json!({});
         self.preview.report(&mut result);
@@ -1164,7 +1100,6 @@ impl PermissionPlan {
     }
 }
 
-/// `group:OLD=group:NEW`.
 fn parse_map(text: &str) -> Result<(Subject, Subject)> {
     let (old, new) = text.split_once('=').ok_or_else(|| {
         ConfedError::usage_with_hint(
@@ -1175,8 +1110,6 @@ fn parse_map(text: &str) -> Result<(Subject, Subject)> {
     Ok((parse_subject(old.trim())?, parse_subject(new.trim())?))
 }
 
-/// Check a copy of `from`'s permissions into `to`, a space that does not
-/// exist yet, and say what it would do.
 pub(crate) async fn plan_permissions(
     client: &Arc<dyn ConfluenceClient>,
     from: &str,
@@ -1195,7 +1128,7 @@ pub(crate) async fn plan_permissions(
         only: None,
         renames: &renames,
         dry_run: true,
-        read_destination: false,
+        dest_exists: false,
     };
     let preview = copy_permissions(client, &request).await?;
     let mut groups = Vec::new();
@@ -1256,16 +1189,12 @@ pub(crate) async fn plan_permissions(
     })
 }
 
-/// What [`apply_permissions`] did.
 pub(crate) struct PermissionsApplied {
-    /// `permissions` in the result: the copy, and the groups made for it.
     pub result: Value,
     pub human: String,
-    /// What failed, one error each; the rest went through.
     pub failed: Vec<ConfedError>,
 }
 
-/// Make the groups a plan needs, then copy the permissions into `to`.
 pub(crate) async fn apply_permissions(
     client: &Arc<dyn ConfluenceClient>,
     plan: &PermissionPlan,
@@ -1280,7 +1209,8 @@ pub(crate) async fn apply_permissions(
             failed.push(e.into());
             continue;
         }
-        let changed = change_members(client, name, &group.users, true, Some(Vec::new())).await?;
+        let nobody_yet = Some(Vec::new());
+        let changed = change_members(client, name, &group.users, true, nobody_yet).await?;
         let mut entry = json!({ "group": name, "members_from": group.members_from });
         changed.report(&mut entry, true);
         let _ = writeln!(human, "Created group {name}.");
@@ -1294,7 +1224,7 @@ pub(crate) async fn apply_permissions(
         only: None,
         renames: &plan.renames,
         dry_run: false,
-        read_destination: true,
+        dest_exists: true,
     };
     let mut copied = copy_permissions(client, &request).await?;
     let mut result = json!({});
@@ -1311,8 +1241,6 @@ pub(crate) async fn apply_permissions(
 
 type Grants = (Vec<SpacePermission>, Vec<RoleAssignment>);
 
-/// Everything a space grants: its permissions, and on a site that assigns
-/// them its roles. Each is asked for only where the site's mode has it.
 async fn read_grants(api: &dyn AdminClient, mode: RoleMode, space: &str) -> Result<Grants> {
     let permissions = if mode.grants_permissions() {
         api.space_permissions(space).await?
@@ -1327,19 +1255,15 @@ async fn read_grants(api: &dyn AdminClient, mode: RoleMode, space: &str) -> Resu
     Ok((permissions, assignments))
 }
 
-/// One subject of the copy.
 struct CopyItem {
     from: String,
     to: Subject,
     already: Vec<SpaceOperation>,
     missing: Vec<SpaceOperation>,
-    /// The role held in the source, and whether the destination lacks it.
     role: Option<(String, bool)>,
     error: Option<ConfedError>,
 }
 
-/// Grant in `request.to` what subjects hold in `request.from`, leaving alone
-/// what is there already, and read the destination back.
 pub(crate) async fn copy_permissions(
     client: &Arc<dyn ConfluenceClient>,
     request: &CopyRequest<'_>,
@@ -1362,7 +1286,7 @@ pub(crate) async fn copy_permissions(
             ));
         }
     }
-    let before = if request.read_destination {
+    let before = if request.dest_exists {
         read_grants(api, mode, to).await?
     } else {
         (Vec::new(), Vec::new())
@@ -1370,8 +1294,6 @@ pub(crate) async fn copy_permissions(
 
     let (mut items, skipped) = plan_items(&source, &before, request.renames, client.flavor());
 
-    // A role is said by its name, as the browser shows it; its id is what
-    // the request carries.
     let roles = if items.iter().any(|i| i.role.is_some()) {
         api.space_roles(from).await.unwrap_or_default()
     } else {
@@ -1414,7 +1336,6 @@ pub(crate) async fn copy_permissions(
             }
         }
     }
-    // What it came to, read back: a dry run changed nothing to read.
     let after = if request.dry_run {
         None
     } else {
@@ -1567,9 +1488,6 @@ fn describe_copy(
     }
 }
 
-/// How a listed principal is named to a client: a group by name, a user by
-/// username on Data Center and by account id on Cloud. `None` for one no
-/// permission can be granted to.
 fn subject_of(principal: &Principal, flavor: confed_api::Flavor) -> Option<Subject> {
     match (principal.kind, flavor) {
         (PrincipalKind::Anonymous, _) => Some(Subject::Anonymous),
@@ -1586,9 +1504,8 @@ fn subject_of(principal: &Principal, flavor: confed_api::Flavor) -> Option<Subje
     }
 }
 
-/// A grant the server answered "not found" to, in a space that is there: it
-/// is the subject that is missing.
 fn no_such_subject(subject: &Subject, error: confed_api::ApiError) -> ConfedError {
+    // The space is there, so it is the subject that is not (ADR-0021#d144)
     match (subject, &error) {
         (Subject::User(user), confed_api::ApiError::NotFound(_)) => unknown_user(user),
         (Subject::Group(group), confed_api::ApiError::NotFound(_)) => unknown_group(group),
@@ -1608,7 +1525,6 @@ fn unknown_group(group: &str) -> ConfedError {
     )
 }
 
-/// Refuse a subject the server does not know, before anything is granted to it.
 async fn check_subject(client: &Arc<dyn ConfluenceClient>, subject: &Subject) -> Result<()> {
     let found = match subject {
         Subject::Anonymous => return Ok(()),
@@ -1618,9 +1534,6 @@ async fn check_subject(client: &Arc<dyn ConfluenceClient>, subject: &Subject) ->
     found.map_err(|e| no_such_subject(subject, e))
 }
 
-/// The space a `perms` command is about: its `KEY:` target, else `--space`
-/// (or `CONFED_SPACE`), else the workspace's. Nothing is guessed: at an
-/// instance root, with every space to choose from, one must be named.
 fn resolve_space(ctx: &Context, target: Option<&str>) -> Result<String> {
     if let Some(target) = target {
         return space_target(target);
@@ -1648,7 +1561,6 @@ fn resolve_space(ctx: &Context, target: Option<&str>) -> Result<String> {
     ))
 }
 
-/// `DOCS:`, `DOCS` or a space URL → `DOCS`.
 fn space_target(text: &str) -> Result<String> {
     let no_space = || {
         ConfedError::usage_with_hint(
@@ -1669,9 +1581,6 @@ fn space_target(text: &str) -> Result<String> {
     Ok(key.to_string())
 }
 
-/// `grant` and `revoke` take the subject and, optionally, the space as `KEY:`.
-/// Written the other way round they mean the same: only one of the two can
-/// name somebody.
 fn subject_and_space<'a>(subject: &'a str, target: Option<&'a str>) -> (&'a str, Option<&'a str>) {
     match target {
         Some(other) if parse_subject(subject).is_err() && parse_subject(other).is_ok() => {
@@ -1681,7 +1590,6 @@ fn subject_and_space<'a>(subject: &'a str, target: Option<&'a str>) -> (&'a str,
     }
 }
 
-/// The administration half of `client`, or why it has none.
 fn admin(client: &Arc<dyn ConfluenceClient>) -> Result<&dyn AdminClient> {
     client.admin().ok_or_else(|| {
         ConfedError::from(confed_api::ApiError::unsupported(
@@ -1691,9 +1599,8 @@ fn admin(client: &Arc<dyn ConfluenceClient>) -> Result<&dyn AdminClient> {
     })
 }
 
-/// A dry run is refused what the real run would be: on Cloud, accounts are
-/// the organization's, not Confluence's to create, change or delete (exit 9).
 fn cloud_refuses_users(client: &Arc<dyn ConfluenceClient>, operation: &str) -> Result<()> {
+    // A dry run is refused what the real run would be (ADR-0021#d147)
     if client.flavor() == confed_api::Flavor::Cloud {
         return Err(confed_api::ApiError::unsupported(
             client.flavor(),
@@ -1704,7 +1611,6 @@ fn cloud_refuses_users(client: &Arc<dyn ConfluenceClient>, operation: &str) -> R
     Ok(())
 }
 
-/// `group:NAME`, `user:NAME` or `anonymous`.
 fn parse_subject(text: &str) -> Result<Subject> {
     let hint =
         "name it group:NAME, user:NAME (username on Data Center, account id on Cloud) or anonymous";
@@ -1727,7 +1633,6 @@ fn parse_subject(text: &str) -> Result<Subject> {
     }
 }
 
-/// Checked against what this flavor's API takes, before anything is sent.
 fn parse_operations(client: &dyn ConfluenceClient, ops: &[String]) -> Result<Vec<SpaceOperation>> {
     let flavor = client.flavor();
     let valid = || {
@@ -1789,8 +1694,6 @@ fn operations_json(operations: &[SpaceOperation]) -> Vec<String> {
     operations.iter().map(ToString::to_string).collect()
 }
 
-/// A subject as the command line names it: `group:NAME`, `user:NAME`,
-/// `anonymous`.
 fn subject_arg_of(subject: &Subject) -> String {
     match subject {
         Subject::Group(name) => format!("group:{name}"),
@@ -1799,10 +1702,6 @@ fn subject_arg_of(subject: &Subject) -> String {
     }
 }
 
-/// A listed principal as a SUBJECT argument names it, so that what a listing
-/// prints can be given back to `grant`, `revoke` or `--subject`: a group by
-/// name, a user by username on Data Center and by account id on Cloud. A
-/// user the server no longer knows is left with the userkey it listed.
 fn subject_arg(principal: &Principal) -> String {
     let first = |names: [&Option<String>; 3]| {
         names
@@ -1827,7 +1726,6 @@ fn subject_arg(principal: &Principal) -> String {
     }
 }
 
-/// [`subject_arg`], with a person's name beside it for a reader.
 fn subject_label(principal: &Principal) -> String {
     let arg = subject_arg(principal);
     match (&principal.kind, &principal.name) {
@@ -1838,7 +1736,6 @@ fn subject_label(principal: &Principal) -> String {
     }
 }
 
-/// Whether a listed principal is the subject the command line named.
 fn is_subject(principal: &Principal, subject: &Subject) -> bool {
     let is = |held: &Option<String>, wanted: &str| held.as_deref() == Some(wanted);
     match subject {
@@ -1858,8 +1755,6 @@ fn is_subject(principal: &Principal, subject: &Subject) -> bool {
     }
 }
 
-/// The operations `subject` holds in `space`, read from the server: after a
-/// change, what the change came to.
 async fn read_held(
     client: &Arc<dyn ConfluenceClient>,
     space: &str,
@@ -1869,7 +1764,6 @@ async fn read_held(
     Ok(operations_of(&permissions, subject))
 }
 
-/// What `subject` holds among `permissions`, each operation once.
 fn operations_of(permissions: &[SpacePermission], subject: &Subject) -> Vec<SpaceOperation> {
     let mut held: Vec<SpaceOperation> = Vec::new();
     for permission in permissions
@@ -1891,15 +1785,12 @@ fn holds_line(who: &Subject, space: &str, held: &[SpaceOperation]) -> String {
     }
 }
 
-/// What one subject holds in a space: its operations, in the order the
-/// server lists them, and its role on a site that assigns them.
 struct Holding {
     principal: Principal,
     operations: Vec<SpaceOperation>,
     role: Option<String>,
 }
 
-/// A space's permissions and role assignments, one entry per subject.
 fn holdings(permissions: &[SpacePermission], assignments: &[RoleAssignment]) -> Vec<Holding> {
     fn entry<'a>(held: &'a mut Vec<Holding>, principal: &Principal) -> &'a mut Holding {
         let same = |h: &Holding| {
@@ -1930,7 +1821,6 @@ fn holdings(permissions: &[SpacePermission], assignments: &[RoleAssignment]) -> 
     held
 }
 
-/// One subject of `perms list --compact`.
 fn holding_json(holding: &Holding, role: Option<&str>) -> Value {
     let principal = &holding.principal;
     let mut entry = json!({
@@ -1948,16 +1838,6 @@ fn holding_json(holding: &Holding, role: Option<&str>) -> Value {
         entry["role"] = json!(role);
     }
     entry
-}
-
-// --------------------------------------------------------------- helpers ---
-
-/// Ask on a terminal unless --yes; without one, go ahead, as `comment rm` does.
-fn confirmed(ctx: &Context, question: &str) -> Result<bool> {
-    if ctx.global.yes || !ctx.is_interactive() {
-        return Ok(true);
-    }
-    crate::prompt::confirm(question, false)
 }
 
 fn planned(action: &str, steps: &[String]) -> Output {
