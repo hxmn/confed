@@ -1,12 +1,6 @@
-//! `confed space create` — make a space on the server, and the checks and
-//! results `confed instance create` shares with it.
+//! `confed space create`: makes a space on the server.
 //!
-//! A key is checked here before anything is asked of the server: uppercase
-//! letters and digits only, at most [`MAX_KEY_LEN`]. Then the server is asked
-//! whether a space has the key — archived and personal spaces included — and,
-//! for `--dry-run`, whether the account may create spaces at all. Each refusal
-//! has a `kind` of its own in `errors`: `invalid_key` and `name_required`
-//! (exit 2), `key_taken` and `no_permission` (exit 7).
+//! `confed instance create` makes one too, with the checks and results kept here.
 
 use crate::cli::{SpaceCommand, SpaceCreateArgs};
 use crate::context::Context;
@@ -16,9 +10,15 @@ use confed_core::error::{ConfedError, ExitCode, Result, SPACE_KEY_RULE};
 use serde_json::{json, Value};
 use std::fmt::Write;
 
-/// The longest key either flavor takes.
+/// The longest space key either flavor takes, in characters.
 pub const MAX_KEY_LEN: usize = 255;
 
+/// Runs one `confed space` command.
+///
+/// # Errors
+///
+/// Fails when the key is invalid or taken, when no name was given, and when the server
+/// cannot be reached or refuses the create.
 pub async fn run(ctx: &mut Context, command: &SpaceCommand) -> Result<Output> {
     match command {
         SpaceCommand::Create(args) => create(ctx, args).await,
@@ -61,13 +61,16 @@ async fn create(ctx: &mut Context, args: &SpaceCreateArgs) -> Result<Output> {
     ))
 }
 
-// -------------------------------------------------------------- checking ---
-
-/// The space to create, from the arguments: its key checked, its name given
-/// or asked for.
+/// The space the arguments ask for, its name asked for at a terminal when not given.
+///
+/// A personal (`~`) key passes, so that [`check`] can say first whether it is taken.
+///
+/// # Errors
+///
+/// Fails with kind `invalid_key` when the key is not one, with `name_required` when there
+/// is no name and nobody to ask, and when the prompt cannot be read.
 pub fn new_space(ctx: &Context, args: &SpaceCreateArgs, flavor: Flavor) -> Result<NewSpace> {
-    // A `~` key is a personal space's: [`check`] says whether it is taken
-    // before calling it invalid.
+    // Whether a personal key is taken is said before that it is invalid (ADR-0021#d148)
     if !args.key.starts_with('~') {
         validate_key(&args.key, flavor)?;
     }
@@ -100,8 +103,13 @@ fn name_required(why: &str) -> ConfedError {
     )
 }
 
-/// A key either flavor takes: `A-Z` and `0-9`, 1 to [`MAX_KEY_LEN`] long.
-/// Personal spaces (`~name`) are made from a person's profile, never here.
+/// Refuses a key that neither flavor takes: anything but `A-Z` and `0-9`, 1 to
+/// [`MAX_KEY_LEN`] long. `flavor` is only named in the message.
+///
+/// # Errors
+///
+/// Fails with kind `invalid_key`, and the reason. Personal (`~`) keys are refused too:
+/// those spaces are made from a person's profile.
 pub fn validate_key(key: &str, flavor: Flavor) -> Result<()> {
     let flavor_name = match flavor {
         Flavor::DataCenter => "Data Center",
@@ -143,16 +151,18 @@ pub fn validate_key(key: &str, flavor: Flavor) -> Result<()> {
     }
 }
 
-/// What the server said about creating the space, before creating it.
+/// What the server said about a space before it is created, from [`check`].
 pub struct Checks {
-    /// The space that has the key already, if one does.
+    /// The space that has the key already, archived and personal ones included.
     pub taken_by: Option<Space>,
-    /// Asked only for a dry run; `None` otherwise.
+    /// Whether this account may create spaces; `None` when it was not asked.
     pub permission: Option<Probe>,
 }
 
 impl Checks {
-    /// Every reason the create would be refused, as errors with their kind.
+    /// Every reason the create would be refused, as errors of kind `key_taken` and
+    /// `no_permission`; empty when none is known.
+    #[must_use]
     pub fn problems(&self, key: &str) -> Vec<ConfedError> {
         let mut out = Vec::new();
         if let Some(space) = &self.taken_by {
@@ -170,7 +180,11 @@ impl Checks {
         out
     }
 
-    /// Refuse a key a space has, before asking the server to create it.
+    /// Refuses a key that is taken; call it before the create.
+    ///
+    /// # Errors
+    ///
+    /// Fails with kind `key_taken`, naming the space that has the key.
     pub fn refuse_taken(&self) -> Result<()> {
         match &self.taken_by {
             Some(space) => Err(key_taken(&space.id.key, space)),
@@ -178,6 +192,8 @@ impl Checks {
         }
     }
 
+    /// The `checks` of a dry run's result. `may_create` is null when the server would not say.
+    #[must_use]
     pub fn json(&self) -> Value {
         json!({
             "key_free": self.taken_by.is_none(),
@@ -207,9 +223,15 @@ fn key_taken(key: &str, space: &Space) -> ConfedError {
     )
 }
 
-/// Ask the server whether the key is free and — for a dry run — whether this
-/// account may create spaces. A space this account cannot see is not found
-/// here; the create itself says so then.
+/// Asks the server whether the key is free and, for a dry run, whether this account may
+/// create spaces.
+///
+/// A space this account cannot see is not found here; the create itself is refused then.
+///
+/// # Errors
+///
+/// Fails with kind `invalid_key` for a personal key no space has, and when a request
+/// fails.
 pub async fn check(client: &dyn ConfluenceClient, new: &NewSpace, dry_run: bool) -> Result<Checks> {
     let taken_by = client.find_space(&new.key).await?;
     if taken_by.is_none() {
@@ -226,9 +248,7 @@ pub async fn check(client: &dyn ConfluenceClient, new: &NewSpace, dry_run: bool)
     })
 }
 
-// ------------------------------------------------------------- reporting ---
-
-/// The browser URL of a space.
+/// The browser URL of a space, in the flavor's own form.
 pub fn space_url(client: &dyn ConfluenceClient, key: &str) -> String {
     match client.flavor() {
         Flavor::DataCenter => format!("{}/display/{key}", client.base_url()),
@@ -236,6 +256,7 @@ pub fn space_url(client: &dyn ConfluenceClient, key: &str) -> String {
     }
 }
 
+/// A created space as a result reports it: key, id, name, home page and URL.
 pub fn space_json(space: &Space, client: &dyn ConfluenceClient) -> Value {
     json!({
         "key": space.id.key,
@@ -246,6 +267,8 @@ pub fn space_json(space: &Space, client: &dyn ConfluenceClient) -> Value {
     })
 }
 
+/// The line of a dry run that stands for the create.
+#[must_use]
 pub fn create_step(new: &NewSpace, base_url: &str) -> String {
     format!(
         "create space {} \"{}\"{} on {base_url}",
@@ -255,8 +278,8 @@ pub fn create_step(new: &NewSpace, base_url: &str) -> String {
     )
 }
 
-/// A dry run: what would be done, what the server said, and — when it would
-/// be refused — each reason in `errors`, with exit 7 (or 2).
+/// A dry run's output: `steps`, what the server said, and every reason the create would be
+/// refused in `errors`, with the exit code of the first.
 pub fn plan(ctx: &Context, new: &NewSpace, checks: &Checks, steps: &[String]) -> Output {
     let style = &ctx.style;
     let problems = checks.problems(&new.key);
@@ -302,6 +325,7 @@ pub fn plan(ctx: &Context, new: &NewSpace, checks: &Checks, steps: &[String]) ->
     output.with_errors(problems.iter().map(ErrorEntry::from_error).collect())
 }
 
+/// What a person reads after the create: the space, its home page and its URL.
 pub fn created_line(ctx: &Context, space: &Space, client: &dyn ConfluenceClient) -> String {
     let home = match &space.homepage_id {
         Some(id) => format!(", home page {id}"),
@@ -316,8 +340,12 @@ pub fn created_line(ctx: &Context, space: &Space, client: &dyn ConfluenceClient)
     )
 }
 
-/// As every confed write: asked on a terminal unless `--yes`; agents and
-/// scripts (no terminal, `--json`) are not asked.
+/// Asks `question` on a terminal, unless `--yes` was given. Without a terminal, and under
+/// `--json`, nothing is asked and the answer is yes.
+///
+/// # Errors
+///
+/// Fails when the answer cannot be read.
 pub fn confirmed(ctx: &Context, question: &str) -> Result<bool> {
     if ctx.global.yes || !ctx.is_interactive() {
         return Ok(true);
@@ -325,6 +353,8 @@ pub fn confirmed(ctx: &Context, question: &str) -> Result<bool> {
     crate::prompt::confirm(question, false)
 }
 
+/// The output of a create the user said no to.
+#[must_use]
 pub fn cancelled() -> Output {
     Output::new(
         json!({ "action": "create", "dry_run": false, "cancelled": true }),

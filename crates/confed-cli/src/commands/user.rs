@@ -1,4 +1,4 @@
-//! `confed user search` — find people, for writing mentions.
+//! `confed user search`: finds people, for writing mentions.
 
 use crate::cli::UserCommand;
 use crate::context::Context;
@@ -7,6 +7,12 @@ use confed_core::error::Result;
 use serde_json::json;
 use std::fmt::Write;
 
+/// Searches people by name, and gives each with the mention to paste into a page.
+///
+/// # Errors
+///
+/// Fails when there is no credential or base URL to connect with, and when the server
+/// cannot be reached or refuses the search.
 pub async fn run(ctx: &mut Context, command: &UserCommand) -> Result<Output> {
     let UserCommand::Search { query, limit } = command;
     let client = ctx.build_client()?;
@@ -15,8 +21,6 @@ pub async fn run(ctx: &mut Context, command: &UserCommand) -> Result<Output> {
     let mut human = String::new();
     let mut entries = Vec::new();
     for user in &people {
-        // The id a mention carries: the userkey on Data Center, the account id
-        // on Cloud.
         let mention = match (&user.user_key, &user.account_id) {
             (Some(key), _) => Some(format!("[@{}](user:{key})", user.display_name)),
             (None, Some(id)) => Some(format!("[@{}](user:account-id={id})", user.display_name)),
