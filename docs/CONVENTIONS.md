@@ -90,7 +90,7 @@ Beyond the required targets:
 29. Scripts go in `scripts/`. They require Python 3.15 or later and use a `uv` shebang, PEP 723
     metadata for dependencies and `plumbum` for shell interaction.
 
-## Where everything else goes
+## Docs
 
 30. Term definitions go in `docs/TERMS.md`.
 31. Technical decisions go in `docs/adrs/`, named `ADR-0000-decision-summary.md`.
@@ -105,3 +105,117 @@ Beyond the required targets:
 37. `TODO` and `FIXME` items go in the backlog.
 38. In the names above, replace `0000` with the highest number ever used in that directory plus
     one, zero-padded to four digits. Start at `0001`.
+39. **Do not ask; choose and record.** When a question would otherwise go to the developer,
+    whether a choice between options or a missing requirement, answer it yourself and keep
+    working. This applies to planning and review sessions as well as implementation.
+    1. Record each question in `docs/choices/`, named `CHOICE-0000-summary.md`, one file per
+       question.
+    2. The file has five parts, each a line or two: `Status`, the question, the options
+       considered, the option chosen with the reason, and what would have to change if the
+       developer picks differently.
+    3. `Status` is `pending` when written. The developer sets it to `accepted`, or to `changed`
+       with the new answer underneath.
+    4. If the choice is a technical decision, also write the ADR that rule 31 requires, with
+       `Status: provisional`, and link the two files to each other.
+    5. At the start of a session, apply every `changed` choice, update its ADR, and set the
+       choice to `accepted`.
+    6. List the new CHOICE IDs in the final message of the session.
+    7. The one exception: stop and ask before an action that destroys data or cannot be undone.
+
+## Errors
+
+40. **Libraries return typed errors; binaries add context.** Library crates define error enums
+    with `thiserror`, one per module or operation rather than one per crate. Binary crates use
+    `anyhow` in `main` and command handlers, and attach `.context(...)` saying what was being
+    attempted.
+41. **Code outside tests does not panic on bad input.** No `unwrap`, `panic!`, `todo!` or
+    `unimplemented!`, and no indexing with values derived from input: use `get`. Use `expect` only
+    for an invariant that cannot fail, with a message that states the invariant:
+    `expect("pattern is a literal")`.
+42. **Error messages are lowercase with no trailing period.** They say what failed and do not
+    repeat the message of the underlying error, which is reachable through `source()`. Binaries
+    print the whole chain: format with `{:#}` or return the error from `main`.
+43. **Public functions document their failures.** A fallible one has an `# Errors` section; one
+    that can panic has a `# Panics` section. An `expect` allowed by rule 41 needs no `# Panics`
+    section: use `#[expect(clippy::missing_panics_doc, reason = "...")]`.
+
+## Lints
+
+44. **Lint levels live in `Cargo.toml`.** Set them in `[workspace.lints]` and inherit with
+    `[lints] workspace = true` in each member. Do not set individual lints with crate attributes
+    or flags.
+45. **The baseline** is below. `clippy.toml` sets `allow-unwrap-in-tests = true` and
+    `allow-panic-in-tests = true`. These cover `#[test]` functions and `#[cfg(test)]` modules, not
+    helpers in `tests/`, which return a `Result` instead.
+
+    ```toml
+    [workspace.lints.rust]
+    missing_docs = "warn"
+    unsafe_code = "warn"
+
+    [workspace.lints.clippy]
+    pedantic = { level = "warn", priority = -1 }
+    unwrap_used = "warn"
+    panic = "warn"
+    dbg_macro = "warn"
+    todo = "warn"
+    unimplemented = "warn"
+    undocumented_unsafe_blocks = "warn"
+    allow_attributes = "warn"
+    allow_attributes_without_reason = "warn"
+    ```
+
+46. **Warnings fail `make lint`, not the build.** Levels stay at `warn`; `make lint` runs
+    `CARGO_BUILD_WARNINGS=deny cargo clippy --locked --workspace --all-targets --all-features`.
+    Do not use `-- -D warnings`: it misses Cargo's own warnings, such as a member that does not
+    inherit the workspace lints.
+47. **Suppress with `#[expect]`, never `#[allow]`.** Put it on the smallest item that needs it,
+    with a reason: `#[expect(clippy::too_many_lines, reason = "...")]`. When the lint fires only in
+    some builds, make the attribute conditional:
+    `#[cfg_attr(not(test), expect(dead_code, reason = "..."))]`.
+48. **Unsafe code needs an ADR.** Mark the module with
+    `#[expect(unsafe_code, reason = "ADR-0000")]`.
+49. **Formatting is default `rustfmt`,** with no `rustfmt.toml`.
+
+## Toolchain
+
+50. **Pin the toolchain.** `rust-toolchain.toml` names an exact stable version and the
+    `rustfmt` and `clippy` components. Nightly needs an ADR.
+51. **Set `edition` and `rust-version` once,** in `[workspace.package]`. In unpublished projects
+    `rust-version` matches the pinned toolchain. Published libraries declare the oldest version
+    they support and test it in CI.
+52. **Commit `Cargo.lock`.** Makefile targets pass `--locked`.
+53. **A toolchain upgrade is its own commit:** `chore(toolchain): bump to 1.xx.0`. Fixes for new
+    lints that also work on the old toolchain go in a commit before it; the rest go in the bump.
+
+## Dependencies
+
+54. **A new dependency is a technical decision.** Record it in an ADR; small ones go in the
+    collected ADR from rule 7.3. Prefer the standard library, then a crate already in
+    `Cargo.lock`. For a hard problem, prefer an established crate over your own implementation.
+55. **Declare each version once,** in `[workspace.dependencies]`. Members use `workspace = true`.
+    Skip for single-crate projects.
+56. **Enable only the features in use.** Set `default-features = false` when the defaults pull
+    in something unused.
+57. **No wildcard versions.** No git or path dependencies from outside the workspace without
+    an ADR. `deny.toml` sets `wildcards = "deny"` and `allow-wildcard-paths = true`; the latter
+    applies only to crates with `publish = false`.
+58. **`make lint` runs `cargo deny check bans licenses sources`,** configured in `deny.toml`, with
+    `multiple-versions = "deny"`. Advisories change without a commit, so `make audit` runs
+    `cargo deny check advisories` separately: daily in CI and before a release.
+
+## Tests
+
+59. **Unit tests live in the file they test,** in `#[cfg(test)] mod tests` at the bottom. When they
+    outgrow the code, move them to a `tests.rs` submodule. They use no network and write only to
+    temporary directories.
+60. **End-to-end tests live in `tests/e2e/` of a package,** one module per scenario, named after it:
+    `scenario_0007_summary.rs`. `tests/e2e/main.rs` declares every module; an undeclared one is
+    silently skipped. They use only the built binary or the public API.
+61. **Slow tests are marked `#[ignore = "slow"]`,** the only permitted reason to ignore a test.
+    `make test` and `make e2e` skip them; the `-all` targets pass `--include-ignored`, and CI runs
+    those before merge. When a target exceeds its budget, first make its slowest tests faster, then
+    mark them until it fits.
+62. **Doc examples on public items compile and run** under `make test-all`, which must not pass
+    `--all-targets` because that skips them. Examples that cannot run use `no_run` or `text`, never
+    `ignore`.
