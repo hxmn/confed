@@ -5,11 +5,9 @@
 //! page with `start`/`limit`.
 //!
 //! Inline comments are the exception: REST v1 cannot create, reply to or resolve
-//! them, so those go through the private plugin API the page view itself uses,
-//! `rest/inlinecomments/1.0`. It is undocumented and may change in any release;
-//! the request shapes come from captures of DC 9.5.4 (`tests/fixtures/dc-inline`),
-//! majors outside [`TESTED_MAJORS`] get a warning, and its failures name the step
-//! that failed.
+//! them, so those go through the undocumented API of the page view itself,
+//! `rest/inlinecomments/1.0`. A server outside [`TESTED_MAJORS`] gets a warning
+//! in the log before the first such call.
 
 mod admin;
 mod inline;
@@ -32,35 +30,43 @@ use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde_json::json;
 use std::path::Path;
 
-/// v1 collections are happiest at 100 per request; 200+ times out on older instances.
+// older instances time out from 200 up (SPEC-0003#s10)
 pub(crate) const PAGE_SIZE: usize = 100;
 
-/// The expansions a page needs to fill a [`PageSummary`] without extra round trips.
 const PAGE_EXPAND: &str = "version,ancestors,metadata.labels,space";
 const FULL_PAGE_EXPAND: &str = "body.storage,version,ancestors,metadata.labels,space";
 const COMMENT_EXPAND: &str =
     "body.storage,extensions.inlineProperties,extensions.resolution,ancestors,history,container";
 
-/// The private inline-comment API.
+// private API of the page view (SPEC-0003#s11)
 const INLINE_API: &str = "rest/inlinecomments/1.0/comments";
 
 /// Data Center majors the inline-comment API was captured on.
 pub const TESTED_MAJORS: &[u32] = &[9];
 
-/// What the page view sends for highlight positions. The real value records
-/// DOM positions confed cannot reproduce; the server accepts an empty list.
+// DOM positions only a browser has; an empty list is accepted (SPEC-0003#s11)
 const SERIALIZED_HIGHLIGHTS: &str = "[]";
 
+/// A client for one Confluence Data Center instance, on behalf of one credential.
+///
+/// Its operations are the [`ConfluenceClient`] and [`AdminClient`] traits.
 pub struct DcClient {
     http: Http,
     base_url: String,
     capabilities: Capabilities,
-    /// The product version, fetched once on first use of the private API.
-    version: tokio::sync::OnceCell<Option<String>>,
+    server_version: tokio::sync::OnceCell<Option<String>>,
 }
 
 impl DcClient {
-    /// `base_url` is the Confluence context root, e.g. `https://wiki.corp/confluence`.
+    /// Creates a client for the instance at `base_url`, the Confluence context root,
+    /// e.g. `https://wiki.corp/confluence`. No request is sent.
+    ///
+    /// `concurrency` caps the requests in flight; 0 keeps the default for Data Center.
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Url`] when `base_url` is not a URL the client can use, and
+    /// [`ApiError::Network`] when the HTTP client cannot be set up.
     pub fn new(base_url: &str, auth: Auth, concurrency: usize) -> ApiResult<Self> {
         let mut caps = Capabilities::data_center();
         if concurrency > 0 {
@@ -70,37 +76,24 @@ impl DcClient {
             http: Http::new(base_url, auth, caps.max_request_concurrency)?,
             base_url: base_url.trim_end_matches('/').to_string(),
             capabilities: caps,
-            version: tokio::sync::OnceCell::new(),
+            server_version: tokio::sync::OnceCell::new(),
         })
     }
 
+    /// The HTTP layer, for sending a request this client has no operation for.
+    #[must_use]
     pub fn http(&self) -> &Http {
         &self.http
     }
 
+    /// Sends requests through `http` instead: one with its own credential, retry
+    /// policy or shared request limit.
+    #[must_use]
     pub fn with_http(mut self, http: Http) -> Self {
         self.http = http;
         self
     }
 
-    /// Move a page the way the browser's "Move page" dialog does, through
-    /// `pages/movepage.action`: Data Center's REST API has no move between
-    /// spaces. The action keeps the page's id and history like the REST move.
-    ///
-    /// It is not a documented API. The form is the one a 9.5 browser was seen
-    /// to send: the page, the destination space, the new parent *by title*,
-    /// the position, `mode=ASYNC`, and the session's `atl_token`. The session
-    /// is opened as a browser's is, by viewing the page;
-    /// `X-Atlassian-Token: no-check` goes too, which is what lets a script
-    /// through where no session can be had. A refusal by the XSRF check
-    /// ("Session Expired", 403) is exit 9.
-    ///
-    /// The server answers before it has moved anything — `complete: false`,
-    /// and a `longTaskId` — and moves the pages in a background task. That
-    /// task is followed through `rest/api/longtask/{id}` until it finishes;
-    /// one that finishes unsuccessfully is an error with its messages. Even
-    /// then the caller reads the pages back: this answers for the task, not
-    /// for where the pages are.
     async fn move_by_web_action(
         &self,
         id: &PageId,
@@ -110,6 +103,7 @@ impl DcClient {
         let target_page = self
             .fetch_content(target.as_str(), &[("expand", "space".to_string())])
             .await?;
+        // the form a browser sends, new parent by title (SPEC-0003#s13)
         let mut form = vec![
             ("pageId", id.0.clone()),
             ("spaceKey", target_page.space_key().unwrap_or_default()),
@@ -118,8 +112,7 @@ impl DcClient {
                 "position",
                 match position {
                     MovePosition::Append => "append",
-                    // Not yet seen in a browser's request; a wrong guess is
-                    // caught when the page is read back.
+                    // a guess; the caller reads the page back (SPEC-0003#s13)
                     MovePosition::Before => "above",
                     MovePosition::After => "below",
                 }
@@ -127,7 +120,7 @@ impl DcClient {
             ),
             ("mode", "ASYNC".to_string()),
         ];
-        let session = self.web_session(id).await?;
+        let session = self.open_web_session(id).await?;
         if let Some(session) = &session {
             form.push(("atl_token", session.token.clone()));
         }
@@ -143,16 +136,13 @@ impl DcClient {
             ));
         }
         judge_web_move(&answer, self.flavor())?;
+        // answered before anything has moved (SPEC-0003#s15)
         match long_task_id(&answer.body) {
             Some(task) => self.follow_long_task(&task, "move").await,
             None => Ok(()),
         }
     }
 
-    /// Follow a background task until it finishes: `rest/api/longtask/{id}`.
-    /// Gives up waiting — not failing — after [`LONG_TASK_WAIT`]: the caller
-    /// keeps checking where the pages are for as long as it was told to.
-    /// `purpose` names the task in logs and errors ("move", "user deletion").
     async fn follow_long_task(&self, task: &str, purpose: &str) -> ApiResult<()> {
         let started = std::time::Instant::now();
         let mut polls = 0u32;
@@ -186,20 +176,18 @@ impl DcClient {
                     })
                 }
             }
+            // out of patience is not a failure (ADR-0021#d44)
             if started.elapsed() >= LONG_TASK_WAIT {
                 return Ok(());
             }
-            // The dialog's pace: five quick looks, then every half second.
             polls += 1;
-            let pause = if polls <= 5 { 100 } else { 500 };
+            let pause = if polls <= QUICK_POLLS { 100 } else { 500 };
             tokio::time::sleep(std::time::Duration::from_millis(pause)).await;
         }
     }
 
-    /// The web UI's session, as a browser holds it after viewing `page`: its
-    /// cookie, and the `atl_token` the page carries for its forms. `None`
-    /// when the server keeps no session for this credential.
-    async fn web_session(&self, page: &PageId) -> ApiResult<Option<WebSession>> {
+    // a page view opens the session its forms need (SPEC-0003#s14)
+    async fn open_web_session(&self, page: &PageId) -> ApiResult<Option<WebSession>> {
         let answer = self
             .http
             .get_web("pages/viewpage.action", &[("pageId", page.0.clone())], None)
@@ -213,10 +201,8 @@ impl DcClient {
         }))
     }
 
-    /// Whether the web move action takes a scripted request past its XSRF
-    /// check, asked about page 0, which does not exist: the check runs before
-    /// the action looks for the page, and there is nothing to move.
-    async fn probe_web_action(&self, page: &PageId) -> ApiResult<Probe> {
+    // page 0 does not exist, so nothing can move (SPEC-0003#s16)
+    async fn probe_web_action(&self, viewable: &PageId) -> ApiResult<Probe> {
         let form = vec![
             ("pageId", "0".to_string()),
             ("targetId", "0".to_string()),
@@ -224,9 +210,7 @@ impl DcClient {
         ];
         let answer = self.http.post_form(MOVE_ACTION, &form, None).await?;
         let answer = if answer.is_xsrf_refusal() {
-            // The page whose view gives a session is a real one; viewing it
-            // changes nothing.
-            let Some(session) = self.web_session(page).await? else {
+            let Some(session) = self.open_web_session(viewable).await? else {
                 return Ok(Probe::WebActionRefused);
             };
             let mut form = form;
@@ -241,9 +225,7 @@ impl DcClient {
             _ if answer.is_xsrf_refusal() || answer.is_login_page() => Probe::WebActionRefused,
             200..=399 => Probe::WebAction,
             405 => Probe::Unavailable,
-            // Struts' own answer for an action that is not there.
-            404 if answer.body.to_ascii_lowercase().contains("action mapped") => Probe::Unavailable,
-            // Any other 404: no such action, or no page 0 — not told apart.
+            404 if is_unmapped_action(&answer.body) => Probe::Unavailable,
             _ => Probe::Unknown,
         })
     }
@@ -254,10 +236,7 @@ impl DcClient {
             .await
     }
 
-    /// Second half of creating a comment with mentions or page links: the
-    /// comment exists with plain text, and gets its real body through the
-    /// content API, which takes storage as is. A failure here must not fail the
-    /// create — the comment is on the server — so it is reported, with the fix.
+    // the comment exists by now, so a failure only warns (SPEC-0003#s12)
     async fn put_links_back(&self, comment: &mut Comment, body: &str, posted: &str) {
         if let Err(e) = self
             .update_comment(&comment.id, CommentKind::Inline, body)
@@ -274,8 +253,43 @@ impl DcClient {
         }
     }
 
-    async fn cached_version(&self) -> Option<String> {
-        self.version
+    async fn walk_versions(&self, id: &PageId, limit: usize) -> ApiResult<Vec<PageVersion>> {
+        let current = self
+            .fetch_content(id.as_str(), &[("expand", "version".to_string())])
+            .await?;
+        let latest = current.version.map(v1::Version::into_domain);
+        let Some(latest) = latest else {
+            return Ok(Vec::new());
+        };
+        let mut versions = vec![latest.clone()];
+        let mut number = latest.number;
+        while versions.len() < limit && number > 1 {
+            number -= 1;
+            let old = self
+                .fetch_content(
+                    id.as_str(),
+                    &[
+                        ("status", "historical".to_string()),
+                        ("version", number.to_string()),
+                        ("expand", "version".to_string()),
+                    ],
+                )
+                .await;
+            match old {
+                Ok(content) => {
+                    if let Some(v) = content.version.map(v1::Version::into_domain) {
+                        versions.push(PageVersion { number, ..v });
+                    }
+                }
+                Err(ApiError::NotFound(_)) => break,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(versions)
+    }
+
+    async fn load_version(&self) -> Option<String> {
+        self.server_version
             .get_or_init(|| async {
                 let manifest = self
                     .http
@@ -288,11 +302,9 @@ impl DcClient {
             .clone()
     }
 
-    /// Before the first call to the private API: warn when this server's major
-    /// is one the API was not captured on.
-    async fn check_inline_api(&self) {
-        let version = self.cached_version().await;
+    async fn warn_if_untested(&self) {
         static WARNED: std::sync::Once = std::sync::Once::new();
+        let version = self.load_version().await;
         let major = version
             .as_deref()
             .and_then(|v| v.split('.').next()?.parse::<u32>().ok());
@@ -312,9 +324,8 @@ impl DcClient {
         }
     }
 
-    /// Name the step that failed and what the status means for this API.
-    async fn inline_error(&self, step: &str, err: ApiError) -> ApiError {
-        let on = match self.cached_version().await {
+    async fn explain_inline_error(&self, step: &str, err: ApiError) -> ApiError {
+        let on = match self.load_version().await {
             Some(v) => format!("Data Center {v}"),
             None => "this Data Center".to_string(),
         };
@@ -342,12 +353,13 @@ impl DcClient {
     }
 }
 
-/// `<version>9.5.4</version>` from the applinks manifest (XML by default,
-/// JSON when the server prefers it).
+fn is_unmapped_action(body: &str) -> bool {
+    body.to_ascii_lowercase().contains("action mapped")
+}
+
 fn parse_manifest_version(manifest: &str) -> Option<String> {
-    let value = if let Some(start) = manifest.find("<version>") {
-        let rest = &manifest[start + "<version>".len()..];
-        rest[..rest.find('<')?].to_string()
+    let value = if let Some((_, rest)) = manifest.split_once("<version>") {
+        rest.split_once('<')?.0.to_string()
     } else {
         let json: serde_json::Value = serde_json::from_str(manifest).ok()?;
         json.get("version")?.as_str()?.to_string()
@@ -356,53 +368,57 @@ fn parse_manifest_version(manifest: &str) -> Option<String> {
     (!value.is_empty()).then(|| value.to_string())
 }
 
-/// The body without its `<ac:link>` elements, each replaced by the text a reader
-/// would see. Data Center's inline-comment API answers 500 to a body with a
-/// mention or page link; the comment is created from this, and the real body
-/// put through the content API right after.
-fn without_ac_links(body: &str) -> String {
+fn replace_links(body: &str) -> String {
     let mut out = String::with_capacity(body.len());
     let mut rest = body;
-    while let Some(start) = rest.find("<ac:link") {
-        out.push_str(&rest[..start]);
-        let tail = &rest[start..];
-        let open_end = tail.find('>').map_or(tail.len(), |i| i + 1);
-        let end = if tail[..open_end].ends_with("/>") {
-            open_end
-        } else {
-            tail.find("</ac:link>")
-                .map_or(tail.len(), |i| i + "</ac:link>".len())
-        };
-        out.push_str(&link_text(&tail[..end]));
-        rest = &tail[end..];
+    while let Some((before, tail)) = rest
+        .find("<ac:link")
+        .and_then(|start| rest.split_at_checked(start))
+    {
+        out.push_str(before);
+        let (link, after) = split_link(tail);
+        out.push_str(&link_text(link));
+        rest = after;
     }
     out.push_str(rest);
     out
 }
 
-/// What a reader sees for one `<ac:link>…</ac:link>`.
-fn link_text(link: &str) -> String {
-    let between = |s: &str, a: &str, b: &str| -> Option<String> {
-        let i = s.find(a)? + a.len();
-        let j = s[i..].find(b)? + i;
-        Some(s[i..j].to_string())
+fn split_link(text: &str) -> (&str, &str) {
+    let open_tag = text.split_inclusive('>').next().unwrap_or(text);
+    let end = if open_tag.ends_with("/>") {
+        open_tag.len()
+    } else {
+        text.find("</ac:link>")
+            .map_or(text.len(), |i| i + "</ac:link>".len())
     };
-    let attr = |name: &str| between(link, &format!("{name}=\""), "\"");
-    let label = between(link, "<![CDATA[", "]]>").or_else(|| {
-        between(link, "<ac:link-body>", "</ac:link-body>").map(|inner| {
-            let mut text = String::new();
-            let mut in_tag = false;
-            for c in inner.chars() {
-                match c {
-                    '<' => in_tag = true,
-                    '>' => in_tag = false,
-                    c if !in_tag => text.push(c),
-                    _ => {}
-                }
-            }
-            text
-        })
-    });
+    text.split_at_checked(end).unwrap_or((text, ""))
+}
+
+fn between<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
+    let (_, rest) = text.split_once(open)?;
+    Some(rest.split_once(close)?.0)
+}
+
+fn strip_tags(markup: &str) -> String {
+    let mut text = String::new();
+    let mut in_tag = false;
+    for c in markup.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            c if !in_tag => text.push(c),
+            _ => {}
+        }
+    }
+    text
+}
+
+fn link_text(link: &str) -> String {
+    let attr = |name: &str| between(link, &format!("{name}=\""), "\"").map(str::to_string);
+    let label = between(link, "<![CDATA[", "]]>")
+        .map(str::to_string)
+        .or_else(|| between(link, "<ac:link-body>", "</ac:link-body>").map(strip_tags));
     if let Some(label) = label.filter(|l| !l.trim().is_empty()) {
         return label;
     }
@@ -417,12 +433,16 @@ fn link_text(link: &str) -> String {
         .unwrap_or_default()
 }
 
+fn to_numeric(id: &CommentId) -> serde_json::Value {
+    id.as_str()
+        .parse::<u64>()
+        .map_or_else(|_| id.as_str().into(), Into::into)
+}
+
 fn now_millis() -> String {
     chrono::Utc::now().timestamp_millis().to_string()
 }
 
-/// A username is a path segment, so `/` and `?` must not survive, but the dots
-/// and hyphens usernames are full of should stay readable.
 pub(crate) fn encode_path(value: &str) -> String {
     utf8_percent_encode(value, percent_encoding::NON_ALPHANUMERIC)
         .to_string()
@@ -446,14 +466,12 @@ fn ancestors(parent: Option<&PageId>) -> serde_json::Value {
     }
 }
 
-/// The web UI's move action, the one the "Move page" dialog submits.
+// the only move between spaces there is (SPEC-0003#s13)
 const MOVE_ACTION: &str = "pages/movepage.action";
 
-/// How long to follow a background move task before leaving the waiting to
-/// the caller.
 const LONG_TASK_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+const QUICK_POLLS: u32 = 5;
 
-/// The background task a web action answered with, from its JSON answer.
 fn long_task_id(body: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(body).ok()?;
     ["longTaskId", "taskId", "longtaskId"]
@@ -465,20 +483,14 @@ fn long_task_id(body: &str) -> Option<String> {
         })
 }
 
-/// Where a background task stands.
 #[derive(Debug, PartialEq, Eq)]
 enum LongTask {
     Running,
     Succeeded,
-    /// With what its messages say.
     Failed(String),
 }
 
-/// Read `rest/api/longtask/{id}` the way Data Center's own move dialog does
-/// (9.5.4, `page-move-resources.js`): failed as soon as `successful` is
-/// false, with the last message's `translation` as the reason; done when it
-/// is successful and `percentageComplete` reaches 100. Nothing else in the
-/// answer is relied on.
+// the two fields the server's own dialog reads, no others (SPEC-0003#s15)
 fn long_task_state(status: &serde_json::Value) -> LongTask {
     if status["successful"].as_bool() == Some(false) {
         let reason = status["messages"]
@@ -498,24 +510,26 @@ fn long_task_state(status: &serde_json::Value) -> LongTask {
     LongTask::Running
 }
 
-/// A web UI session: its cookie, and the token its forms carry.
 struct WebSession {
     cookie: String,
     token: String,
 }
 
-/// The `atl_token` a Confluence page embeds for its forms.
+fn enclosing_tag(html: &str, at: usize) -> Option<&str> {
+    let start = html.get(..at)?.rfind('<').unwrap_or(at);
+    let end = html.get(at..)?.find('>').map_or(html.len(), |i| at + i);
+    html.get(start..end)
+}
+
 fn page_token(html: &str) -> Option<String> {
     for name in [
         r#"name="ajs-atl-token""#,
         r#"name="atlassian-token""#,
         r#"id="atlassian-token""#,
     ] {
-        let Some(at) = html.find(name) else { continue };
-        // The tag around the attribute, whichever order its attributes are in.
-        let start = html[..at].rfind('<').unwrap_or(at);
-        let end = at + html[at..].find('>').unwrap_or(html.len() - at);
-        let tag = &html[start..end];
+        let Some(tag) = html.find(name).and_then(|at| enclosing_tag(html, at)) else {
+            continue;
+        };
         if let Some(value) = tag
             .split(r#"content=""#)
             .nth(1)
@@ -540,7 +554,6 @@ fn xsrf_refused(flavor: Flavor, detail: &str) -> ApiError {
     )
 }
 
-/// What the move form's answer says, short of reading the page back.
 fn judge_web_move(answer: &confed_api::WebAnswer, flavor: Flavor) -> ApiResult<()> {
     if answer.is_login_page() {
         return Err(ApiError::Auth(format!(
@@ -589,8 +602,7 @@ impl ConfluenceClient for DcClient {
     }
 
     async fn lookup_user(&self, reference: &UserReference) -> ApiResult<User> {
-        // Data Center takes exactly one of these, and userkey is what mentions
-        // in page content carry.
+        // exactly one of the three is accepted (SPEC-0003#s17)
         let query = match reference {
             UserReference::UserKey(key) => ("key", key.clone()),
             UserReference::Username(name) => ("username", name.clone()),
@@ -604,8 +616,7 @@ impl ConfluenceClient for DcClient {
     }
 
     fn user_profile_url(&self, user: &User) -> String {
-        // Data Center profiles live at a tilde-prefixed username, not at the
-        // opaque key the markup uses.
+        // profiles are addressed by username, never by userkey (SPEC-0003#s17)
         match &user.username {
             Some(username) => format!("{}/display/~{}", self.base_url, encode_path(username)),
             None => format!("{}/display", self.base_url),
@@ -720,10 +731,7 @@ impl ConfluenceClient for DcClient {
         if page.summary.parent_id.is_none() {
             page.summary.parent_id = new.parent_id.clone();
         }
-        // The page exists from here on: a label the server refuses must not
-        // turn its creation into an error, or the caller would never learn
-        // the page's id and create it again. The page comes back with the
-        // labels it has, and the next push adds the rest.
+        // the page exists, so a refused label is not an error (ADR-0021#d41)
         let mut added = Vec::new();
         for label in &new.labels {
             match self.add_label(&page.summary.id, label).await {
@@ -772,7 +780,7 @@ impl ConfluenceClient for DcClient {
         let mut page = updated.into_page("");
         if page.body_storage.is_empty() {
             if let Some(body) = &update.body_storage {
-                page.body_storage = body.clone();
+                page.body_storage.clone_from(body);
             }
         }
         Ok(page)
@@ -784,8 +792,6 @@ impl ConfluenceClient for DcClient {
 
     async fn move_page(&self, id: &PageId, parent: &PageId, pos: Position) -> ApiResult<()> {
         match pos {
-            // Re-parenting is a normal content update with new ancestors, which means
-            // it needs a version bump like any other edit.
             Position::Append => {
                 let current = self
                     .fetch_content(id.as_str(), &[("expand", "version".to_string())])
@@ -804,8 +810,6 @@ impl ConfluenceClient for DcClient {
                     .await?;
                 Ok(())
             }
-            // Sibling ordering needs a move endpoint: the REST one where there is
-            // one, else — Data Center — the web UI's, as for a move between spaces.
             Position::Before(sibling) | Position::After(sibling) => {
                 let position = match pos {
                     Position::Before(_) => MovePosition::Before,
@@ -927,7 +931,7 @@ impl ConfluenceClient for DcClient {
     }
 
     async fn delete_attachment(&self, id: &AttachmentId) -> ApiResult<()> {
-        // Attachments are content, so they are deleted through the content endpoint.
+        // attachments are content (SPEC-0003#s24)
         self.http.delete(&format!("rest/api/content/{id}")).await
     }
 
@@ -978,8 +982,6 @@ impl ConfluenceClient for DcClient {
         }
         let created: v1::Content = self.http.post_json("rest/api/content", &payload).await?;
         let mut comment = created.into_comment(page);
-        // A freshly created comment has no `extensions`, so it always parses as a
-        // footer comment — which is exactly what this endpoint creates.
         if comment.body_storage.is_empty() {
             comment.body_storage = body.to_string();
         }
@@ -995,20 +997,16 @@ impl ConfluenceClient for DcClient {
         anchor: &InlineAnchor,
         body: &str,
     ) -> ApiResult<Comment> {
-        self.check_inline_api().await;
+        self.warn_if_untested().await;
         let version = self
             .fetch_content(page.as_str(), &[("expand", "version".to_string())])
             .await?
             .summary("")
             .version;
-        // The page view's own request (fixtures/dc-inline/create.request.json),
-        // less the author fields the server takes from the credentials.
+        // a link in the body is answered with a 500 (SPEC-0003#s12)
         let has_links = body.contains("<ac:link");
-        let posted_body = if has_links {
-            without_ac_links(body)
-        } else {
-            body.to_string()
-        };
+        let posted_body = replace_links(body);
+        // the page view's request, less its author fields (SPEC-0003#s11)
         let payload = json!({
             "originalSelection": anchor.text,
             "body": posted_body,
@@ -1027,7 +1025,7 @@ impl ConfluenceClient for DcClient {
         });
         let created: inline::InlineComment = match self.http.post_json(INLINE_API, &payload).await {
             Ok(c) => c,
-            Err(e) => return Err(self.inline_error("create inline comment", e).await),
+            Err(e) => return Err(self.explain_inline_error("create inline comment", e).await),
         };
         let mut comment = created.into_comment(page);
         comment.body_storage = body.to_string();
@@ -1036,7 +1034,7 @@ impl ConfluenceClient for DcClient {
         }
         if let Some(a) = comment.anchor.as_mut() {
             if a.text.is_empty() {
-                a.text = anchor.text.clone();
+                a.text.clone_from(&anchor.text);
             }
             a.match_index = anchor.match_index;
             a.match_count = anchor.match_count;
@@ -1050,18 +1048,11 @@ impl ConfluenceClient for DcClient {
         parent: &CommentId,
         body: &str,
     ) -> ApiResult<Comment> {
-        self.check_inline_api().await;
-        let parent_id: serde_json::Value = parent
-            .as_str()
-            .parse::<u64>()
-            .map_or_else(|_| parent.as_str().into(), Into::into);
+        self.warn_if_untested().await;
+        // a link in the body is answered with a 500 (SPEC-0003#s12)
         let has_links = body.contains("<ac:link");
-        let posted_body = if has_links {
-            without_ac_links(body)
-        } else {
-            body.to_string()
-        };
-        let payload = json!({ "body": posted_body, "commentId": parent_id });
+        let posted_body = replace_links(body);
+        let payload = json!({ "body": posted_body, "commentId": to_numeric(parent) });
         let path = format!(
             "{INLINE_API}/{}/replies?containerId={}",
             encode(parent.as_str()),
@@ -1069,7 +1060,11 @@ impl ConfluenceClient for DcClient {
         );
         let created: inline::InlineComment = match self.http.post_json(&path, &payload).await {
             Ok(c) => c,
-            Err(e) => return Err(self.inline_error("reply to inline comment", e).await),
+            Err(e) => {
+                return Err(self
+                    .explain_inline_error("reply to inline comment", e)
+                    .await)
+            }
         };
         let mut comment = created.into_comment(page);
         comment.body_storage = body.to_string();
@@ -1084,7 +1079,7 @@ impl ConfluenceClient for DcClient {
     }
 
     async fn resolve_comment(&self, id: &CommentId) -> ApiResult<()> {
-        // The page view sends the whole comment back; rebuild it from REST v1.
+        // the resolve call wants the whole comment back (SPEC-0003#s11)
         let content = self
             .fetch_content(id.as_str(), &[("expand", COMMENT_EXPAND.to_string())])
             .await?;
@@ -1098,13 +1093,9 @@ impl ConfluenceClient for DcClient {
                 "resolve a page (footer) comment — Data Center only resolves inline threads",
             ));
         };
-        self.check_inline_api().await;
-        let numeric: serde_json::Value = id
-            .as_str()
-            .parse::<u64>()
-            .map_or_else(|_| id.as_str().into(), Into::into);
+        self.warn_if_untested().await;
         let payload = json!({
-            "id": numeric,
+            "id": to_numeric(id),
             "originalSelection": anchor.text,
             "body": comment.body_storage,
             "matchIndex": 0,
@@ -1126,7 +1117,7 @@ impl ConfluenceClient for DcClient {
         );
         let answer: inline::ResolveResponse = match self.http.put_json(&path, &payload).await {
             Ok(r) => r,
-            Err(e) => return Err(self.inline_error("resolve inline comment", e).await),
+            Err(e) => return Err(self.explain_inline_error("resolve inline comment", e).await),
         };
         if answer.resolve_properties.is_some_and(|r| !r.resolved) {
             return Err(ApiError::Rejected(format!(
@@ -1136,8 +1127,7 @@ impl ConfluenceClient for DcClient {
         Ok(())
     }
 
-    /// Comments are content on Data Center, inline ones included, so the
-    /// public REST v1 content endpoint edits and deletes both.
+    // comments are content, inline ones too (SPEC-0003#s24)
     async fn update_comment(
         &self,
         id: &CommentId,
@@ -1174,7 +1164,7 @@ impl ConfluenceClient for DcClient {
     }
 
     async fn server_version(&self) -> ApiResult<Option<String>> {
-        Ok(self.cached_version().await)
+        Ok(self.load_version().await)
     }
 
     async fn search_users(&self, query: &str, limit: usize) -> ApiResult<Vec<User>> {
@@ -1205,13 +1195,9 @@ impl ConfluenceClient for DcClient {
             .collect())
     }
 
-    /// Version history. `rest/api/content/{id}/version` is missing on some Data
-    /// Center releases (9.5.4 answers 404), so the experimental endpoint is
-    /// tried next, and failing that each version is read through the content
-    /// endpoint every release has. A 404 means a missing page only when the
-    /// page itself is missing.
     async fn get_page_versions(&self, id: &PageId, limit: usize) -> ApiResult<Vec<PageVersion>> {
         let limit = limit.max(1);
+        // some releases have only one of the two, or neither (SPEC-0003#s18)
         for endpoint in ["rest/api/content", "rest/experimental/content"] {
             let listed: ApiResult<Vec<v1::Version>> = collect_offset(
                 &self.http,
@@ -1223,45 +1209,12 @@ impl ConfluenceClient for DcClient {
             .await;
             match listed {
                 Ok(raw) => return Ok(raw.into_iter().map(v1::Version::into_domain).collect()),
-                Err(ApiError::NotFound(_)) => continue,
+                Err(ApiError::NotFound(_)) => {}
                 Err(e) => return Err(e),
             }
         }
 
-        // No history endpoint: walk back from the current version.
-        let current = self
-            .fetch_content(id.as_str(), &[("expand", "version".to_string())])
-            .await?;
-        let latest = current.version.map(v1::Version::into_domain);
-        let Some(latest) = latest else {
-            return Ok(Vec::new());
-        };
-        let mut versions = vec![latest.clone()];
-        let mut number = latest.number;
-        while versions.len() < limit && number > 1 {
-            number -= 1;
-            let old = self
-                .fetch_content(
-                    id.as_str(),
-                    &[
-                        ("status", "historical".to_string()),
-                        ("version", number.to_string()),
-                        ("expand", "version".to_string()),
-                    ],
-                )
-                .await;
-            match old {
-                Ok(content) => {
-                    if let Some(v) = content.version.map(v1::Version::into_domain) {
-                        versions.push(PageVersion { number, ..v });
-                    }
-                }
-                // A version the server no longer keeps ends the walk.
-                Err(ApiError::NotFound(_)) => break,
-                Err(e) => return Err(e),
-            }
-        }
-        Ok(versions)
+        self.walk_versions(id, limit).await
     }
 
     async fn get_page_at_version(&self, id: &PageId, version: u32) -> ApiResult<Page> {
@@ -1299,7 +1252,7 @@ impl AdminClient for DcClient {
     }
 
     async fn user_groups(&self, user: &str) -> ApiResult<Vec<Group>> {
-        self.admin_user_groups(user).await
+        self.fetch_user_groups(user).await
     }
 
     async fn list_groups(&self, limit: Option<usize>) -> ApiResult<Vec<Group>> {
@@ -1315,19 +1268,19 @@ impl AdminClient for DcClient {
     }
 
     async fn group_members(&self, group: &str, limit: Option<usize>) -> ApiResult<Vec<User>> {
-        self.admin_group_members(group, limit).await
+        self.fetch_group_members(group, limit).await
     }
 
     async fn add_group_member(&self, group: &str, user: &str) -> ApiResult<()> {
-        self.admin_membership(group, user, true).await
+        self.admin_set_membership(group, user, true).await
     }
 
     async fn remove_group_member(&self, group: &str, user: &str) -> ApiResult<()> {
-        self.admin_membership(group, user, false).await
+        self.admin_set_membership(group, user, false).await
     }
 
     async fn space_permissions(&self, space_key: &str) -> ApiResult<Vec<SpacePermission>> {
-        self.admin_space_permissions(space_key).await
+        self.fetch_space_permissions(space_key).await
     }
 
     async fn grant_space_permissions(
@@ -1371,12 +1324,10 @@ mod tests {
             state(serde_json::json!({ "percentageComplete": 100, "successful": true })),
             LongTask::Succeeded
         );
-        // `finished` is not something the dialog reads, and neither does confed.
         assert_eq!(
             state(serde_json::json!({ "finished": true, "successful": true })),
             LongTask::Running
         );
-        // Failed as soon as it says so, with the last message.
         assert_eq!(
             state(
                 serde_json::json!({ "percentageComplete": 30, "successful": false,
@@ -1406,10 +1357,10 @@ mod tests {
                     <ac:link><ri:page ri:content-title=\"CH-200.1\" /><ac:plain-text-link-body><![CDATA[the spec]]></ac:plain-text-link-body></ac:link> \
                     and <ac:link><ri:page ri:content-title=\"Glossary\" /></ac:link>.</p>";
         assert_eq!(
-            without_ac_links(body),
+            replace_links(body),
             "<p>Ask @ff8081 about the spec and Glossary.</p>"
         );
-        assert_eq!(without_ac_links("<p>plain</p>"), "<p>plain</p>");
+        assert_eq!(replace_links("<p>plain</p>"), "<p>plain</p>");
     }
 
     #[test]

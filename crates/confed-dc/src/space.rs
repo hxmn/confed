@@ -1,28 +1,16 @@
-//! Creating a space on Data Center: `POST rest/api/space`, or
-//! `rest/api/space/_private` for one only its creator sees. The server makes
-//! the home page itself.
-//!
-//! Data Center has no REST call that says whether an account holds the global
-//! "Create Space" permission, so [`DcClient::dc_probe_create_space`] asks the
-//! create endpoint itself with a key no server accepts (`!`): it checks the
-//! permission before the key, so a refusal of the permission (403) is told
-//! apart from a refusal of the key (400), and nothing can be created.
-
 use crate::{encode_path, DcClient};
 use confed_api::error::{ApiError, ApiResult};
 use confed_api::types::{NewSpace, Probe, Space, SpaceRefusal};
 use confed_api::wire::{server_message, space_refusal, v1};
 use serde_json::json;
 
-/// The key the permission probe sends: not alphanumeric, so never a space.
+// refused after the permission check, so nothing is created (SPEC-0003#s20)
 const PROBE_KEY: &str = "!";
 
 impl DcClient {
-    /// `GET rest/api/space/{key}`, which — unlike the listing — answers for an
-    /// archived space as for a current one.
+    // unlike the listing, this answers for archived spaces too (SPEC-0003#s19)
     pub(crate) async fn dc_find_space(&self, key: &str) -> ApiResult<Option<Space>> {
-        // `~` is unreserved in a URL, and a personal key starts with it.
-        let path = format!("rest/api/space/{}", encode_path(key).replace("%7E", "~"));
+        let path = format!("rest/api/space/{}", encode_space_key(key));
         match self
             .http
             .get_json::<v1::Space>(&path, &[("expand", "homepage".to_string())])
@@ -54,8 +42,7 @@ impl DcClient {
                 source: e,
             })?;
         let mut space = created.into_domain();
-        // The answer names the home page only when asked to expand it, which
-        // a create does not take: read the space back for it.
+        // a create does not say which page is the home page (SPEC-0003#s19)
         if space.homepage_id.is_none() {
             if let Some(read) = self.dc_find_space(&new.key).await? {
                 space = read;
@@ -81,7 +68,10 @@ impl DcClient {
     }
 }
 
-/// A refused create, as the error confed reports.
+fn encode_space_key(key: &str) -> String {
+    encode_path(key).replace("%7E", "~")
+}
+
 fn refused(status: u16, body: &str, key: &str, path: &str) -> ApiError {
     let said = server_message(body);
     match space_refusal(status, body) {

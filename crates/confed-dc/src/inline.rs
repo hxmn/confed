@@ -1,13 +1,8 @@
-//! DTOs for Data Center's private inline-comment plugin API,
-//! `rest/inlinecomments/1.0`. Undocumented: shapes are taken from the page
-//! view's own requests (see `tests/fixtures/dc-inline`), so every field is
-//! optional and unknown ones are ignored.
-
 use confed_api::types::{Comment, CommentId, CommentKind, InlineAnchor, PageId};
 use confed_api::wire::Id;
 use serde::Deserialize;
 
-/// A comment as the plugin returns it from create and reply.
+// undocumented, so no field is relied on to be there (SPEC-0003#s11)
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InlineComment {
@@ -16,16 +11,14 @@ pub struct InlineComment {
     pub body: Option<String>,
     #[serde(default)]
     pub author_display_name: Option<String>,
-    /// Epoch milliseconds in responses; the page view echoes it back as text.
     #[serde(default)]
     pub last_modification_date: Option<serde_json::Value>,
     #[serde(default)]
     pub marker_ref: Option<String>,
     #[serde(default)]
     pub original_selection: Option<String>,
-    /// On a reply: the thread's root comment.
-    #[serde(default)]
-    pub comment_id: Option<Id>,
+    #[serde(rename = "commentId", default)]
+    pub thread_root: Option<Id>,
     #[serde(default)]
     pub resolve_properties: Option<ResolveProperties>,
 }
@@ -37,7 +30,6 @@ pub struct ResolveProperties {
     pub resolved: bool,
 }
 
-/// The body of a resolve response.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResolveResponse {
@@ -55,7 +47,7 @@ impl InlineComment {
             serde_json::Value::String(s) => Some(s.clone()),
             _ => None,
         });
-        let parent = self.comment_id.map(|i| CommentId::new(i.as_string()));
+        let parent = self.thread_root.map(|i| CommentId::new(i.as_string()));
         let anchor = (parent.is_none()).then(|| InlineAnchor {
             text: self.original_selection.clone().unwrap_or_default(),
             marker_ref: self.marker_ref.clone(),

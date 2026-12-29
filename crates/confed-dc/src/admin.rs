@@ -1,9 +1,3 @@
-//! Administration on Data Center: users and groups (`rest/api/admin/*`, 8.4+),
-//! group membership, and space permissions (`rest/api/space/{key}/permissions`,
-//! 9.1+). Shapes are from Atlassian's 10.1 `OpenAPI` description; the space
-//! permission listing is read the way a 9.1 server answers it, where a user is
-//! known only by userkey.
-
 use crate::{encode_path, DcClient, PAGE_SIZE};
 use confed_api::client::ConfluenceClient;
 use confed_api::error::{ApiError, ApiResult};
@@ -15,14 +9,12 @@ use confed_api::types::{
 use confed_api::wire::v1;
 use serde::Deserialize;
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::hash_map::{Entry, HashMap};
 
-/// The release that brought the user and group administration API.
+// the releases that brought the two APIs (SPEC-0003#s21)
 pub(crate) const ADMIN_USERS_SINCE: (u32, u32) = (8, 4);
-/// The release that brought the space permission API.
 pub(crate) const SPACE_PERMISSIONS_SINCE: (u32, u32) = (9, 1);
 
-/// `rest/api/group` and `rest/api/user/memberof` list groups as `{name}`.
 #[derive(Debug, Deserialize)]
 struct GroupDto {
     name: String,
@@ -57,7 +49,6 @@ struct PermissionDto {
     subject: Option<SubjectDto>,
 }
 
-/// `9.5.4` → `(9, 5)`.
 fn major_minor(version: &str) -> Option<(u32, u32)> {
     let mut parts = version.trim().split('.');
     let major = parts.next()?.parse().ok()?;
@@ -66,14 +57,13 @@ fn major_minor(version: &str) -> Option<(u32, u32)> {
 }
 
 impl DcClient {
-    /// Refuse, before sending anything, an operation this server's release is
-    /// known to lack. A server that does not say its version is tried.
     pub(crate) async fn require_version(
         &self,
         since: (u32, u32),
         operation: &str,
     ) -> ApiResult<()> {
-        let Some(version) = self.cached_version().await else {
+        // a server that hides its version is tried anyway (ADR-0021#d43)
+        let Some(version) = self.load_version().await else {
             return Ok(());
         };
         match major_minor(&version) {
@@ -88,7 +78,7 @@ impl DcClient {
         }
     }
 
-    async fn user_key(&self, username: &str) -> ApiResult<String> {
+    async fn find_user_key(&self, username: &str) -> ApiResult<String> {
         let user = self
             .lookup_user(&UserReference::Username(username.to_string()))
             .await?;
@@ -96,11 +86,10 @@ impl DcClient {
             .ok_or_else(|| ApiError::NotFound(format!("user {username} has no userkey")))
     }
 
-    /// The path segment of a space permission endpoint that names `subject`.
-    async fn subject_path(&self, subject: &Subject) -> ApiResult<String> {
+    async fn build_subject_path(&self, subject: &Subject) -> ApiResult<String> {
         Ok(match subject {
             Subject::User(username) => {
-                format!("user/{}", encode_path(&self.user_key(username).await?))
+                format!("user/{}", encode_path(&self.find_user_key(username).await?))
             }
             Subject::Group(name) => format!("group/{}", encode_path(name)),
             Subject::Anonymous => "anonymous".to_string(),
@@ -123,7 +112,7 @@ impl DcClient {
             .http
             .post_json_sensitive("rest/api/admin/user", &body)
             .await;
-        // The password's copy in the request body goes as soon as it is sent.
+        // the body's copy of the password goes as soon as it is sent (ADR-0021#d42)
         if let Some(serde_json::Value::String(password)) = body.get_mut("password") {
             zeroize::Zeroize::zeroize(password);
         }
@@ -177,7 +166,7 @@ impl DcClient {
             .await
     }
 
-    /// Deleting a user is a background task; follow it to the end.
+    // answered before the user is gone (SPEC-0003#s15)
     pub(crate) async fn admin_delete_user(&self, username: &str) -> ApiResult<()> {
         self.require_version(ADMIN_USERS_SINCE, "delete a user")
             .await?;
@@ -196,7 +185,7 @@ impl DcClient {
         }
     }
 
-    pub(crate) async fn admin_user_groups(&self, username: &str) -> ApiResult<Vec<Group>> {
+    pub(crate) async fn fetch_user_groups(&self, username: &str) -> ApiResult<Vec<Group>> {
         let raw: Vec<GroupDto> = collect_offset(
             &self.http,
             "rest/api/user/memberof",
@@ -229,7 +218,7 @@ impl DcClient {
     pub(crate) async fn admin_create_group(&self, name: &str) -> ApiResult<Group> {
         self.require_version(ADMIN_USERS_SINCE, "create a group")
             .await?;
-        // The server reads the body as a typed entity and refuses it without `type`.
+        // refused without `type` (SPEC-0003#s22)
         let body = json!({ "type": "group", "name": name });
         let created: Option<GroupDto> = self.http.post_json("rest/api/admin/group", &body).await?;
         Ok(Group {
@@ -246,7 +235,7 @@ impl DcClient {
             .await
     }
 
-    pub(crate) async fn admin_group_members(
+    pub(crate) async fn fetch_group_members(
         &self,
         group: &str,
         limit: Option<usize>,
@@ -259,8 +248,7 @@ impl DcClient {
             limit,
         )
         .await?;
-        // The member listing answers a group that does not exist with no
-        // members; only the group itself tells the two apart.
+        // a missing group is listed as an empty one (SPEC-0003#s23)
         if raw.is_empty() {
             let path = format!("rest/api/group/{}", encode_path(group));
             match self.http.get_json::<GroupDto>(&path, &[]).await {
@@ -274,7 +262,7 @@ impl DcClient {
         Ok(raw.into_iter().map(v1::User::into_domain).collect())
     }
 
-    pub(crate) async fn admin_membership(
+    pub(crate) async fn admin_set_membership(
         &self,
         group: &str,
         username: &str,
@@ -298,7 +286,7 @@ impl DcClient {
         }
     }
 
-    pub(crate) async fn admin_space_permissions(
+    pub(crate) async fn fetch_space_permissions(
         &self,
         space_key: &str,
     ) -> ApiResult<Vec<SpacePermission>> {
@@ -311,8 +299,7 @@ impl DcClient {
                 &[],
             )
             .await?;
-        // A 9.1 server names a user only by userkey: look each one up once,
-        // for the name to show and the username to name them by.
+        // some servers name a user only by userkey (SPEC-0003#s21)
         let mut people: HashMap<String, Option<User>> = HashMap::new();
         let mut out = Vec::with_capacity(raw.len());
         for permission in raw {
@@ -328,14 +315,15 @@ impl DcClient {
                     let mut username = subject.username;
                     let mut name = subject.display_name;
                     if let (true, Some(key)) = (username.is_none(), &subject.user_key) {
-                        if !people.contains_key(key) {
-                            let found = self
-                                .lookup_user(&UserReference::UserKey(key.clone()))
-                                .await
-                                .ok();
-                            people.insert(key.clone(), found);
-                        }
-                        if let Some(user) = &people[key] {
+                        let known = match people.entry(key.clone()) {
+                            Entry::Occupied(known) => known.into_mut(),
+                            Entry::Vacant(unknown) => unknown.insert(
+                                self.lookup_user(&UserReference::UserKey(key.clone()))
+                                    .await
+                                    .ok(),
+                            ),
+                        };
+                        if let Some(user) = known {
                             username = user.username.clone();
                             name.get_or_insert_with(|| user.display_name.clone());
                         }
@@ -388,7 +376,7 @@ impl DcClient {
         let path = format!(
             "rest/api/space/{}/permissions/{}/{}",
             encode_path(space_key),
-            self.subject_path(subject).await?,
+            self.build_subject_path(subject).await?,
             if grant { "grant" } else { "revoke" }
         );
         let _: serde_json::Value = self.http.put_json(&path, &body).await?;
