@@ -17,7 +17,10 @@ pub fn run(args: &CompletionArgs) -> Result<Output> {
     clap_complete::generate(shell, &mut command, "confed", &mut buffer);
     let script = String::from_utf8_lossy(&buffer).to_string();
 
-    Ok(Output::new(json!({ "shell": args.shell, "script": script }), script))
+    Ok(Output::new(
+        json!({ "shell": args.shell, "script": script }),
+        script,
+    ))
 }
 
 #[cfg(test)]
@@ -27,7 +30,10 @@ mod tests {
     #[test]
     fn every_supported_shell_generates_a_script() {
         for shell in ["bash", "zsh", "fish", "powershell", "elvish"] {
-            let out = run(&CompletionArgs { shell: shell.into() }).unwrap();
+            let out = run(&CompletionArgs {
+                shell: shell.into(),
+            })
+            .unwrap();
             assert!(!out.human.is_empty(), "{shell} produced nothing");
             assert!(out.human.contains("confed"));
         }
@@ -35,7 +41,10 @@ mod tests {
 
     #[test]
     fn an_unknown_shell_is_a_usage_error() {
-        let err = run(&CompletionArgs { shell: "csh".into() }).unwrap_err();
+        let err = run(&CompletionArgs {
+            shell: "csh".into(),
+        })
+        .unwrap_err();
         assert_eq!(err.exit_code(), confed_core::ExitCode::Usage);
     }
 }

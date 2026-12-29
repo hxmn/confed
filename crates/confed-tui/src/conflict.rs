@@ -81,7 +81,10 @@ impl Resolver {
     }
 
     pub fn unresolved(&self) -> usize {
-        self.choices.iter().filter(|c| **c == Choice::Unresolved).count()
+        self.choices
+            .iter()
+            .filter(|c| **c == Choice::Unresolved)
+            .count()
     }
 
     /// Pick a side and step to the next unresolved hunk, so holding `u`/`t`
@@ -144,7 +147,11 @@ impl Resolver {
 
 /// Re-emit a conflict block in confed's marker style.
 fn markers(hunk: &ConflictHunk) -> String {
-    let label = if hunk.label.is_empty() { "remote" } else { &hunk.label };
+    let label = if hunk.label.is_empty() {
+        "remote"
+    } else {
+        &hunk.label
+    };
     format!(
         "<<<<<<< local\n{}||||||| base\n{}=======\n{}>>>>>>> {label}\n",
         hunk.ours, hunk.base, hunk.theirs
@@ -215,7 +222,10 @@ mod tests {
         assert_eq!(resolver.hunk_count(), 2);
         assert_eq!(resolver.current, 0);
         resolver.choose(Choice::Ours);
-        assert_eq!(resolver.current, 1, "the cursor moves to the hunk still open");
+        assert_eq!(
+            resolver.current, 1,
+            "the cursor moves to the hunk still open"
+        );
         resolver.choose(Choice::Theirs);
         assert_eq!(resolver.unresolved(), 0);
         assert_eq!(resolver.render(), "a\nx\nb\nr\nc\n");
@@ -230,7 +240,10 @@ mod tests {
         let text = resolver.render();
         assert!(text.starts_with("x\n"));
         assert!(confed_core::merge::has_conflict_markers(&text));
-        assert_eq!(text, "x\n<<<<<<< local\np\n||||||| base\nq\n=======\nr\n>>>>>>> remote (v2)\n");
+        assert_eq!(
+            text,
+            "x\n<<<<<<< local\np\n||||||| base\nq\n=======\nr\n>>>>>>> remote (v2)\n"
+        );
     }
 
     #[test]

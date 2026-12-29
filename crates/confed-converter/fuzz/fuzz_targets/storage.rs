@@ -10,10 +10,21 @@ use confed_converter::{
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|storage: &str| {
-    let opts = ConvertOptions { attachment_dir: ".page".into(), ..Default::default() };
-    let Ok(converted) = storage_to_markdown(storage, &opts) else { return };
-    converted.block_map.validate_spans(storage).expect("the block map fits the body");
-    converted.block_map.validate_md_spans().expect("the block map fits the Markdown");
+    let opts = ConvertOptions {
+        attachment_dir: ".page".into(),
+        ..Default::default()
+    };
+    let Ok(converted) = storage_to_markdown(storage, &opts) else {
+        return;
+    };
+    converted
+        .block_map
+        .validate_spans(storage)
+        .expect("the block map fits the body");
+    converted
+        .block_map
+        .validate_md_spans()
+        .expect("the block map fits the Markdown");
     if let Ok(patched) = markdown_to_storage_patched(
         storage,
         &converted.block_map,

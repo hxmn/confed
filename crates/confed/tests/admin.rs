@@ -19,9 +19,19 @@ fn admin(dir: &Path, server: &MockServer, args: &[&str]) -> Command {
     let mut cmd = env::confed_command();
     cmd.env("CONFED_TOKEN", "pat-token");
     cmd.arg("-C").arg(dir);
-    cmd.args(["--base-url", &server.uri(), "--flavor", "dc", "--space", "DOCS", "admin"]);
+    cmd.args([
+        "--base-url",
+        &server.uri(),
+        "--flavor",
+        "dc",
+        "--space",
+        "DOCS",
+        "admin",
+    ]);
     cmd.args(args);
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     cmd
 }
 
@@ -73,8 +83,17 @@ async fn a_group_is_created_and_reported() {
         .await;
     let dir = tempfile::tempdir().unwrap();
 
-    let out = run(admin(dir.path(), &server, &["group", "create", "writers", "--json"]));
-    assert_eq!(exit_code(&out), 0, "{}", String::from_utf8_lossy(&out.stderr));
+    let out = run(admin(
+        dir.path(),
+        &server,
+        &["group", "create", "writers", "--json"],
+    ));
+    assert_eq!(
+        exit_code(&out),
+        0,
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let value = envelope(&out);
     assert_eq!(value["result"]["action"], json!("group.create"));
     assert_eq!(value["result"]["group"]["name"], json!("writers"));
@@ -87,7 +106,15 @@ async fn a_dry_run_says_what_it_would_do_and_sends_nothing() {
 
     for args in [
         &["group", "delete", "writers", "--dry-run", "--json"][..],
-        &["group", "add", "writers", "alice.ng", "bob.lee", "--dry-run", "--json"],
+        &[
+            "group",
+            "add",
+            "writers",
+            "alice.ng",
+            "bob.lee",
+            "--dry-run",
+            "--json",
+        ],
         &["user", "disable", "bob.lee", "--dry-run", "--json"],
         &[
             "perms",
@@ -100,12 +127,24 @@ async fn a_dry_run_says_what_it_would_do_and_sends_nothing() {
         ],
     ] {
         let out = run(admin(dir.path(), &server, args));
-        assert_eq!(exit_code(&out), 0, "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(
+            exit_code(&out),
+            0,
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         let value = envelope(&out);
         assert_eq!(value["result"]["dry_run"], json!(true), "{args:?}");
-        assert!(!value["result"]["planned"].as_array().unwrap().is_empty(), "{args:?}");
+        assert!(
+            !value["result"]["planned"].as_array().unwrap().is_empty(),
+            "{args:?}"
+        );
     }
-    assert!(mutations(&server).await.is_empty(), "{:?}", mutations(&server).await);
+    assert!(
+        mutations(&server).await.is_empty(),
+        "{:?}",
+        mutations(&server).await
+    );
 }
 
 #[tokio::test]
@@ -113,11 +152,17 @@ async fn an_unknown_operation_is_refused_before_anything_is_sent() {
     let server = MockServer::start().await;
     let dir = tempfile::tempdir().unwrap();
 
-    let out =
-        run(admin(dir.path(), &server, &["perms", "grant", "group:writers", "--op", "page:bogus"]));
+    let out = run(admin(
+        dir.path(),
+        &server,
+        &["perms", "grant", "group:writers", "--op", "page:bogus"],
+    ));
     assert_eq!(exit_code(&out), 2);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("space:read"), "the hint lists the valid operations: {stderr}");
+    assert!(
+        stderr.contains("space:read"),
+        "the hint lists the valid operations: {stderr}"
+    );
     assert!(mutations(&server).await.is_empty());
 }
 
@@ -139,7 +184,12 @@ async fn members_of_a_group_that_does_not_exist_exit_6() {
     let dir = tempfile::tempdir().unwrap();
 
     let out = run(admin(dir.path(), &server, &["group", "members", "nobody"]));
-    assert_eq!(exit_code(&out), 6, "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        exit_code(&out),
+        6,
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 /// Somebody the server does not know is exit 6 with kind unknown_user.
@@ -154,8 +204,17 @@ async fn the_groups_of_an_unknown_user_are_not_found() {
         .mount(&server)
         .await;
     let dir = tempfile::tempdir().unwrap();
-    let out = run(admin(dir.path(), &server, &["user", "groups", "nobody", "--json"]));
-    assert_eq!(exit_code(&out), 6, "{}", String::from_utf8_lossy(&out.stderr));
+    let out = run(admin(
+        dir.path(),
+        &server,
+        &["user", "groups", "nobody", "--json"],
+    ));
+    assert_eq!(
+        exit_code(&out),
+        6,
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let value = envelope(&out);
     assert_eq!(value["errors"][0]["kind"], json!("unknown_user"), "{value}");
 }
@@ -165,9 +224,17 @@ async fn a_role_on_data_center_exits_9() {
     let server = MockServer::start().await;
     let dir = tempfile::tempdir().unwrap();
 
-    let out =
-        run(admin(dir.path(), &server, &["perms", "grant", "group:writers", "--role", "Viewer"]));
-    assert_eq!(exit_code(&out), 9, "{}", String::from_utf8_lossy(&out.stderr));
+    let out = run(admin(
+        dir.path(),
+        &server,
+        &["perms", "grant", "group:writers", "--role", "Viewer"],
+    ));
+    assert_eq!(
+        exit_code(&out),
+        9,
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(mutations(&server).await.is_empty());
 }
 
@@ -181,8 +248,15 @@ async fn a_new_user_needs_a_password_or_notify_and_the_password_is_never_logged(
         .mount(&server)
         .await;
     let dir = tempfile::tempdir().unwrap();
-    let create =
-        ["user", "create", "alice.ng", "--full-name", "Alice Ng", "--email", "alice@example.com"];
+    let create = [
+        "user",
+        "create",
+        "alice.ng",
+        "--full-name",
+        "Alice Ng",
+        "--email",
+        "alice@example.com",
+    ];
 
     // No terminal to ask on, and nothing on stdin.
     let out = run(admin(dir.path(), &server, &create));
@@ -193,14 +267,27 @@ async fn a_new_user_needs_a_password_or_notify_and_the_password_is_never_logged(
     cmd.args(["--password-stdin", "--json", "--log", "confed::http=trace"]);
     cmd.stdin(Stdio::piped());
     let mut child = cmd.spawn().unwrap();
-    child.stdin.take().unwrap().write_all(b"s3cret-Pass\n").unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"s3cret-Pass\n")
+        .unwrap();
     let out = child.wait_with_output().unwrap();
-    assert_eq!(exit_code(&out), 0, "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        exit_code(&out),
+        0,
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let value = envelope(&out);
     assert_eq!(value["result"]["user"]["userkey"], json!("ff80a1"));
 
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("<redacted>"), "the request is traced, its body is not: {stderr}");
+    assert!(
+        stderr.contains("<redacted>"),
+        "the request is traced, its body is not: {stderr}"
+    );
     assert!(!stderr.contains("s3cret-Pass"), "{stderr}");
     let requests = server.received_requests().await.unwrap();
     let body: Value = serde_json::from_slice(&requests.last().unwrap().body).unwrap();
@@ -218,8 +305,17 @@ async fn without_a_terminal_a_delete_goes_ahead() {
         .await;
     let dir = tempfile::tempdir().unwrap();
 
-    let out = run(admin(dir.path(), &server, &["user", "delete", "bob.lee", "--json"]));
-    assert_eq!(exit_code(&out), 0, "{}", String::from_utf8_lossy(&out.stderr));
+    let out = run(admin(
+        dir.path(),
+        &server,
+        &["user", "delete", "bob.lee", "--json"],
+    ));
+    assert_eq!(
+        exit_code(&out),
+        0,
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert_eq!(envelope(&out)["result"]["username"], json!("bob.lee"));
 }
 
@@ -264,8 +360,17 @@ async fn the_members_read_back_show_the_change() {
         .mount(&server)
         .await;
     let dir = tempfile::tempdir().unwrap();
-    let out = run(admin(dir.path(), &server, &["group", "add", "writers", "alice.ng", "--json"]));
-    assert_eq!(exit_code(&out), 0, "{}", String::from_utf8_lossy(&out.stderr));
+    let out = run(admin(
+        dir.path(),
+        &server,
+        &["group", "add", "writers", "alice.ng", "--json"],
+    ));
+    assert_eq!(
+        exit_code(&out),
+        0,
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let value = envelope(&out);
     let listed: Vec<&str> = value["result"]["members"]
         .as_array()
@@ -308,17 +413,33 @@ async fn adding_several_users_reports_the_ones_that_failed() {
     let out = run(admin(
         dir.path(),
         &server,
-        &["group", "add", "writers", "alice.ng", "bob.lee", "nobody", "--json"],
+        &[
+            "group", "add", "writers", "alice.ng", "bob.lee", "nobody", "--json",
+        ],
     ));
-    assert_eq!(exit_code(&out), 8, "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        exit_code(&out),
+        8,
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let value = envelope(&out);
     assert_eq!(value["result"]["users"], json!(["alice.ng"]));
-    assert_eq!(value["result"]["already_members"], json!(["bob.lee"]), "nothing is sent for him");
+    assert_eq!(
+        value["result"]["already_members"],
+        json!(["bob.lee"]),
+        "nothing is sent for him"
+    );
     assert_eq!(value["result"]["unknown_users"], json!(["nobody"]));
     assert_eq!(value["errors"].as_array().unwrap().len(), 1);
     assert_eq!(value["errors"][0]["kind"], json!("unknown_user"));
     assert_eq!(value["errors"][0]["code"], json!("NOT_FOUND"));
-    assert_eq!(mutations(&server).await.len(), 2, "{:?}", mutations(&server).await);
+    assert_eq!(
+        mutations(&server).await.len(),
+        2,
+        "{:?}",
+        mutations(&server).await
+    );
 }
 
 #[tokio::test]
@@ -347,15 +468,26 @@ async fn space_permissions_are_listed_with_who_holds_them() {
     let dir = tempfile::tempdir().unwrap();
 
     let out = run(admin(dir.path(), &server, &["perms", "list", "--json"]));
-    assert_eq!(exit_code(&out), 0, "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        exit_code(&out),
+        0,
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let value = envelope(&out);
     assert_eq!(value["result"]["mode"], json!("permissions"));
     assert_eq!(value["result"]["permissions"].as_array().unwrap().len(), 3);
-    assert_eq!(value["result"]["permissions"][2]["subject"]["name"], json!("Alice Ng"));
+    assert_eq!(
+        value["result"]["permissions"][2]["subject"]["name"],
+        json!("Alice Ng")
+    );
 
     let human = run(admin(dir.path(), &server, &["perms", "list"]));
     let text = String::from_utf8_lossy(&human.stdout);
-    assert!(text.contains("group:writers") && text.contains("space:read page:create"), "{text}");
+    assert!(
+        text.contains("group:writers") && text.contains("space:read page:create"),
+        "{text}"
+    );
 }
 
 /// On Cloud, accounts belong to the organization: a dry run of a user change
@@ -382,7 +514,8 @@ async fn cloud_user_changes_are_refused_in_a_dry_run_too() {
         &["user", "delete", "dana", "--dry-run", "--json"][..],
     ] {
         let mut cmd = env::confed_command();
-        cmd.env("CONFED_TOKEN", "api-token").env("CONFED_USERNAME", "tester@example.com");
+        cmd.env("CONFED_TOKEN", "api-token")
+            .env("CONFED_USERNAME", "tester@example.com");
         cmd.arg("-C").arg(dir.path());
         cmd.args([
             "--base-url",
@@ -394,11 +527,21 @@ async fn cloud_user_changes_are_refused_in_a_dry_run_too() {
             "admin",
         ]);
         cmd.args(args);
-        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         let output = run(cmd);
-        assert_eq!(exit_code(&output), 9, "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(
+            exit_code(&output),
+            9,
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         let said = String::from_utf8_lossy(&output.stdout).to_string();
-        assert!(said.contains("is not available on Confluence cloud"), "{said}");
+        assert!(
+            said.contains("is not available on Confluence cloud"),
+            "{said}"
+        );
         assert!(!said.contains("not through Confluence is"), "{said}");
     }
     assert!(mutations(&server).await.is_empty());

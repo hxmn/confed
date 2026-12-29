@@ -91,7 +91,10 @@ static WORKER_PANIC: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(No
 
 /// What the last worker thread that panicked said, once.
 pub fn take_worker_panic() -> Option<String> {
-    WORKER_PANIC.lock().unwrap_or_else(|e| e.into_inner()).take()
+    WORKER_PANIC
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
 }
 
 #[cfg(test)]
@@ -113,7 +116,10 @@ mod tests {
 
         let outcome = std::panic::catch_unwind(|| panic!("simulated TUI panic"));
         assert!(outcome.is_err(), "the panic must still propagate");
-        assert!(restored.load(Ordering::SeqCst), "the terminal must be restored first");
+        assert!(
+            restored.load(Ordering::SeqCst),
+            "the terminal must be restored first"
+        );
 
         // A worker's panic leaves the terminal to the UI, which is still on
         // it, and is kept for the UI to report. In the same test: the hook is
@@ -122,8 +128,14 @@ mod tests {
         let worker = std::thread::spawn(|| panic!("simulated worker panic")).join();
         std::panic::set_hook(previous);
         assert!(worker.is_err());
-        assert!(!restored.load(Ordering::SeqCst), "the UI's terminal is left alone");
-        assert_eq!(take_worker_panic().as_deref(), Some("simulated worker panic"));
+        assert!(
+            !restored.load(Ordering::SeqCst),
+            "the UI's terminal is left alone"
+        );
+        assert_eq!(
+            take_worker_panic().as_deref(),
+            Some("simulated worker panic")
+        );
         assert_eq!(take_worker_panic(), None, "reported once");
     }
 

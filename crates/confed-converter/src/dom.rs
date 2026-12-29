@@ -92,7 +92,10 @@ impl Element {
     }
 
     pub fn attr(&self, name: &str) -> Option<&str> {
-        self.attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+        self.attrs
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
     }
 
     /// Attribute lookup ignoring the namespace prefix (`ac:name` matches `name`).
@@ -165,21 +168,30 @@ pub fn parse_fragment(src: &str) -> ConvertResult<Vec<Node>> {
 
     loop {
         let start = reader.buffer_position() as usize;
-        let event =
-            reader.read_event().map_err(|e| ConvertError::Parse(format!("byte {start}: {e}")))?;
+        let event = reader
+            .read_event()
+            .map_err(|e| ConvertError::Parse(format!("byte {start}: {e}")))?;
         let end = reader.buffer_position() as usize;
 
         match event {
             Event::Eof => break,
             Event::Start(e) if stack.len() >= MAX_DEPTH && !is_void(e.name().as_ref()) => {
                 let end = skip_subtree(&mut reader, src.len());
-                let chars = Chars { span: (start, end), raw: src[start..end].to_string() };
+                let chars = Chars {
+                    span: (start, end),
+                    raw: src[start..end].to_string(),
+                };
                 push(&mut stack, &mut roots, Node::Deep(chars));
             }
             Event::Start(e) => {
                 let name = e.name().as_ref().to_owned();
                 let attrs = decode_attrs(&e);
-                let el = Element { name, attrs, children: Vec::new(), span: (start, end) };
+                let el = Element {
+                    name,
+                    attrs,
+                    children: Vec::new(),
+                    span: (start, end),
+                };
                 if is_void(&el.name) {
                     push(&mut stack, &mut roots, Node::Element(el));
                 } else {
@@ -189,7 +201,12 @@ pub fn parse_fragment(src: &str) -> ConvertResult<Vec<Node>> {
             Event::Empty(e) => {
                 let name = e.name().as_ref().to_owned();
                 let attrs = decode_attrs(&e);
-                let el = Element { name, attrs, children: Vec::new(), span: (start, end) };
+                let el = Element {
+                    name,
+                    attrs,
+                    children: Vec::new(),
+                    span: (start, end),
+                };
                 push(&mut stack, &mut roots, Node::Element(el));
             }
             Event::End(e) => {
@@ -211,12 +228,18 @@ pub fn parse_fragment(src: &str) -> ConvertResult<Vec<Node>> {
                     None => push(
                         &mut stack,
                         &mut roots,
-                        Node::Text(Chars { span: (start, end), raw: src[start..end].to_string() }),
+                        Node::Text(Chars {
+                            span: (start, end),
+                            raw: src[start..end].to_string(),
+                        }),
                     ),
                 }
             }
             Event::Text(_) | Event::GeneralRef(_) => {
-                let chars = Chars { span: (start, end), raw: src[start..end].to_string() };
+                let chars = Chars {
+                    span: (start, end),
+                    raw: src[start..end].to_string(),
+                };
                 push_text(&mut stack, &mut roots, chars);
             }
             Event::CData(_) => {
@@ -225,15 +248,36 @@ pub fn parse_fragment(src: &str) -> ConvertResult<Vec<Node>> {
                     .and_then(|s| s.strip_suffix("]]>"))
                     .unwrap_or("")
                     .to_string();
-                push(&mut stack, &mut roots, Node::CData(Chars { span: (start, end), raw: inner }));
+                push(
+                    &mut stack,
+                    &mut roots,
+                    Node::CData(Chars {
+                        span: (start, end),
+                        raw: inner,
+                    }),
+                );
             }
             Event::Comment(_) => {
                 let raw = src[start..end].to_string();
-                push(&mut stack, &mut roots, Node::Comment(Chars { span: (start, end), raw }));
+                push(
+                    &mut stack,
+                    &mut roots,
+                    Node::Comment(Chars {
+                        span: (start, end),
+                        raw,
+                    }),
+                );
             }
             _ => {
                 let raw = src[start..end].to_string();
-                push(&mut stack, &mut roots, Node::Raw(Chars { span: (start, end), raw }));
+                push(
+                    &mut stack,
+                    &mut roots,
+                    Node::Raw(Chars {
+                        span: (start, end),
+                        raw,
+                    }),
+                );
             }
         }
     }
@@ -676,13 +720,19 @@ fn expand_entity(name: &str) -> Option<String> {
         return None;
     }
     if let Some(digits) = name.strip_prefix('#') {
-        let code = match digits.strip_prefix('x').or_else(|| digits.strip_prefix('X')) {
+        let code = match digits
+            .strip_prefix('x')
+            .or_else(|| digits.strip_prefix('X'))
+        {
             Some(hex) => u32::from_str_radix(hex, 16).ok()?,
             None => digits.parse::<u32>().ok()?,
         };
         return char::from_u32(code).map(|c| c.to_string());
     }
-    NAMED_ENTITIES.iter().find(|(k, _)| *k == name).map(|(_, v)| (*v).to_string())
+    NAMED_ENTITIES
+        .iter()
+        .find(|(k, _)| *k == name)
+        .map(|(_, v)| (*v).to_string())
 }
 
 /// Escape text for insertion into storage-format character data.
@@ -879,7 +929,10 @@ mod tests {
         assert!(check_well_formed("<p><img src=\"x.png\">caption</p>").is_ok());
         // Still strict about everything that is not void.
         assert!(check_well_formed("<p><strong>a<br></p>").is_err());
-        assert!(check_well_formed("<ac:link>x").is_err(), "prefixed names are never void");
+        assert!(
+            check_well_formed("<ac:link>x").is_err(),
+            "prefixed names are never void"
+        );
     }
 
     #[test]

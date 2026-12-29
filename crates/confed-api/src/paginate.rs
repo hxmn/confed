@@ -32,7 +32,10 @@ pub struct CursorPage<T> {
 
 impl<T> Default for CursorPage<T> {
     fn default() -> Self {
-        Self { results: Vec::new(), links: Links::default() }
+        Self {
+            results: Vec::new(),
+            links: Links::default(),
+        }
     }
 }
 
@@ -76,7 +79,9 @@ async fn collect_cursor_within<T: DeserializeOwned>(
             }
             return Ok(out);
         }
-        let Some(next) = page.links.next.take() else { return Ok(out) };
+        let Some(next) = page.links.next.take() else {
+            return Ok(out);
+        };
         let mut url = resolve_under_base(http.base_url(), &next)?;
         // A next link on another host — a proxy's own name, a misconfigured
         // base URL — is followed on this one: the request carries the
@@ -137,7 +142,9 @@ async fn collect_offset_within<T: DeserializeOwned>(
     let mut start = 0usize;
     let mut complete = false;
     for _ in 0..max_requests {
-        let want = limit.map(|l| (l - out.len()).min(page_size)).unwrap_or(page_size);
+        let want = limit
+            .map(|l| (l - out.len()).min(page_size))
+            .unwrap_or(page_size);
         let mut q: Vec<(&str, String)> = query.to_vec();
         q.push(("start", start.to_string()));
         q.push(("limit", want.to_string()));
@@ -194,7 +201,9 @@ mod tests {
             .mount(&server)
             .await;
         let http = Http::new(&server.uri(), Auth::None, 1).unwrap();
-        let err = collect_cursor_within::<u64>(&http, "pages", &[], None, 5).await.unwrap_err();
+        let err = collect_cursor_within::<u64>(&http, "pages", &[], None, 5)
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains("not complete"), "{err}");
     }
 
@@ -208,7 +217,9 @@ mod tests {
             .mount(&server)
             .await;
         let http = Http::new(&server.uri(), Auth::None, 1).unwrap();
-        let err = collect_cursor::<u64>(&http, "pages", &[], None).await.unwrap_err();
+        let err = collect_cursor::<u64>(&http, "pages", &[], None)
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains("same next page twice"), "{err}");
     }
 
@@ -222,7 +233,9 @@ mod tests {
             .mount(&server)
             .await;
         let http = Http::new(&server.uri(), Auth::None, 1).unwrap();
-        let err = collect_offset_within::<u64>(&http, "items", &[], 2, None, 4).await.unwrap_err();
+        let err = collect_offset_within::<u64>(&http, "items", &[], 2, None, 4)
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains("not complete"), "{err}");
     }
 

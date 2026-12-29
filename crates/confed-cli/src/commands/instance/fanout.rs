@@ -39,13 +39,19 @@ pub async fn status(
         summary: args.summary,
     };
     let single = &single;
-    let runs = each_space(ctx, &instance, &members, clients.as_ref(), |mut child| async move {
-        if single.fetch {
-            status::run_with_fetch(&mut child, single).await
-        } else {
-            status::run(&mut child, single)
-        }
-    })
+    let runs = each_space(
+        ctx,
+        &instance,
+        &members,
+        clients.as_ref(),
+        |mut child| async move {
+            if single.fetch {
+                status::run_with_fetch(&mut child, single).await
+            } else {
+                status::run(&mut child, single)
+            }
+        },
+    )
     .await;
     Ok(report(ctx, runs, json!({})))
 }
@@ -58,12 +64,19 @@ pub async fn fetch(
     let instance = ctx.instance()?;
     let members = selected(ctx, &instance)?;
     let clients = connection.clients(ctx)?;
-    let single =
-        FetchArgs { pages: Vec::new(), since: args.since.clone(), allow_mass_delete: false };
+    let single = FetchArgs {
+        pages: Vec::new(),
+        since: args.since.clone(),
+        allow_mass_delete: false,
+    };
     let single = &single;
-    let runs = each_space(ctx, &instance, &members, Some(&clients), |mut child| async move {
-        fetch_cmd::run(&mut child, single).await
-    })
+    let runs = each_space(
+        ctx,
+        &instance,
+        &members,
+        Some(&clients),
+        |mut child| async move { fetch_cmd::run(&mut child, single).await },
+    )
     .await;
     Ok(report(ctx, runs, json!({})))
 }
@@ -91,9 +104,13 @@ pub async fn pull(
         allow_mass_delete: false,
     };
     let single = &single;
-    let runs = each_space(ctx, &instance, &members, Some(&clients), |mut child| async move {
-        pull_cmd::run(&mut child, single).await
-    })
+    let runs = each_space(
+        ctx,
+        &instance,
+        &members,
+        Some(&clients),
+        |mut child| async move { pull_cmd::run(&mut child, single).await },
+    )
     .await;
     Ok(report(ctx, runs, json!({})))
 }
@@ -143,9 +160,13 @@ pub async fn push(
 
     let preview = single(true);
     let preview = &preview;
-    let planned = each_space(ctx, &instance, &members, Some(&clients), |mut child| async move {
-        push_cmd::run(&mut child, preview).await
-    })
+    let planned = each_space(
+        ctx,
+        &instance,
+        &members,
+        Some(&clients),
+        |mut child| async move { push_cmd::run(&mut child, preview).await },
+    )
     .await;
     let with_work: Vec<_> = planned
         .iter()
@@ -156,7 +177,9 @@ pub async fn push(
     if args.dry_run || with_work.is_empty() {
         let mut output = report(ctx, planned, json!({ "dry_run": true }));
         if with_work.is_empty() && !args.dry_run {
-            output.human.push_str(&ctx.style.green("Nothing to push in any space.\n"));
+            output
+                .human
+                .push_str(&ctx.style.green("Nothing to push in any space.\n"));
         }
         return Ok(output);
     }
@@ -164,12 +187,13 @@ pub async fn push(
     // A space whose plan was refused is not pushed, but it is not left out
     // either: it stays in the report with its errors, and the exit follows it.
     let (refused, planned): (Vec<_>, Vec<_>) = planned.into_iter().partition(|run| {
-        let pushed = with_work.iter().any(|m| m.space_key == run.member.space_key);
+        let pushed = with_work
+            .iter()
+            .any(|m| m.space_key == run.member.space_key);
         !pushed
-            && run
-                .outcome
-                .as_ref()
-                .map_or(true, |o| !matches!(o.exit, ExitCode::Ok | ExitCode::Differences))
+            && run.outcome.as_ref().map_or(true, |o| {
+                !matches!(o.exit, ExitCode::Ok | ExitCode::Differences)
+            })
     });
 
     // Show it all, then ask — or be told.
@@ -177,7 +201,8 @@ pub async fn push(
     for run in &refused {
         preview.human.push_str(&format!(
             "{}\n",
-            ctx.style.red(&format!("{}: refused, not pushed", run.member.space_key))
+            ctx.style
+                .red(&format!("{}: refused, not pushed", run.member.space_key))
         ));
     }
     if !ctx.global.yes {
@@ -197,15 +222,22 @@ pub async fn push(
             message.clone().unwrap_or_default()
         );
         if !crate::prompt::confirm(&question, false)? {
-            return Ok(Output::new(json!({ "cancelled": true, "spaces": [] }), "Cancelled.\n"));
+            return Ok(Output::new(
+                json!({ "cancelled": true, "spaces": [] }),
+                "Cancelled.\n",
+            ));
         }
     }
 
     let real = single(false);
     let real = &real;
-    let mut runs = each_space(ctx, &instance, &with_work, Some(&clients), |mut child| async move {
-        push_cmd::run(&mut child, real).await
-    })
+    let mut runs = each_space(
+        ctx,
+        &instance,
+        &with_work,
+        Some(&clients),
+        |mut child| async move { push_cmd::run(&mut child, real).await },
+    )
     .await;
     runs.extend(refused);
     runs.sort_by(|a, b| a.member.space_key.cmp(&b.member.space_key));
@@ -227,7 +259,11 @@ pub async fn doctor(
     let gitignore = std::fs::read_to_string(root.join(".gitignore")).unwrap_or_default();
     let missing: Vec<&str> = instance::IGNORED_PATTERNS
         .iter()
-        .filter(|p| !gitignore.lines().any(|l| l.trim().trim_start_matches('/') == **p))
+        .filter(|p| {
+            !gitignore
+                .lines()
+                .any(|l| l.trim().trim_start_matches('/') == **p)
+        })
         .copied()
         .collect();
     if missing.is_empty() {
@@ -238,7 +274,11 @@ pub async fn doctor(
     } else if args.fix {
         instance::ensure_gitignore(&root)?;
         checks.push(
-            Check::warn("root gitignore", format!("not ignored: {}", missing.join(", "))).fixed(),
+            Check::warn(
+                "root gitignore",
+                format!("not ignored: {}", missing.join(", ")),
+            )
+            .fixed(),
         );
     } else {
         checks.push(Check::warn(
@@ -262,8 +302,10 @@ pub async fn doctor(
         }
         checks.push(Check::warn("root agent docs", "regenerated").fixed());
     } else {
-        let mut problems: Vec<String> =
-            missing_docs.iter().map(|n| format!("{n} is missing")).collect();
+        let mut problems: Vec<String> = missing_docs
+            .iter()
+            .map(|n| format!("{n} is missing"))
+            .collect();
         problems.extend(
             stale_docs
                 .iter()
@@ -311,7 +353,10 @@ pub async fn doctor(
 
     let duplicates = crossmove::duplicates(&spaces)?;
     if duplicates.is_empty() {
-        checks.push(Check::pass("pages tracked once", "no page is in two workspaces"));
+        checks.push(Check::pass(
+            "pages tracked once",
+            "no page is in two workspaces",
+        ));
     } else {
         let list = duplicates
             .iter()
@@ -331,14 +376,19 @@ pub async fn doctor(
         let list = unfinished
             .iter()
             .map(|e| {
-                let error =
-                    e.error.as_deref().map(|m| format!(", stopped: {m}")).unwrap_or_default();
+                let error = e
+                    .error
+                    .as_deref()
+                    .map(|m| format!(", stopped: {m}"))
+                    .unwrap_or_default();
                 format!("{} after `{}`{error}", e.id, e.state.as_str())
             })
             .collect::<Vec<_>>()
             .join("; ");
-        checks
-            .push(Check::fail("journal", format!("{list}; `confed instance resume` finishes it")));
+        checks.push(Check::fail(
+            "journal",
+            format!("{list}; `confed instance resume` finishes it"),
+        ));
     }
 
     // --- the server: where each tracked page really is ------------------
@@ -354,20 +404,26 @@ pub async fn doctor(
         let mut astray = Vec::new();
         for (key, ws) in &spaces {
             let numeric = ws.space_numeric_id()?;
-            let listed: std::collections::HashSet<String> =
-                match client.list_pages(&confed_api::SpaceId { key: key.clone(), numeric }).await {
-                    Ok(pages) => pages.into_iter().map(|p| p.id.0).collect(),
-                    Err(e) => {
-                        checks.push(Check::warn("page spaces", format!("{key}: {e}")));
-                        continue;
-                    }
-                };
+            let listed: std::collections::HashSet<String> = match client
+                .list_pages(&confed_api::SpaceId {
+                    key: key.clone(),
+                    numeric,
+                })
+                .await
+            {
+                Ok(pages) => pages.into_iter().map(|p| p.id.0).collect(),
+                Err(e) => {
+                    checks.push(Check::warn("page spaces", format!("{key}: {e}")));
+                    continue;
+                }
+            };
             for page in ws.state().all_pages()? {
                 if listed.contains(&page.page_id) {
                     continue;
                 }
-                if let Ok(found) =
-                    client.get_page(&PageId::new(&page.page_id), BodyFormat::Storage).await
+                if let Ok(found) = client
+                    .get_page(&PageId::new(&page.page_id), BodyFormat::Storage)
+                    .await
                 {
                     if !found.summary.space_key.is_empty() && &found.summary.space_key != key {
                         astray.push(format!(
@@ -379,8 +435,10 @@ pub async fn doctor(
             }
         }
         if astray.is_empty() {
-            checks
-                .push(Check::pass("page spaces", "every tracked page is in its workspace's space"));
+            checks.push(Check::pass(
+                "page spaces",
+                "every tracked page is in its workspace's space",
+            ));
         } else {
             checks.push(Check::fail(
                 "page spaces",
@@ -399,11 +457,19 @@ pub async fn doctor(
 
     // --- and `doctor` in each space ---------------------------------------
     // The probe is asked once, in the root; never in every space.
-    let single = DoctorArgs { fix: args.fix, offline: args.offline, probe_move: false };
+    let single = DoctorArgs {
+        fix: args.fix,
+        offline: args.offline,
+        probe_move: false,
+    };
     let single = &single;
-    let runs = each_space(ctx, &instance, &members, clients.as_ref(), |mut child| async move {
-        doctor::run(&mut child, single).await
-    })
+    let runs = each_space(
+        ctx,
+        &instance,
+        &members,
+        clients.as_ref(),
+        |mut child| async move { doctor::run(&mut child, single).await },
+    )
     .await;
     let mut output = report(ctx, runs, json!({ "instance": root_report.result }));
     output.human = format!("{}\n{}", root_report.human.trim_end(), output.human);
@@ -432,11 +498,17 @@ pub async fn search(
 
     let mut paths: BTreeMap<String, (String, String, String)> = BTreeMap::new();
     for member in &members {
-        let Ok(ws) = instance.open_workspace(member) else { continue };
+        let Ok(ws) = instance.open_workspace(member) else {
+            continue;
+        };
         for page in ws.state().all_pages()? {
             paths.insert(
                 page.page_id,
-                (member.space_key.clone(), member.dir.clone(), page.local_path),
+                (
+                    member.space_key.clone(),
+                    member.dir.clone(),
+                    page.local_path,
+                ),
             );
         }
     }
@@ -446,7 +518,10 @@ pub async fn search(
     let mut rows = Vec::new();
     for result in &results {
         let local = paths.get(result.page_id.as_str());
-        let space = result.space_key.clone().or_else(|| local.map(|l| l.0.clone()));
+        let space = result
+            .space_key
+            .clone()
+            .or_else(|| local.map(|l| l.0.clone()));
         let dir = local.map(|l| l.1.clone()).or_else(|| {
             space
                 .as_ref()
@@ -484,14 +559,19 @@ pub async fn search(
 /// to them too, unless it names spaces itself.
 fn build_cql(raw: &str, keys: &[String]) -> String {
     let lower = raw.to_lowercase();
-    let looks_like_cql =
-        ["=", "~", " and ", " or ", "(", "currentuser()"].iter().any(|t| lower.contains(t));
+    let looks_like_cql = ["=", "~", " and ", " or ", "(", "currentuser()"]
+        .iter()
+        .any(|t| lower.contains(t));
     let spaces = keys
         .iter()
         .map(|k| format!("\"{}\"", k.replace('"', "\\\"")))
         .collect::<Vec<_>>()
         .join(",");
-    let scope = if keys.is_empty() { String::new() } else { format!("space in ({spaces}) and ") };
+    let scope = if keys.is_empty() {
+        String::new()
+    } else {
+        format!("space in ({spaces}) and ")
+    };
     if looks_like_cql {
         if lower.contains("space") {
             return raw.to_string();
@@ -524,8 +604,12 @@ mod tests {
 
     #[test]
     fn a_push_result_with_nothing_in_it_has_no_work() {
-        assert!(!has_work(&json!({ "pushed": [], "created": [], "skipped": [{}] })));
+        assert!(!has_work(
+            &json!({ "pushed": [], "created": [], "skipped": [{}] })
+        ));
         assert!(has_work(&json!({ "pushed": [{ "page_id": "1" }] })));
-        assert!(has_work(&json!({ "comments_pending": ["1001: add comment"] })));
+        assert!(has_work(
+            &json!({ "comments_pending": ["1001: add comment"] })
+        ));
     }
 }

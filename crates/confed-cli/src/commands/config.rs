@@ -34,7 +34,11 @@ fn meta_key(key: &str) -> Option<&'static str> {
 
 pub fn run(ctx: &mut Context, args: &ConfigArgs, pick_page: PagePicker) -> Result<Output> {
     if args.no_keychain || args.force_keychain {
-        let target = if args.no_keychain { SecretBackend::Sqlite } else { SecretBackend::Keyring };
+        let target = if args.no_keychain {
+            SecretBackend::Sqlite
+        } else {
+            SecretBackend::Keyring
+        };
         return switch_credential_store(ctx, target);
     }
 
@@ -80,13 +84,18 @@ pub fn run(ctx: &mut Context, args: &ConfigArgs, pick_page: PagePicker) -> Resul
     }
 
     if let Some(key) = &args.get {
-        let spec =
-            SETTABLE.iter().find(|s| s.key == key.as_str()).ok_or_else(|| unknown_key(key))?;
+        let spec = SETTABLE
+            .iter()
+            .find(|s| s.key == key.as_str())
+            .ok_or_else(|| unknown_key(key))?;
         let resolved = ctx.resolver.lookup(spec, None);
-        let value =
-            resolved
-                .as_ref()
-                .map(|r| if spec.secret { "***".to_string() } else { r.value.clone() });
+        let value = resolved.as_ref().map(|r| {
+            if spec.secret {
+                "***".to_string()
+            } else {
+                r.value.clone()
+            }
+        });
         let human = value.clone().map(|v| format!("{v}\n")).unwrap_or_default();
         return Ok(Output::new(
             json!({
@@ -114,7 +123,11 @@ pub fn run(ctx: &mut Context, args: &ConfigArgs, pick_page: PagePicker) -> Resul
             human,
             "{:<14} {:<44} {}",
             spec.key,
-            if value.is_empty() { "—" } else { value.as_str() },
+            if value.is_empty() {
+                "—"
+            } else {
+                value.as_str()
+            },
             ctx.style.dim(&format!("({source})"))
         );
         entries.push(json!({
@@ -180,7 +193,11 @@ fn set_rules_page(ctx: &Context, reference: Option<&str>, pick_page: PagePicker)
             let _ = if synced.written.is_empty() {
                 writeln!(human, "{files} already start with it.")
             } else {
-                writeln!(human, "Copied version {} of it to the top of {files}.", rules.version)
+                writeln!(
+                    human,
+                    "Copied version {} of it to the top of {files}.",
+                    rules.version
+                )
             };
             Output::new(
                 json!({
@@ -320,7 +337,10 @@ fn validate(ctx: &Context, meta: &str, value: &str, force: bool) -> Result<()> {
             }
         }
         "rate" => {
-            if !value.parse::<f64>().is_ok_and(|r| r >= 0.0 && r.is_finite()) {
+            if !value
+                .parse::<f64>()
+                .is_ok_and(|r| r >= 0.0 && r.is_finite())
+            {
                 return Err(ConfedError::usage_with_hint(
                     format!("`{value}` is not a request rate"),
                     "use requests a second, such as 5 or 0.5, or 0 for no limit",

@@ -75,7 +75,10 @@ pub fn run(mut ctx: Context) -> Result<Output> {
 ///
 /// It reads the workspace only, so it offers the pages the last fetch saw.
 pub fn pick_page(ws: &Workspace, current: Option<&str>) -> Result<Option<String>> {
-    require_terminal("choosing a page from a list", "name the page on the command line instead")?;
+    require_terminal(
+        "choosing a page from a list",
+        "name the page on the command line instead",
+    )?;
     let mut picker = picker::Picker::new(ws, current)?;
 
     let (mut guard, mut terminal) = term::TerminalGuard::enter()?;
@@ -106,8 +109,10 @@ fn picker_loop(
     }
 }
 
-type Connection =
-    (Option<Arc<dyn confed_api::ConfluenceClient>>, Option<Arc<confed_core::sync::SyncEngine>>);
+type Connection = (
+    Option<Arc<dyn confed_api::ConfluenceClient>>,
+    Option<Arc<confed_core::sync::SyncEngine>>,
+);
 
 /// Build a client only when this workspace has a stored session, so the TUI
 /// never opens with a token prompt.
@@ -145,7 +150,10 @@ fn require_terminal(what: &str, hint: &str) -> Result<()> {
     if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
         return Ok(());
     }
-    Err(ConfedError::usage_with_hint(format!("{what} needs an interactive terminal"), hint))
+    Err(ConfedError::usage_with_hint(
+        format!("{what} needs an interactive terminal"),
+        hint,
+    ))
 }
 
 #[cfg(test)]
@@ -159,7 +167,9 @@ mod tests {
         let error = require_terminal("`confed tui`", "use `confed resolve` instead")
             .expect_err("no terminal in a test process");
         assert_eq!(error.exit_code(), ExitCode::Usage);
-        assert!(error.to_string().contains("`confed tui` needs an interactive terminal"));
+        assert!(error
+            .to_string()
+            .contains("`confed tui` needs an interactive terminal"));
         assert!(error.hint().unwrap().contains("resolve"));
     }
 

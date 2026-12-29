@@ -90,7 +90,11 @@ impl PushOptions {
 
     /// Whether a page is in this push's scope (an empty scope is everything).
     pub(super) fn covers(&self, page_id: &str, path: &str) -> bool {
-        self.scope.is_empty() || self.scope.iter().any(|s| s == page_id || path_matches(s, path))
+        self.scope.is_empty()
+            || self
+                .scope
+                .iter()
+                .any(|s| s == page_id || path_matches(s, path))
     }
 }
 
@@ -301,7 +305,13 @@ impl PushOutcome {
             if create {
                 page.ops.push("create".into());
             }
-            page.ops.extend(change.ops.iter().filter(|o| !(create && *o == "body")).cloned());
+            page.ops.extend(
+                change
+                    .ops
+                    .iter()
+                    .filter(|o| !(create && *o == "body"))
+                    .cloned(),
+            );
             page.from_version = change.from_version;
             page.to_version = change.to_version;
         }
@@ -324,14 +334,28 @@ impl PushOutcome {
             }
         }
         for blocked in &self.skipped {
-            let path = owner(&blocked.path).map(|(p, _)| p).unwrap_or_else(|| blocked.path.clone());
-            let path = if blocked.path.ends_with(".md") { blocked.path.clone() } else { path };
-            entry(&mut pages, &path, &blocked.page_id).skipped.push(blocked.reason.clone());
+            let path = owner(&blocked.path)
+                .map(|(p, _)| p)
+                .unwrap_or_else(|| blocked.path.clone());
+            let path = if blocked.path.ends_with(".md") {
+                blocked.path.clone()
+            } else {
+                path
+            };
+            entry(&mut pages, &path, &blocked.page_id)
+                .skipped
+                .push(blocked.reason.clone());
         }
         for failed in &self.failed {
             // Comment failures name the page by id and title only.
-            let path = if failed.path.is_empty() { &failed.title } else { &failed.path };
-            entry(&mut pages, path, &failed.page_id).failed.push(failed.error.clone());
+            let path = if failed.path.is_empty() {
+                &failed.title
+            } else {
+                &failed.path
+            };
+            entry(&mut pages, path, &failed.page_id)
+                .failed
+                .push(failed.error.clone());
         }
         pages.sort_by(|a, b| a.path.cmp(&b.path));
         self.pages = pages;
@@ -415,13 +439,20 @@ fn md_target_exists(ws: &Workspace, page_path: &str, link: &str) -> bool {
         .map(|t| t.into_owned())
         .unwrap_or_else(|_| target.to_string());
     let dir = page_path.rsplit_once('/').map_or("", |(d, _)| d);
-    let joined = if dir.is_empty() { target } else { format!("{dir}/{target}") };
+    let joined = if dir.is_empty() {
+        target
+    } else {
+        format!("{dir}/{target}")
+    };
     paths::checked_relative(&joined).is_ok_and(|p| ws.absolute(&p).is_file())
 }
 
 /// The plain `.md` links in `storage` that name no file in the workspace.
 fn dead_md_links(ws: &Workspace, page_path: &str, storage: &str) -> Vec<String> {
-    raw_md_links(storage).into_iter().filter(|l| !md_target_exists(ws, page_path, l)).collect()
+    raw_md_links(storage)
+        .into_iter()
+        .filter(|l| !md_target_exists(ws, page_path, l))
+        .collect()
 }
 
 /// Confluence cannot store a label with whitespace in it: Cloud splits it in
@@ -433,10 +464,17 @@ fn refuse_labels_with_spaces(ws: &Workspace, plan: &PushPlan) -> Result<()> {
         if !sends_labels {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(ws.absolute(&op.path)) else { continue };
-        let Ok(file) = crate::frontmatter::parse(&text, &op.path) else { continue };
-        if let Some(label) =
-            file.frontmatter.labels.iter().find(|l| l.trim().contains(char::is_whitespace))
+        let Ok(text) = std::fs::read_to_string(ws.absolute(&op.path)) else {
+            continue;
+        };
+        let Ok(file) = crate::frontmatter::parse(&text, &op.path) else {
+            continue;
+        };
+        if let Some(label) = file
+            .frontmatter
+            .labels
+            .iter()
+            .find(|l| l.trim().contains(char::is_whitespace))
         {
             return Err(ConfedError::usage_with_hint(
                 format!(
@@ -465,7 +503,9 @@ impl SyncEngine {
 
         let unmatched = unmatched_scope(
             &opts.scope,
-            statuses.iter().map(|s| (s.page_id.as_deref().unwrap_or_default(), s.path.as_str())),
+            statuses
+                .iter()
+                .map(|s| (s.page_id.as_deref().unwrap_or_default(), s.path.as_str())),
         );
         if !unmatched.is_empty() {
             return Err(no_page_matches(&unmatched));
@@ -648,7 +688,10 @@ impl SyncEngine {
                     continue;
                 }
                 if !opts.scope.is_empty()
-                    && !opts.scope.iter().any(|s| s == page_id || path_matches(s, &status.path))
+                    && !opts
+                        .scope
+                        .iter()
+                        .any(|s| s == page_id || path_matches(s, &status.path))
                 {
                     continue;
                 }
@@ -731,10 +774,15 @@ impl SyncEngine {
             plan.skipped.retain(|s| &s.path == file);
         }
         if opts.with_comments {
-            let gone: Vec<&str> =
-                remote.iter().filter(|r| r.deleted).map(|r| r.page_id.as_str()).collect();
+            let gone: Vec<&str> = remote
+                .iter()
+                .filter(|r| r.deleted)
+                .map(|r| r.page_id.as_str())
+                .collect();
             for status in &statuses {
-                let Some(page_id) = &status.page_id else { continue };
+                let Some(page_id) = &status.page_id else {
+                    continue;
+                };
                 if !opts.covers(page_id, &status.path) {
                     continue;
                 }
@@ -752,33 +800,38 @@ impl SyncEngine {
                 let path = ws
                     .absolute(&paths::sidecar_for(&status.path))
                     .join(comments::COMMENTS_FILENAME);
-                let Ok(text) = std::fs::read_to_string(&path) else { continue };
+                let Ok(text) = std::fs::read_to_string(&path) else {
+                    continue;
+                };
                 let sidecar = comments::parse(&text)?;
                 for draft in sidecar.drafts() {
                     let chars = draft.body.trim().chars().count();
-                    plan.comment_ops.push(match (&draft.anchor, &draft.reply_to) {
-                        (Some(anchor), _) if draft.kind == comments::SidecarKind::Inline => {
-                            format!(
-                                "{page_id}: add inline comment on \"{}\"{} (comments.md)",
-                                anchor.text,
-                                anchor
-                                    .match_index
-                                    .map(|i| format!(", occurrence {}", i + 1))
-                                    .unwrap_or_default()
-                            )
-                        }
-                        (_, Some(parent)) => {
-                            format!("{page_id}: reply to {parent} ({chars} chars)")
-                        }
-                        _ => format!("{page_id}: add comment ({chars} chars)"),
-                    });
+                    plan.comment_ops
+                        .push(match (&draft.anchor, &draft.reply_to) {
+                            (Some(anchor), _) if draft.kind == comments::SidecarKind::Inline => {
+                                format!(
+                                    "{page_id}: add inline comment on \"{}\"{} (comments.md)",
+                                    anchor.text,
+                                    anchor
+                                        .match_index
+                                        .map(|i| format!(", occurrence {}", i + 1))
+                                        .unwrap_or_default()
+                                )
+                            }
+                            (_, Some(parent)) => {
+                                format!("{page_id}: reply to {parent} ({chars} chars)")
+                            }
+                            _ => format!("{page_id}: add comment ({chars} chars)"),
+                        });
                 }
                 for id in &sidecar.resolve_requests {
                     plan.comment_ops.push(format!("{page_id}: resolve {id}"));
                 }
             }
             for local in &files {
-                let Some(page_id) = local.file.frontmatter.page_id() else { continue };
+                let Some(page_id) = local.file.frontmatter.page_id() else {
+                    continue;
+                };
                 if !opts.covers(page_id, &local.path)
                     || plan.comment_failures.iter().any(|f| f.page_id == page_id)
                 {
@@ -788,7 +841,9 @@ impl SyncEngine {
                     validate_drafts(&local.file, &local.path)?;
                 }
                 for draft in local.file.drafts() {
-                    let Some((start, end)) = draft_span(&local.file.body, draft) else { continue };
+                    let Some((start, end)) = draft_span(&local.file.body, draft) else {
+                        continue;
+                    };
                     plan.comment_ops.push(format!(
                         "{page_id}: add inline comment on \"{}\" (line {})",
                         marks::plain_text(&local.file.body[start..end]).trim(),
@@ -826,9 +881,10 @@ impl SyncEngine {
                 else {
                     continue;
                 };
-                let (Ok(mut file), Some(base)) =
-                    (crate::frontmatter::parse(&text, &op.path), ws.state().get_page(page_id)?)
-                else {
+                let (Ok(mut file), Some(base)) = (
+                    crate::frontmatter::parse(&text, &op.path),
+                    ws.state().get_page(page_id)?,
+                ) else {
                     continue;
                 };
                 self.drop_foreign_marks(ws, page_id, &op.path, &mut file)?;
@@ -853,11 +909,13 @@ impl SyncEngine {
                     let head = crate::frontmatter::split(&text)
                         .map(|(_, body)| text[..text.len() - body.len()].lines().count())
                         .unwrap_or(0);
-                    outcome.losses.extend(losses.into_iter().map(|loss| BlockLoss {
-                        path: op.path.clone(),
-                        line: head + loss.line,
-                        what: loss.what,
-                    }));
+                    outcome
+                        .losses
+                        .extend(losses.into_iter().map(|loss| BlockLoss {
+                            path: op.path.clone(),
+                            line: head + loss.line,
+                            what: loss.what,
+                        }));
                 }
             }
             outcome.warnings.extend(self.take_notes());
@@ -945,7 +1003,8 @@ impl SyncEngine {
 
         // A page created here that links to another created after it went up
         // with that link raw: now that the other exists, it is linked.
-        self.relink_created(ws, &created_ids, opts, &mut outcome).await?;
+        self.relink_created(ws, &created_ids, opts, &mut outcome)
+            .await?;
         let done: Vec<PushOp> = plan
             .ops
             .iter()
@@ -967,11 +1026,15 @@ impl SyncEngine {
                         return Some(op.clone());
                     }
                     let page_id = created_ids.get(&op.path)?.clone();
-                    Some(AttachmentOp { page_id, ..op.clone() })
+                    Some(AttachmentOp {
+                        page_id,
+                        ..op.clone()
+                    })
                 })
                 .collect();
             let uploaded = self.push_attachments(ws, opts, &ops, &mut outcome).await?;
-            self.relist_attachments(ws, &ops, &outcome, &uploaded).await?;
+            self.relist_attachments(ws, &ops, &outcome, &uploaded)
+                .await?;
         }
         if opts.with_comments {
             let work = self.push_comments(ws, opts).await?;
@@ -995,8 +1058,12 @@ impl SyncEngine {
             if !sends_body {
                 continue;
             }
-            let Ok(text) = std::fs::read_to_string(ws.absolute(&op.path)) else { continue };
-            let Ok(file) = crate::frontmatter::parse(&text, &op.path) else { continue };
+            let Ok(text) = std::fs::read_to_string(ws.absolute(&op.path)) else {
+                continue;
+            };
+            let Ok(file) = crate::frontmatter::parse(&text, &op.path) else {
+                continue;
+            };
             let opts = page_convert_options(ws, &op.path)?;
             let Ok(storage) = confed_converter::markdown_to_storage(&file.body, &opts) else {
                 continue;
@@ -1023,11 +1090,18 @@ impl SyncEngine {
         outcome: &mut PushOutcome,
     ) -> Result<()> {
         for (path, page_id) in created {
-            let Some(base) = ws.state().get_page(page_id)? else { continue };
-            if !raw_md_links(&base.storage_body).iter().any(|l| md_target_exists(ws, path, l)) {
+            let Some(base) = ws.state().get_page(page_id)? else {
+                continue;
+            };
+            if !raw_md_links(&base.storage_body)
+                .iter()
+                .any(|l| md_target_exists(ws, path, l))
+            {
                 continue;
             }
-            let Ok(text) = std::fs::read_to_string(ws.absolute(path)) else { continue };
+            let Ok(text) = std::fs::read_to_string(ws.absolute(path)) else {
+                continue;
+            };
             let file = crate::frontmatter::parse(&text, path)?;
             let convert_opts = page_convert_options(ws, path)?;
             let storage = confed_converter::markdown_to_storage(&file.body, &convert_opts)?;
@@ -1108,16 +1182,19 @@ impl SyncEngine {
                 kept.push(op);
                 continue;
             }
-            let elsewhere =
-                match self.client.get_page(&PageId::new(&parent), BodyFormat::Storage).await {
-                    Ok(page)
-                        if !page.summary.space_key.is_empty()
-                            && page.summary.space_key != self.space.key =>
-                    {
-                        Some(page.summary.space_key)
-                    }
-                    _ => None,
-                };
+            let elsewhere = match self
+                .client
+                .get_page(&PageId::new(&parent), BodyFormat::Storage)
+                .await
+            {
+                Ok(page)
+                    if !page.summary.space_key.is_empty()
+                        && page.summary.space_key != self.space.key =>
+                {
+                    Some(page.summary.space_key)
+                }
+                _ => None,
+            };
             match elsewhere {
                 Some(space) => {
                     let blocked = BlockedPage {
@@ -1186,9 +1263,14 @@ impl SyncEngine {
 
         match op.kind {
             AttachmentOpKind::Upload | AttachmentOpKind::Reupload => {
-                let existing = op.attachment_id.as_deref().map(confed_api::AttachmentId::new);
-                let attachment =
-                    self.client.upload_attachment(&page_id, &file, existing.as_ref()).await?;
+                let existing = op
+                    .attachment_id
+                    .as_deref()
+                    .map(confed_api::AttachmentId::new);
+                let attachment = self
+                    .client
+                    .upload_attachment(&page_id, &file, existing.as_ref())
+                    .await?;
 
                 ws.state().upsert_attachment(&AttachmentRecord {
                     attachment_id: attachment.id.0.clone(),
@@ -1207,7 +1289,9 @@ impl SyncEngine {
             // follows the same explicit opt-in as deleting a page — and is
             // reported as skipped rather than dropped on the floor.
             AttachmentOpKind::Delete => {
-                let Some(attachment_id) = &op.attachment_id else { return Ok(None) };
+                let Some(attachment_id) = &op.attachment_id else {
+                    return Ok(None);
+                };
                 if !opts.deletes_attachments() {
                     outcome.skipped.push(blocked_attachment(op));
                     return Ok(None);
@@ -1249,7 +1333,10 @@ impl SyncEngine {
                     || outcome.attachments_deleted.contains(&op.file)
             })
             .map(|op| (op.page_id.as_str(), op.path.as_str()));
-        for page in written.map(|c| (c.page_id.as_str(), c.path.as_str())).chain(attached) {
+        for page in written
+            .map(|c| (c.page_id.as_str(), c.path.as_str()))
+            .chain(attached)
+        {
             if !pages.contains(&page) {
                 pages.push(page);
             }
@@ -1272,7 +1359,8 @@ impl SyncEngine {
                         page = %page_id, error = %e,
                         "could not list the page's attachments after the push"
                     );
-                    ws.state().enqueue_fetch_also(page_id, &[Extra::Attachments.name()])?;
+                    ws.state()
+                        .enqueue_fetch_also(page_id, &[Extra::Attachments.name()])?;
                 }
             }
             write_attachment_refs(ws, page_id, path)?;
@@ -1289,12 +1377,21 @@ impl SyncEngine {
     ) -> Result<Option<PageChange>> {
         match op.kind {
             PushKind::Delete => {
-                let Some(page_id) = &op.page_id else { return Ok(None) };
+                let Some(page_id) = &op.page_id else {
+                    return Ok(None);
+                };
                 self.client.delete_page(&PageId::new(page_id)).await?;
                 ws.state().atomically(|state| {
                     state.delete_page(page_id)?;
                     state.delete_remote(page_id)?;
-                    state.log("push-delete", Some(page_id), op.base_version, None, "ok", None)
+                    state.log(
+                        "push-delete",
+                        Some(page_id),
+                        op.base_version,
+                        None,
+                        "ok",
+                        None,
+                    )
                 })?;
                 Ok(Some(PageChange {
                     page_id: page_id.clone(),
@@ -1315,8 +1412,9 @@ impl SyncEngine {
                 let parent_id = self.resolve_parent(ws, &path, &file, created_ids)?;
                 let journal = format!("{PENDING_CREATE}{path}");
 
-                if let Some(found) =
-                    self.find_lost_create(ws, &journal, parent_id.as_deref()).await?
+                if let Some(found) = self
+                    .find_lost_create(ws, &journal, parent_id.as_deref())
+                    .await?
                 {
                     let (mut page, sent) = found;
                     created_ids.insert(path.clone(), page.summary.id.0.clone());
@@ -1414,7 +1512,9 @@ impl SyncEngine {
                 }))
             }
             PushKind::Update => {
-                let Some(page_id) = op.page_id.clone() else { return Ok(None) };
+                let Some(page_id) = op.page_id.clone() else {
+                    return Ok(None);
+                };
                 let path = op.path.clone();
                 // Markers somebody added since the base was recorded — on
                 // Cloud with no new version to say so — are taken in first,
@@ -1433,7 +1533,9 @@ impl SyncEngine {
                 // Labels alone are no new version: they are added and removed,
                 // and the page is left at the version it has.
                 if op.ops.iter().all(|o| o == "labels") {
-                    return self.push_labels_only(ws, op, &page_id, &file, &base_record).await;
+                    return self
+                        .push_labels_only(ws, op, &page_id, &file, &base_record)
+                        .await;
                 }
 
                 let convert_opts = page_convert_options(ws, &path)?;
@@ -1562,7 +1664,11 @@ impl SyncEngine {
             .filter(|r| !r.deleted && r.parent_id.is_none() && r.page_id != page_id)
             .filter(|r| !contained.contains(&r.page_id))
             .collect();
-        top.sort_by(|a, b| a.position.cmp(&b.position).then_with(|| a.title.cmp(&b.title)));
+        top.sort_by(|a, b| {
+            a.position
+                .cmp(&b.position)
+                .then_with(|| a.title.cmp(&b.title))
+        });
         let Some(beside) = top.last() else {
             return Err(ConfedError::state(format!(
                 "page {page_id}: no top-level page to place it beside; its body was pushed, \
@@ -1710,8 +1816,12 @@ impl SyncEngine {
         path: &str,
         file: &mut MarkdownFile,
     ) -> Result<()> {
-        let own: std::collections::HashSet<String> =
-            ws.state().page_comments(page_id)?.into_iter().map(|c| c.comment_id).collect();
+        let own: std::collections::HashSet<String> = ws
+            .state()
+            .page_comments(page_id)?
+            .into_iter()
+            .map(|c| c.comment_id)
+            .collect();
         let mut foreign: Vec<String> = file
             .marks
             .iter()
@@ -1725,14 +1835,19 @@ impl SyncEngine {
         }
         foreign.sort();
         foreign.dedup();
-        file.marks.retain(|m| !matches!(&m.id, MarkId::Comment(id) if foreign.contains(id)));
+        file.marks
+            .retain(|m| !matches!(&m.id, MarkId::Comment(id) if foreign.contains(id)));
         let one = foreign.len() == 1;
         self.note(format!(
             "{path}: the comment mark{} {} belong{} to no comment of this page — text pasted \
              from another page brings its marks along — so {} not uploaded; the next pull \
              takes {} out of the file",
             if one { "" } else { "s" },
-            foreign.iter().map(|id| format!("`c {id}`")).collect::<Vec<_>>().join(", "),
+            foreign
+                .iter()
+                .map(|id| format!("`c {id}`"))
+                .collect::<Vec<_>>()
+                .join(", "),
             if one { "s" } else { "" },
             if one { "it is" } else { "they are" },
             if one { "it" } else { "them" },
@@ -1789,10 +1904,16 @@ impl SyncEngine {
             })
         };
         if let Some(id) = file.as_ref().and_then(|f| f.frontmatter.parent_id.clone()) {
-            return Ok(ParentRef { parent_title: title_of(&id)?, parent_id: Some(id) });
+            return Ok(ParentRef {
+                parent_title: title_of(&id)?,
+                parent_id: Some(id),
+            });
         }
         let Some((dir, _)) = path.rsplit_once('/') else {
-            return Ok(ParentRef { parent_id: None, parent_title: None });
+            return Ok(ParentRef {
+                parent_id: None,
+                parent_title: None,
+            });
         };
         let parent_path = format!("{dir}.md");
         if let Some(record) = ws.state().get_page_by_path(&parent_path)? {
@@ -1804,7 +1925,10 @@ impl SyncEngine {
         let new_parent = std::fs::read_to_string(ws.absolute(&parent_path))
             .ok()
             .and_then(|text| crate::frontmatter::parse(&text, &parent_path).ok());
-        Ok(ParentRef { parent_id: None, parent_title: new_parent.map(|f| f.frontmatter.title) })
+        Ok(ParentRef {
+            parent_id: None,
+            parent_title: new_parent.map(|f| f.frontmatter.title),
+        })
     }
 
     pub(super) fn note(&self, note: String) {
@@ -1814,7 +1938,10 @@ impl SyncEngine {
     }
 
     pub(super) fn take_notes(&self) -> Vec<String> {
-        self.notes.lock().map(|mut n| std::mem::take(&mut *n)).unwrap_or_default()
+        self.notes
+            .lock()
+            .map(|mut n| std::mem::take(&mut *n))
+            .unwrap_or_default()
     }
 
     pub(super) fn resolve_parent(
@@ -1828,7 +1955,9 @@ impl SyncEngine {
             return Ok(Some(parent.clone()));
         }
         // A page in `A/B/C.md` is a child of the page in `A/B.md`.
-        let Some((dir, _)) = path.rsplit_once('/') else { return Ok(None) };
+        let Some((dir, _)) = path.rsplit_once('/') else {
+            return Ok(None);
+        };
         let parent_path = format!("{dir}.md");
 
         if let Some(id) = created_ids.get(&parent_path) {
@@ -1878,7 +2007,9 @@ impl SyncEngine {
             return Ok(());
         };
         let abs = ws.absolute(path);
-        let Ok(content) = std::fs::read_to_string(&abs) else { return Ok(()) };
+        let Ok(content) = std::fs::read_to_string(&abs) else {
+            return Ok(());
+        };
         let mut file = crate::frontmatter::parse(&content, path)?;
         let sent_body = confed_converter::marks::strip(&as_sent.markdown).body;
         if file.body != sent_body || as_sent.markdown == as_stored.markdown {
@@ -1904,7 +2035,8 @@ impl SyncEngine {
         file: &MarkdownFile,
         base: &PageRecord,
     ) -> Result<Option<PageChange>> {
-        self.sync_labels(page_id, &base.labels, &file.frontmatter.labels).await?;
+        self.sync_labels(page_id, &base.labels, &file.frontmatter.labels)
+            .await?;
         let labels = self
             .client
             .get_labels(&PageId::new(page_id))
@@ -1967,12 +2099,18 @@ impl SyncEngine {
         journal: &str,
         parent_id: Option<&str>,
     ) -> Result<Option<(Page, SentCreate)>> {
-        let Some(record) = ws.state().get_meta(journal)? else { return Ok(None) };
+        let Some(record) = ws.state().get_meta(journal)? else {
+            return Ok(None);
+        };
         let Ok(sent) = serde_json::from_str::<SentCreate>(&record) else {
             ws.state().delete_meta(journal)?;
             return Ok(None);
         };
-        let found = match self.client.find_page_by_title(&self.space.key, &sent.title).await {
+        let found = match self
+            .client
+            .find_page_by_title(&self.space.key, &sent.title)
+            .await
+        {
             Ok(found) => found,
             // Nowhere to look: creating is all that is left, as before.
             Err(confed_api::ApiError::Unsupported { .. }) => None,
@@ -1985,7 +2123,10 @@ impl SyncEngine {
             ws.state().delete_meta(journal)?;
             return Ok(None);
         };
-        let page = self.client.get_page(&summary.id, BodyFormat::Storage).await?;
+        let page = self
+            .client
+            .get_page(&summary.id, BodyFormat::Storage)
+            .await?;
         let me = self.client.whoami().await.ok().map(|u| u.display_name);
         if !is_the_lost_create(&page, &sent, me.as_deref()) {
             tracing::info!(
@@ -2081,8 +2222,12 @@ impl SyncEngine {
                 }
             };
 
-        let slug =
-            path.rsplit('/').next().and_then(|f| f.strip_suffix(".md")).unwrap_or(path).to_string();
+        let slug = path
+            .rsplit('/')
+            .next()
+            .and_then(|f| f.strip_suffix(".md"))
+            .unwrap_or(path)
+            .to_string();
 
         // The base and the remote copy advance together.
         ws.state().atomically(|state| {
@@ -2187,19 +2332,35 @@ mod lost_create_tests {
             me
         ));
         assert!(
-            is_the_lost_create(&page(rewritten, 1, "Alice Ng", "2026-11-10T09:55:00Z"), &sent, me),
+            is_the_lost_create(
+                &page(rewritten, 1, "Alice Ng", "2026-11-10T09:55:00Z"),
+                &sent,
+                me
+            ),
             "within the clock skew"
         );
         assert!(
-            !is_the_lost_create(&page(rewritten, 2, "Alice Ng", "2026-11-10T10:00:02Z"), &sent, me),
+            !is_the_lost_create(
+                &page(rewritten, 2, "Alice Ng", "2026-11-10T10:00:02Z"),
+                &sent,
+                me
+            ),
             "edited since"
         );
         assert!(
-            !is_the_lost_create(&page(rewritten, 1, "Bob Lee", "2026-11-10T10:00:02Z"), &sent, me),
+            !is_the_lost_create(
+                &page(rewritten, 1, "Bob Lee", "2026-11-10T10:00:02Z"),
+                &sent,
+                me
+            ),
             "someone else's"
         );
         assert!(
-            !is_the_lost_create(&page(rewritten, 1, "Alice Ng", "2026-11-09T10:00:00Z"), &sent, me),
+            !is_the_lost_create(
+                &page(rewritten, 1, "Alice Ng", "2026-11-09T10:00:00Z"),
+                &sent,
+                me
+            ),
             "there before"
         );
         assert!(

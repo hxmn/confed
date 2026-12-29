@@ -48,8 +48,11 @@ pub fn move_page(
     let parent_changed = dir != old_dir;
     // Renaming the file renames the page; moving it under the name it has
     // does not — that name is the title's slug, which need not be the title.
-    let old_name =
-        old_path.rsplit('/').next().and_then(|f| f.strip_suffix(".md")).unwrap_or(&old_path);
+    let old_name = old_path
+        .rsplit('/')
+        .next()
+        .and_then(|f| f.strip_suffix(".md"))
+        .unwrap_or(&old_path);
     let title_changed = rename_title || (name != old_name && name != record.title);
 
     let absolute_new = ws.absolute(&new_path);
@@ -68,8 +71,16 @@ pub fn move_page(
         let mut moved: Vec<(std::path::PathBuf, std::path::PathBuf)> = Vec::new();
         let steps = [
             (old_path.clone(), new_path.clone(), true),
-            (paths::sidecar_for(&old_path), paths::sidecar_for(&new_path), false),
-            (paths::children_dir(&old_path), paths::children_dir(&new_path), false),
+            (
+                paths::sidecar_for(&old_path),
+                paths::sidecar_for(&new_path),
+                false,
+            ),
+            (
+                paths::children_dir(&old_path),
+                paths::children_dir(&new_path),
+                false,
+            ),
         ];
         for (from, to, required) in steps {
             let (from_abs, to_abs) = (ws.absolute(&from), ws.absolute(&to));
@@ -95,7 +106,10 @@ pub fn move_page(
     }
     if parent_changed {
         file.frontmatter.parent_id = match &dir {
-            Some(dir) => ws.state().get_page_by_path(&format!("{dir}.md"))?.map(|p| p.page_id),
+            Some(dir) => ws
+                .state()
+                .get_page_by_path(&format!("{dir}.md"))?
+                .map(|p| p.page_id),
             None => None,
         };
     }
@@ -178,7 +192,10 @@ pub fn remove_pages(
         let sidecar = ws.absolute(&paths::sidecar_for(&record.local_path));
         if sidecar.is_dir() {
             std::fs::remove_dir_all(&sidecar).map_err(|e| {
-                ConfedError::io(format!("removing {}", paths::sidecar_for(&record.local_path)), e)
+                ConfedError::io(
+                    format!("removing {}", paths::sidecar_for(&record.local_path)),
+                    e,
+                )
             })?;
         }
         // A folder left empty — the parent's children folder, say — goes too.
@@ -190,7 +207,9 @@ pub fn remove_pages(
 }
 
 fn page_record(ws: &Workspace, page_id: &str) -> Result<PageRecord> {
-    ws.state().get_page(page_id)?.ok_or_else(|| ConfedError::NotFound(format!("no page {page_id}")))
+    ws.state()
+        .get_page(page_id)?
+        .ok_or_else(|| ConfedError::NotFound(format!("no page {page_id}")))
 }
 
 #[cfg(test)]
@@ -205,8 +224,11 @@ mod tests {
             let full = dir.path().join(path);
             std::fs::create_dir_all(full.parent().unwrap()).unwrap();
             let title = path.rsplit('/').next().unwrap().trim_end_matches(".md");
-            std::fs::write(&full, format!("---\ntitle: {title}\nlabels: []\n---\n\nФраза 1.\n"))
-                .unwrap();
+            std::fs::write(
+                &full,
+                format!("---\ntitle: {title}\nlabels: []\n---\n\nФраза 1.\n"),
+            )
+            .unwrap();
             ws.state()
                 .upsert_page(&PageRecord {
                     page_id: (*id).into(),
@@ -245,7 +267,10 @@ mod tests {
         let ids = ["1001".to_string(), "1002".to_string()];
         let err = remove_pages(&ws, &ids, false).unwrap_err();
         assert!(err.to_string().contains("child page"), "{err}");
-        assert!(dir.path().join("Team Handbook.md").exists(), "nothing removed");
+        assert!(
+            dir.path().join("Team Handbook.md").exists(),
+            "nothing removed"
+        );
 
         // With its child, the parent may go.
         let ids = ["1002".to_string(), "1003".to_string()];
@@ -258,12 +283,17 @@ mod tests {
     /// title, though the name is the title's slug, not the title.
     #[test]
     fn a_move_to_another_folder_keeps_the_title() {
-        let (dir, ws) =
-            workspace_with(&[("1001", "Archive.md", None), ("1002", "Q- what -x-.md", None)]);
+        let (dir, ws) = workspace_with(&[
+            ("1001", "Archive.md", None),
+            ("1002", "Q- what -x-.md", None),
+        ]);
         let title = "Q: what *x*?";
         let path = dir.path().join("Q- what -x-.md");
-        std::fs::write(&path, format!("---\ntitle: '{title}'\nlabels: []\n---\n\nФраза 1.\n"))
-            .unwrap();
+        std::fs::write(
+            &path,
+            format!("---\ntitle: '{title}'\nlabels: []\n---\n\nФраза 1.\n"),
+        )
+        .unwrap();
         let mut record = ws.state().get_page("1002").unwrap().unwrap();
         record.title = title.into();
         ws.state().upsert_page(&record).unwrap();
@@ -292,9 +322,15 @@ mod tests {
         std::fs::create_dir_all(blocked.join("inside")).unwrap();
         let err = move_page(&ws, "1001", "Handbook.md", false).unwrap_err();
         assert!(err.to_string().contains("moving"), "{err}");
-        assert!(dir.path().join("Team Handbook.md").exists(), "the page went back");
+        assert!(
+            dir.path().join("Team Handbook.md").exists(),
+            "the page went back"
+        );
         assert!(!dir.path().join("Handbook.md").exists());
         assert!(sidecar.is_dir());
-        assert_eq!(ws.state().get_page("1001").unwrap().unwrap().local_path, "Team Handbook.md");
+        assert_eq!(
+            ws.state().get_page("1001").unwrap().unwrap().local_path,
+            "Team Handbook.md"
+        );
     }
 }

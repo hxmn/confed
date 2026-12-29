@@ -66,8 +66,9 @@ pub fn validate(root: &Value, schema: &Value, instance: &Value, path: &str) -> V
     // `log --local`) lists them under `anyOf`; one match is enough.
     for keyword in ["anyOf", "oneOf"] {
         if let Some(branches) = schema.get(keyword).and_then(Value::as_array) {
-            let matched =
-                branches.iter().any(|branch| validate(root, branch, instance, path).is_empty());
+            let matched = branches
+                .iter()
+                .any(|branch| validate(root, branch, instance, path).is_empty());
             if !matched {
                 errors.push(format!("{path}: matched none of the {keyword} branches"));
             }
@@ -76,7 +77,10 @@ pub fn validate(root: &Value, schema: &Value, instance: &Value, path: &str) -> V
 
     if let Some(expected) = schema.get("type") {
         if !type_matches(expected, instance) {
-            errors.push(format!("{path}: expected type {expected}, found {}", type_name(instance)));
+            errors.push(format!(
+                "{path}: expected type {expected}, found {}",
+                type_name(instance)
+            ));
             return errors;
         }
     }
@@ -91,7 +95,9 @@ pub fn validate(root: &Value, schema: &Value, instance: &Value, path: &str) -> V
     }
     if let Some(expected) = schema.get("const") {
         if instance != expected {
-            errors.push(format!("{path}: expected the constant {expected}, found {instance}"));
+            errors.push(format!(
+                "{path}: expected the constant {expected}, found {instance}"
+            ));
         }
     }
     if let Some(actual) = instance.as_f64() {
@@ -108,7 +114,11 @@ pub fn validate(root: &Value, schema: &Value, instance: &Value, path: &str) -> V
     }
 
     if let Some(object) = instance.as_object() {
-        for required in schema.get("required").and_then(Value::as_array).unwrap_or(&Vec::new()) {
+        for required in schema
+            .get("required")
+            .and_then(Value::as_array)
+            .unwrap_or(&Vec::new())
+        {
             if let Some(key) = required.as_str() {
                 if !object.contains_key(key) {
                     errors.push(format!("{path}: missing required property `{key}`"));
@@ -154,9 +164,10 @@ fn resolve<'a>(root: &'a Value, reference: &str) -> Option<&'a Value> {
 fn type_matches(expected: &Value, instance: &Value) -> bool {
     match expected {
         Value::String(name) => is_type(name, instance),
-        Value::Array(names) => {
-            names.iter().filter_map(Value::as_str).any(|name| is_type(name, instance))
-        }
+        Value::Array(names) => names
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|name| is_type(name, instance)),
         _ => true,
     }
 }
@@ -206,7 +217,10 @@ mod tests {
         assert!(errors(json!({"type": ["string", "null"]}), json!(null)).is_empty());
         assert_eq!(errors(json!({"enum": ["a", "b"]}), json!("c")).len(), 1);
         assert_eq!(errors(json!({"const": 1}), json!(2)).len(), 1);
-        assert_eq!(errors(json!({"type": "integer", "minimum": 0}), json!(-1)).len(), 1);
+        assert_eq!(
+            errors(json!({"type": "integer", "minimum": 0}), json!(-1)).len(),
+            1
+        );
     }
 
     #[test]
@@ -242,7 +256,10 @@ mod tests {
             .filter_map(Result::ok)
             .filter(|e| e.file_name().to_string_lossy().ends_with(".schema.json"))
             .collect();
-        assert!(entries.len() >= 10, "expected a schema per documented command");
+        assert!(
+            entries.len() >= 10,
+            "expected a schema per documented command"
+        );
 
         for entry in entries {
             let text = std::fs::read_to_string(entry.path()).unwrap();
@@ -254,7 +271,11 @@ mod tests {
                 "{} must declare its dialect",
                 entry.path().display()
             );
-            assert!(schema["title"].is_string(), "{} needs a title", entry.path().display());
+            assert!(
+                schema["title"].is_string(),
+                "{} needs a title",
+                entry.path().display()
+            );
         }
     }
 }

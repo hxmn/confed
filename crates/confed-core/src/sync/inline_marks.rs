@@ -179,12 +179,18 @@ pub fn validate_drafts(file: &MarkdownFile, path: &str) -> Result<()> {
                  sidecar with `<!-- confed:new anchor=\"…\" -->` instead"
             }
         };
-        return Err(ConfedError::state_with_hint(format!("{path}: {issue}"), hint));
+        return Err(ConfedError::state_with_hint(
+            format!("{path}: {issue}"),
+            hint,
+        ));
     }
     for draft in file.drafts() {
         if draft.draft_body().is_none() {
             return Err(ConfedError::state_with_hint(
-                format!("{path}: line {}: the `new` mark has no comment text", draft.line),
+                format!(
+                    "{path}: line {}: the `new` mark has no comment text",
+                    draft.line
+                ),
                 "write the comment inside the opener: `<!--c new Your comment-->`",
             ));
         }
@@ -211,8 +217,12 @@ pub fn sync_marks(ws: &mut Workspace, page_id: &str, page_path: &str) -> Result<
     let mode = marks_mode(ws);
 
     let abs = ws.absolute(page_path);
-    let Ok(content) = std::fs::read_to_string(&abs) else { return Ok(()) };
-    let Ok(mut file) = crate::frontmatter::parse(&content, page_path) else { return Ok(()) };
+    let Ok(content) = std::fs::read_to_string(&abs) else {
+        return Ok(());
+    };
+    let Ok(mut file) = crate::frontmatter::parse(&content, page_path) else {
+        return Ok(());
+    };
     if merge::has_conflict_markers(&file.body) {
         return Ok(());
     }
@@ -226,8 +236,11 @@ pub fn sync_marks(ws: &mut Workspace, page_id: &str, page_path: &str) -> Result<
     for (record, anchor) in live_inline(&records) {
         let id = MarkId::Comment(record.comment_id.clone());
         let note = mark_preview(ws, record, &records, mode);
-        let in_file: Vec<&Mark> =
-            file.marks.iter().filter(|m| m.id == id && m.end.is_some()).collect();
+        let in_file: Vec<&Mark> = file
+            .marks
+            .iter()
+            .filter(|m| m.id == id && m.end.is_some())
+            .collect();
 
         if let Some(first) = in_file.first() {
             if mode != MarksMode::Off {
@@ -273,12 +286,18 @@ pub fn sync_marks(ws: &mut Workspace, page_id: &str, page_path: &str) -> Result<
         // be markup in a preserved storage block; such a comment stays in the
         // sidecar. `apply` additionally refuses spans inside code and tags.
         let found = crate::reanchor::reanchor(&anchor, &body);
-        if let Some(offset) =
-            found.offset.filter(|_| found.kind != crate::reanchor::MatchKind::Fuzzy)
+        if let Some(offset) = found
+            .offset
+            .filter(|_| found.kind != crate::reanchor::MatchKind::Fuzzy)
         {
             let end = offset + anchor.text.len();
             if body.get(offset..end) == Some(anchor.text.as_str()) {
-                placed.push(PlacedMark { id, start: offset, end, note });
+                placed.push(PlacedMark {
+                    id,
+                    start: offset,
+                    end,
+                    note,
+                });
             }
         }
     }
@@ -310,7 +329,9 @@ pub fn sync_marks(ws: &mut Workspace, page_id: &str, page_path: &str) -> Result<
 
 /// Replace a file's body on disk, leaving its frontmatter bytes untouched.
 pub(super) fn rewrite_body(path: &Path, content: &str, new_body: &str) -> Result<()> {
-    let Some((_, body)) = crate::frontmatter::split(content) else { return Ok(()) };
+    let Some((_, body)) = crate::frontmatter::split(content) else {
+        return Ok(());
+    };
     if body == new_body {
         return Ok(());
     }

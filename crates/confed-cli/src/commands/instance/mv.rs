@@ -39,9 +39,10 @@ fn lock_all(spaces: &BTreeMap<String, Workspace>, keys: &[String]) -> Result<Vec
     for key in keys {
         if let Some(ws) = spaces.get(&key) {
             locks.push(ws.lock().map_err(|e| match e {
-                ConfedError::State { message, hint } => {
-                    ConfedError::State { message: format!("{key}: {message}"), hint }
-                }
+                ConfedError::State { message, hint } => ConfedError::State {
+                    message: format!("{key}: {message}"),
+                    hint,
+                },
                 other => other,
             })?);
         }
@@ -88,9 +89,9 @@ fn require_open(
                     str::to_string,
                 ),
             ),
-            None => {
-                ConfedError::state(format!("space {key} is not a registered workspace any more"))
-            }
+            None => ConfedError::state(format!(
+                "space {key} is not a registered workspace any more"
+            )),
         });
     }
     Ok(())
@@ -105,7 +106,10 @@ fn engine_for(
     let key = ws.space_key()?;
     Ok(SyncEngine::new(
         client.clone(),
-        SpaceId { key: key.clone(), numeric: ws.space_numeric_id()? },
+        SpaceId {
+            key: key.clone(),
+            numeric: ws.space_numeric_id()?,
+        },
         concurrency,
     )
     .with_progress(ctx.progress_for(Some(key))))
@@ -140,18 +144,20 @@ pub async fn run(
     }
     // The parent whose children move: a page, or a space's home page.
     let children_of = match &args.children_of {
-        Some(reference) => {
-            Some(match locate(ctx, &instance, Some(&client), reference, true).await? {
+        Some(reference) => Some(
+            match locate(ctx, &instance, Some(&client), reference, true).await? {
                 Found::Page { member, page_id } => (member, page_id),
                 Found::SpaceTop { member } => {
-                    let home = client.get_space(&member.space_key).await?.homepage_id.ok_or_else(
-                        || {
+                    let home = client
+                        .get_space(&member.space_key)
+                        .await?
+                        .homepage_id
+                        .ok_or_else(|| {
                             ConfedError::NotFound(format!(
                                 "space {} has no home page",
                                 member.space_key
                             ))
-                        },
-                    )?;
+                        })?;
                     (member, home.0)
                 }
                 Found::LocalOnly { path, .. } | Found::NewPath { path, .. } => {
@@ -159,8 +165,8 @@ pub async fn run(
                         "{path} is no page on the server yet"
                     )))
                 }
-            })
-        }
+            },
+        ),
         None => None,
     };
     let src_member = match (&children_of, sources.first()) {
@@ -168,7 +174,10 @@ pub async fn run(
         (None, Some(first)) => first.member().clone(),
         (None, None) => unreachable!("refused above"),
     };
-    if let Some(other) = sources.iter().find(|s| s.member().space_key != src_member.space_key) {
+    if let Some(other) = sources
+        .iter()
+        .find(|s| s.member().space_key != src_member.space_key)
+    {
         return Err(ConfedError::usage_with_hint(
             format!(
                 "the pages are in spaces {} and {}; one move takes pages from one space",
@@ -276,7 +285,12 @@ pub async fn run(
                     .failed
                     .iter()
                     .map(|f| format!("{}: {}", f.page_id, f.error))
-                    .chain(pushed.skipped.iter().map(|s| format!("{}: {}", s.path, s.reason)))
+                    .chain(
+                        pushed
+                            .skipped
+                            .iter()
+                            .map(|s| format!("{}: {}", s.path, s.reason))
+                    )
                     .collect::<Vec<_>>()
                     .join("; ")
             )));
@@ -284,7 +298,9 @@ pub async fn run(
     }
     for key in [&src_ref.key, &dst_ref.key] {
         let ws = spaces.get_mut(key).expect("opened");
-        engine_for(ctx, &client, ws, concurrency)?.fetch(ws, &FetchOptions::default()).await?;
+        engine_for(ctx, &client, ws, concurrency)?
+            .fetch(ws, &FetchOptions::default())
+            .await?;
     }
     if let Some((_, parent)) = &children_of {
         root_ids = children(&spaces[&src_ref.key], parent)?;
@@ -309,7 +325,11 @@ pub async fn run(
         if let Found::Page { page_id, .. } = &dest {
             named_there.push(page_id.clone());
         }
-        if let Found::NewPath { parent: Some(parent), .. } = &dest {
+        if let Found::NewPath {
+            parent: Some(parent),
+            ..
+        } = &dest
+        {
             named_there.push(parent.clone());
         }
         for sibling in [&args.before, &args.after].into_iter().flatten() {
@@ -346,7 +366,10 @@ pub async fn run(
         on_conflict: on_conflict(args)?,
         rewrite_links: !args.no_rewrite_links,
         relativize: args.relativize,
-        message: args.message.clone().or_else(|| Some("Moved by confed instance mv".into())),
+        message: args
+            .message
+            .clone()
+            .or_else(|| Some("Moved by confed instance mv".into())),
         wait_secs: args.wait,
     };
     let mut plan = crossmove::draft(&client, &spaces, &request).await?;
@@ -378,16 +401,17 @@ pub async fn run(
         // Everything is in the plan to read; what stops it, too.
         let mut output = describe(ctx, &plan, None, true);
         output.exit = refusal.exit_code();
-        return Ok(with_pulled(
-            output.with_errors(vec![crate::output::ErrorEntry::from_error(&refusal)]),
-        ));
+        return Ok(with_pulled(output.with_errors(vec![
+            crate::output::ErrorEntry::from_error(&refusal),
+        ])));
     }
     if let Some(reason) = plan.blocked.clone() {
         // Everything else checked out: show the plan, and why it cannot run.
         let mut output = describe(ctx, &plan, None, true);
         output.result["blocked"] = json!(reason);
         output.exit = confed_core::ExitCode::Unsupported;
-        return Ok(with_pulled(output.with_errors(vec![crate::output::ErrorEntry {
+        return Ok(with_pulled(output.with_errors(
+            vec![crate::output::ErrorEntry {
             code: confed_core::ExitCode::Unsupported.name(),
             kind: None,
             message: reason,
@@ -396,14 +420,18 @@ pub async fn run(
                  workspaces up to date (the source drops them, the destination downloads them)"
                     .into(),
             ),
-        }])));
+        }],
+        )));
     }
     if args.dry_run {
         return Ok(with_pulled(describe(ctx, &plan, None, true)));
     }
     if plan.rules_page.is_some() && !ctx.global.yes {
         return Err(ConfedError::usage_with_hint(
-            format!("the move takes the rules page of {} with it", plan.source.key),
+            format!(
+                "the move takes the rules page of {} with it",
+                plan.source.key
+            ),
             "pass --yes to move it anyway; the source workspace's agent docs lose their rules",
         ));
     }
@@ -433,9 +461,17 @@ pub async fn run(
     locks.extend(lock_all(&spaces, &others)?);
 
     let id = instance.journal_begin(crossmove::OP, &serde_json::to_value(&plan)?)?;
-    crossmove::execute(&instance, &id, &client, &mut spaces, &mut plan, Step::Planned, concurrency)
-        .await
-        .map_err(|e| with_resume_hint(e, &id))?;
+    crossmove::execute(
+        &instance,
+        &id,
+        &client,
+        &mut spaces,
+        &mut plan,
+        Step::Planned,
+        concurrency,
+    )
+    .await
+    .map_err(|e| with_resume_hint(e, &id))?;
     after_move(&mut spaces, &plan)?;
     drop(locks);
     Ok(with_pulled(describe(ctx, &plan, Some(&id), false)))
@@ -449,7 +485,11 @@ fn children(ws: &Workspace, parent: &str) -> Result<Vec<String>> {
         .into_iter()
         .filter(|r| !r.deleted && r.parent_id.as_deref() == Some(parent))
         .collect();
-    kids.sort_by(|a, b| a.position.cmp(&b.position).then_with(|| a.title.cmp(&b.title)));
+    kids.sort_by(|a, b| {
+        a.position
+            .cmp(&b.position)
+            .then_with(|| a.title.cmp(&b.title))
+    });
     Ok(kids.into_iter().map(|r| r.page_id).collect())
 }
 
@@ -537,7 +577,8 @@ async fn pull_missing(
 fn after_move(spaces: &mut BTreeMap<String, Workspace>, plan: &MovePlan) -> Result<()> {
     if plan.rules_page.is_some() {
         if let Some(ws) = spaces.get(&plan.source.key) {
-            ws.state().delete_meta(confed_core::config::RULES_PAGE.key)?;
+            ws.state()
+                .delete_meta(confed_core::config::RULES_PAGE.key)?;
             let _ = crate::commands::agent_docs::refresh_member(ws);
         }
     }
@@ -551,20 +592,39 @@ fn with_resume_hint(e: ConfedError, id: &str) -> ConfedError {
     );
     match e {
         // A hint of its own says what this situation needs; only name the move.
-        ConfedError::State { message, hint: Some(hint) } => ConfedError::State {
+        ConfedError::State {
             message,
-            hint: Some(
-                hint.replace("`confed instance resume`", &format!("`confed instance resume {id}`")),
-            ),
+            hint: Some(hint),
+        } => ConfedError::State {
+            message,
+            hint: Some(hint.replace(
+                "`confed instance resume`",
+                &format!("`confed instance resume {id}`"),
+            )),
         },
-        ConfedError::State { message, hint: None } => {
-            ConfedError::State { message, hint: Some(next) }
-        }
-        ConfedError::Usage { message, .. } => ConfedError::Usage { message, hint: Some(next) },
+        ConfedError::State {
+            message,
+            hint: None,
+        } => ConfedError::State {
+            message,
+            hint: Some(next),
+        },
+        ConfedError::Usage { message, .. } => ConfedError::Usage {
+            message,
+            hint: Some(next),
+        },
         // A named refusal keeps its name and exit code.
-        ConfedError::Refused { kind, exit, message, .. } => {
-            ConfedError::Refused { kind, exit, message, hint: Some(next) }
-        }
+        ConfedError::Refused {
+            kind,
+            exit,
+            message,
+            ..
+        } => ConfedError::Refused {
+            kind,
+            exit,
+            message,
+            hint: Some(next),
+        },
         other => {
             let code = other.exit_code();
             let message = other.to_string();
@@ -582,7 +642,10 @@ fn with_resume_hint(e: ConfedError, id: &str) -> ConfedError {
                 confed_core::ExitCode::NotFound => {
                     ConfedError::NotFound(format!("{message} ({next})"))
                 }
-                _ => ConfedError::State { message, hint: Some(next) },
+                _ => ConfedError::State {
+                    message,
+                    hint: Some(next),
+                },
             }
         }
     }
@@ -618,9 +681,10 @@ async fn placement(
     let parent_of = |id: &str| -> Result<Option<String>> {
         Ok(dst.state().get_remote(id)?.and_then(|r| r.parent_id))
     };
-    for (sibling, position) in
-        [(&args.before, MovePosition::Before), (&args.after, MovePosition::After)]
-    {
+    for (sibling, position) in [
+        (&args.before, MovePosition::Before),
+        (&args.after, MovePosition::After),
+    ] {
         let Some(reference) = sibling else { continue };
         let Found::Page { page_id: id, .. } =
             locate(ctx, instance, Some(client), reference, false).await?
@@ -635,7 +699,10 @@ async fn placement(
     // The parent the page goes under, or `None` for the top of the space.
     let parent: Option<String> = match dest {
         Found::Page { page_id, .. } => Some(page_id.clone()),
-        Found::NewPath { parent: Some(parent), .. } => Some(parent.clone()),
+        Found::NewPath {
+            parent: Some(parent),
+            ..
+        } => Some(parent.clone()),
         Found::SpaceTop { .. } | Found::NewPath { parent: None, .. } => {
             let key = dst.space_key()?;
             let home = client.get_space(&key).await?.homepage_id.map(|h| h.0);
@@ -672,7 +739,11 @@ async fn placement(
             .into_iter()
             .filter(|r| !r.deleted && r.parent_id.as_deref() == Some(parent.as_str()))
             .collect();
-        siblings.sort_by(|a, b| a.position.cmp(&b.position).then_with(|| a.title.cmp(&b.title)));
+        siblings.sort_by(|a, b| {
+            a.position
+                .cmp(&b.position)
+                .then_with(|| a.title.cmp(&b.title))
+        });
         if let Some(sibling) = siblings.get(index) {
             return Ok((MovePosition::Before, sibling.page_id.clone(), Some(parent)));
         }
@@ -707,13 +778,20 @@ fn move_local_file(
         Found::NewPath { path, .. } => path.clone(),
         Found::SpaceTop { .. } => name,
         Found::LocalOnly { path, .. } => {
-            return Err(ConfedError::state(format!("{path} has not been pushed; push it first")))
+            return Err(ConfedError::state(format!(
+                "{path} has not been pushed; push it first"
+            )))
         }
     };
     let _locks = {
-        let mut both = [(member.space_key.clone(), &src), (dest_member.space_key.clone(), &dst)];
+        let mut both = [
+            (member.space_key.clone(), &src),
+            (dest_member.space_key.clone(), &dst),
+        ];
         both.sort_by(|a, b| a.0.cmp(&b.0));
-        both.iter().map(|(_, ws)| ws.lock()).collect::<Result<Vec<_>>>()?
+        both.iter()
+            .map(|(_, ws)| ws.lock())
+            .collect::<Result<Vec<_>>>()?
     };
     if dst.absolute(&target).exists() {
         return Err(ConfedError::state(format!(
@@ -735,7 +813,10 @@ fn move_local_file(
             "journal_id": null,
         })
     };
-    let what = format!("{}:{path} -> {}:{target}", member.space_key, dest_member.space_key);
+    let what = format!(
+        "{}:{path} -> {}:{target}",
+        member.space_key, dest_member.space_key
+    );
     if dry_run {
         return Ok(Output::new(
             report(true),
@@ -784,7 +865,10 @@ fn move_local_file(
     }
     Ok(Output::new(
         report(false),
-        format!("Moved {what} (a new page: `confed -C {} push` creates it)\n", dest_member.dir),
+        format!(
+            "Moved {what} (a new page: `confed -C {} push` creates it)\n",
+            dest_member.dir
+        ),
     ))
 }
 
@@ -799,8 +883,11 @@ fn describe(ctx: &Context, plan: &MovePlan, journal_id: Option<&str>, dry_run: b
         let _ = writeln!(human, "{}", style.dim("Dry run — nothing was changed."));
     }
     let roots: Vec<_> = plan.pages.iter().filter(|p| p.depth == 0).collect();
-    let trees =
-        if roots.len() > 1 { format!(" ({} page trees)", roots.len()) } else { String::new() };
+    let trees = if roots.len() > 1 {
+        format!(" ({} page trees)", roots.len())
+    } else {
+        String::new()
+    };
     let _ = writeln!(
         human,
         "{} {}{trees} from {} to {}:",
@@ -865,7 +952,15 @@ fn describe(ctx: &Context, plan: &MovePlan, journal_id: Option<&str>, dry_run: b
     }
     let renames = plan.renames();
     if !renames.is_empty() {
-        let _ = writeln!(human, "\n{}:", if dry_run { "Titles that change" } else { "Renamed" });
+        let _ = writeln!(
+            human,
+            "\n{}:",
+            if dry_run {
+                "Titles that change"
+            } else {
+                "Renamed"
+            }
+        );
         for (page, to) in &renames {
             let why = match page.rename_reason.as_deref() {
                 Some("conflict_suffix") => "taken in the destination",
@@ -884,15 +979,28 @@ fn describe(ctx: &Context, plan: &MovePlan, journal_id: Option<&str>, dry_run: b
         };
         let _ = writeln!(human, "\n{verb}:");
         for link in &plan.links {
-            let done = plan.links_rewritten.iter().find(|r| r.page_id == link.page_id);
+            let done = plan
+                .links_rewritten
+                .iter()
+                .find(|r| r.page_id == link.page_id);
             let note = match (done, plan.links_by_server.contains(&link.page_id)) {
                 (Some(r), _) => {
-                    format!("rewrote {}, now v{}", plural(r.count, "link", "links"), r.version)
+                    format!(
+                        "rewrote {}, now v{}",
+                        plural(r.count, "link", "links"),
+                        r.version
+                    )
                 }
                 (None, true) => "already fixed by the server".to_string(),
                 (None, false) => plural(link.count, "link", "links"),
             };
-            let _ = writeln!(human, "  {}:{}  {}", link.space, link.path, style.dim(&note));
+            let _ = writeln!(
+                human,
+                "  {}:{}  {}",
+                link.space,
+                link.path,
+                style.dim(&note)
+            );
         }
     }
     if !plan.links_broken.is_empty() {
@@ -952,7 +1060,10 @@ fn describe(ctx: &Context, plan: &MovePlan, journal_id: Option<&str>, dry_run: b
             })
             .collect()
     } else {
-        plan.moved.iter().map(|m| serde_json::to_value(m).unwrap_or_default()).collect()
+        plan.moved
+            .iter()
+            .map(|m| serde_json::to_value(m).unwrap_or_default())
+            .collect()
     };
     let rewritten: Vec<_> = plan
         .links_rewritten
@@ -1034,7 +1145,11 @@ fn pick(instance: &Instance, id: Option<&str>) -> Result<Option<JournalEntry>> {
             format!("{} moves are unfinished", unfinished.len()),
             format!(
                 "name one: {}",
-                unfinished.iter().map(|e| e.id.as_str()).collect::<Vec<_>>().join(", ")
+                unfinished
+                    .iter()
+                    .map(|e| e.id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ),
         )),
     }
@@ -1047,7 +1162,10 @@ pub async fn resume(
 ) -> Result<Output> {
     let instance = ctx.instance()?;
     let Some(entry) = pick(&instance, args.id.as_deref())? else {
-        return Ok(Output::new(json!({ "resumed": null }), "Nothing to resume.\n"));
+        return Ok(Output::new(
+            json!({ "resumed": null }),
+            "Nothing to resume.\n",
+        ));
     };
     if entry.state.is_final() {
         return Ok(Output::new(
@@ -1085,7 +1203,10 @@ pub async fn abort(
 ) -> Result<Output> {
     let instance = ctx.instance()?;
     let Some(entry) = pick(&instance, args.id.as_deref())? else {
-        return Ok(Output::new(json!({ "aborted": null }), "Nothing to abort.\n"));
+        return Ok(Output::new(
+            json!({ "aborted": null }),
+            "Nothing to abort.\n",
+        ));
     };
     let mut plan: MovePlan = crossmove::plan_of(&entry)?;
     let client = connection.client(ctx)?;

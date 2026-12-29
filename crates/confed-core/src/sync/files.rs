@@ -7,7 +7,9 @@ use super::*;
 pub fn prune_empty_dirs(root: &Path, dir: &Path) {
     let mut current = dir.to_path_buf();
     while current.starts_with(root) && current != root {
-        let empty = std::fs::read_dir(&current).map(|mut d| d.next().is_none()).unwrap_or(false);
+        let empty = std::fs::read_dir(&current)
+            .map(|mut d| d.next().is_none())
+            .unwrap_or(false);
         if !empty || std::fs::remove_dir(&current).is_err() {
             break;
         }
@@ -112,7 +114,10 @@ pub fn write_atomic(path: &Path, content: &str) -> Result<()> {
     }
     if let Err(e) = std::fs::rename(&tmp, path) {
         let _ = std::fs::remove_file(&tmp);
-        return Err(ConfedError::io(format!("renaming into {}", path.display()), e));
+        return Err(ConfedError::io(
+            format!("renaming into {}", path.display()),
+            e,
+        ));
     }
     sync_dir(path.parent());
     Ok(())
@@ -143,7 +148,11 @@ mod tests {
         write_atomic(&path, "first").unwrap();
         write_atomic(&path, "Фраза 1.").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "Фраза 1.");
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "no temp file left");
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            1,
+            "no temp file left"
+        );
     }
 
     /// A rename that fails — here the target is a directory — leaves no

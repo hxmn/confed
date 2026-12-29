@@ -35,11 +35,17 @@ pub async fn run(ctx: &mut Context, args: &OpenArgs) -> Result<Output> {
     // Printing is the right default when nobody is watching a browser.
     let print_only = args.print || ctx.global.json || !ctx.is_interactive();
     if print_only {
-        return Ok(Output::new(json!({ "url": url, "opened": false }), format!("{url}\n")));
+        return Ok(Output::new(
+            json!({ "url": url, "opened": false }),
+            format!("{url}\n"),
+        ));
     }
 
     launch(&url)?;
-    Ok(Output::new(json!({ "url": url, "opened": true }), format!("Opened {url}\n")))
+    Ok(Output::new(
+        json!({ "url": url, "opened": true }),
+        format!("Opened {url}\n"),
+    ))
 }
 
 fn launch(url: &str) -> Result<()> {
@@ -56,7 +62,10 @@ fn launch(url: &str) -> Result<()> {
         .stderr(std::process::Stdio::null())
         .spawn()
         .map_err(|e| {
-            ConfedError::io(format!("launching {opener} (try --print to get the URL)"), e)
+            ConfedError::io(
+                format!("launching {opener} (try --print to get the URL)"),
+                e,
+            )
         })?;
     Ok(())
 }

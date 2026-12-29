@@ -26,7 +26,11 @@ pub fn load() -> Vec<Fixture> {
         })
         .collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));
-    assert!(out.len() >= 25, "corpus must cover the mapping table; found {}", out.len());
+    assert!(
+        out.len() >= 25,
+        "corpus must cover the mapping table; found {}",
+        out.len()
+    );
     out
 }
 
@@ -34,14 +38,22 @@ pub fn load() -> Vec<Fixture> {
 /// and a site URL, so every link path in the mapping table is exercised.
 pub fn options() -> ConvertOptions {
     let mut page_links = PageLinks::default();
-    page_links.by_title.insert("Runbook".to_string(), "runbook.md".to_string());
+    page_links
+        .by_title
+        .insert("Runbook".to_string(), "runbook.md".to_string());
     let mut link_targets = HashMap::new();
-    link_targets.insert("runbook.md".to_string(), PageTarget::Title("Runbook".to_string()));
+    link_targets.insert(
+        "runbook.md".to_string(),
+        PageTarget::Title("Runbook".to_string()),
+    );
 
     // The corpus mentions this person; without them the fixtures would exercise
     // the unresolved path instead of the rendering under test.
     let mut users = HashMap::new();
-    for (id, name) in [("557058:abcd", "Dana Whitfield"), ("557058:aaaa-bbbb", "Sam Okonjo")] {
+    for (id, name) in [
+        ("557058:abcd", "Dana Whitfield"),
+        ("557058:aaaa-bbbb", "Sam Okonjo"),
+    ] {
         users.insert(
             id.to_string(),
             confed_converter::UserLink {
@@ -70,5 +82,9 @@ pub fn options() -> ConvertOptions {
 #[allow(dead_code)]
 pub fn block_text(markdown: &str, block: &BlockEntry) -> String {
     let (start, end) = block.md_span;
-    markdown.split_inclusive('\n').skip(start).take(end.saturating_sub(start)).collect()
+    markdown
+        .split_inclusive('\n')
+        .skip(start)
+        .take(end.saturating_sub(start))
+        .collect()
 }

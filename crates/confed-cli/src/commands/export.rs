@@ -20,7 +20,9 @@ pub async fn run(ctx: &mut Context, args: &ExportArgs) -> Result<Output> {
     // A path that names no page is a mistake, as for pull, push and diff.
     let unmatched = confed_core::sync::unmatched_scope(
         &scope,
-        pages.iter().map(|p| (p.page_id.as_str(), p.local_path.as_str())),
+        pages
+            .iter()
+            .map(|p| (p.page_id.as_str(), p.local_path.as_str())),
     );
     if !unmatched.is_empty() {
         return Err(confed_core::sync::no_page_matches(&unmatched));
@@ -43,7 +45,11 @@ pub async fn run(ctx: &mut Context, args: &ExportArgs) -> Result<Output> {
             }
         };
 
-        let relative = page.local_path.strip_suffix(".md").unwrap_or(&page.local_path).to_string();
+        let relative = page
+            .local_path
+            .strip_suffix(".md")
+            .unwrap_or(&page.local_path)
+            .to_string();
         let dest = out_dir.join(format!("{relative}.{extension}"));
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)
@@ -72,7 +78,10 @@ pub async fn run(ctx: &mut Context, args: &ExportArgs) -> Result<Output> {
         );
     }
 
-    Ok(Output::new(json!({ "format": args.format, "exported": exported }), human))
+    Ok(Output::new(
+        json!({ "format": args.format, "exported": exported }),
+        human,
+    ))
 }
 
 /// Copy the attachments in a page's sidecar to the same place under `out`.
@@ -82,7 +91,9 @@ fn copy_sidecar_files(
     out: &std::path::Path,
 ) -> Result<()> {
     let sidecar = confed_core::paths::sidecar_for(page_path);
-    let Ok(entries) = std::fs::read_dir(ws.absolute(&sidecar)) else { return Ok(()) };
+    let Ok(entries) = std::fs::read_dir(ws.absolute(&sidecar)) else {
+        return Ok(());
+    };
     for entry in entries.filter_map(std::result::Result::ok) {
         let name = entry.file_name().to_string_lossy().into_owned();
         if !entry.path().is_file() || !confed_core::attachments::is_storable(&name) {
@@ -119,7 +130,9 @@ fn standalone_html(title: &str, markdown: &str) -> String {
 }
 
 fn escape(text: &str) -> String {
-    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 #[cfg(test)]
@@ -131,7 +144,10 @@ mod tests {
         let html = standalone_html("Onboarding & Setup", "hello\n");
         assert!(html.starts_with("<!doctype html>"));
         assert!(html.contains("<p>hello</p>"));
-        assert!(html.contains("Onboarding &amp; Setup"), "the title must be escaped");
+        assert!(
+            html.contains("Onboarding &amp; Setup"),
+            "the title must be escaped"
+        );
     }
 
     #[test]
@@ -140,7 +156,10 @@ mod tests {
         let md = confed_converter::storage_to_markdown(storage, &Default::default()).unwrap();
         let html = standalone_html("Code", &md.markdown);
         assert!(html.contains("<pre>"), "{html}");
-        assert!(html.contains("run(&quot;&lt;img src=x&gt;&quot;)"), "{html}");
+        assert!(
+            html.contains("run(&quot;&lt;img src=x&gt;&quot;)"),
+            "{html}"
+        );
         assert!(!html.contains("<img"), "{html}");
     }
 }

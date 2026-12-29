@@ -9,7 +9,9 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn http(server: &MockServer) -> Http {
-    Http::new(&server.uri(), Auth::None, 4).unwrap().with_policy(RetryPolicy::immediate())
+    Http::new(&server.uri(), Auth::None, 4)
+        .unwrap()
+        .with_policy(RetryPolicy::immediate())
 }
 
 async fn requests_to(server: &MockServer, route: &str) -> usize {
@@ -45,11 +47,19 @@ async fn a_gateway_error_is_retried_only_for_requests_safe_to_repeat() {
         .await
         .unwrap_err();
     assert!(matches!(err, ApiError::Network { .. }), "{err:?}");
-    assert_eq!(requests_to(&server, "/rest/api/content").await, 1, "the create was sent once");
+    assert_eq!(
+        requests_to(&server, "/rest/api/content").await,
+        1,
+        "the create was sent once"
+    );
 
     let read: Value = http.get_json("rest/api/content", &[]).await.unwrap();
     assert_eq!(read, json!({ "ok": true }));
-    assert_eq!(requests_to(&server, "/rest/api/content").await, 3, "the read was retried");
+    assert_eq!(
+        requests_to(&server, "/rest/api/content").await,
+        3,
+        "the read was retried"
+    );
 }
 
 /// A gateway gave up on a DELETE that Confluence carried out: the retry finds
@@ -68,7 +78,10 @@ async fn a_delete_retried_after_a_gateway_error_and_found_gone_succeeded() {
         .respond_with(ResponseTemplate::new(404).set_body_string("no such page"))
         .mount(&server)
         .await;
-    http(&server).delete("rest/api/content/1001").await.expect("deleted by the first attempt");
+    http(&server)
+        .delete("rest/api/content/1001")
+        .await
+        .expect("deleted by the first attempt");
 
     // A 404 at the first attempt is still a 404.
     let server = MockServer::start().await;
@@ -76,7 +89,10 @@ async fn a_delete_retried_after_a_gateway_error_and_found_gone_succeeded() {
         .respond_with(ResponseTemplate::new(404).set_body_string("no such page"))
         .mount(&server)
         .await;
-    let err = http(&server).delete("rest/api/content/1001").await.unwrap_err();
+    let err = http(&server)
+        .delete("rest/api/content/1001")
+        .await
+        .unwrap_err();
     assert!(matches!(err, ApiError::NotFound(_)), "{err:?}");
 }
 
@@ -119,33 +135,52 @@ async fn a_slow_transfer_outlives_the_api_deadline() {
     let slow = Duration::from_millis(800);
     Mock::given(method("GET"))
         .and(path("/rest/api/space"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})).set_delay(slow))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({}))
+                .set_delay(slow),
+        )
         .mount(&server)
         .await;
     Mock::given(method("GET"))
         .and(path("/download/attachments/1001/diagram.png"))
-        .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![7u8; 4096]).set_delay(slow))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_bytes(vec![7u8; 4096])
+                .set_delay(slow),
+        )
         .mount(&server)
         .await;
     Mock::given(method("POST"))
         .and(path("/rest/api/content/1001/child/attachment"))
         .respond_with(
-            ResponseTemplate::new(200).set_body_json(json!({ "results": [] })).set_delay(slow),
+            ResponseTemplate::new(200)
+                .set_body_json(json!({ "results": [] }))
+                .set_delay(slow),
         )
         .mount(&server)
         .await;
 
     let http = Http::new(&server.uri(), Auth::None, 4)
         .unwrap()
-        .with_policy(RetryPolicy { max_attempts: 1, ..RetryPolicy::immediate() })
+        .with_policy(RetryPolicy {
+            max_attempts: 1,
+            ..RetryPolicy::immediate()
+        })
         .with_timeouts(short());
 
-    let err = http.get_json::<Value>("rest/api/space", &[]).await.unwrap_err();
+    let err = http
+        .get_json::<Value>("rest/api/space", &[])
+        .await
+        .unwrap_err();
     assert!(err.to_string().contains("timed out"), "{err}");
 
     let dir = tempfile::tempdir().unwrap();
     let dest = dir.path().join("diagram.png");
-    let written = http.download_to("download/attachments/1001/diagram.png", &dest).await.unwrap();
+    let written = http
+        .download_to("download/attachments/1001/diagram.png", &dest)
+        .await
+        .unwrap();
     assert_eq!(written, 4096);
     assert_eq!(std::fs::read(&dest).unwrap().len(), 4096);
 
@@ -157,9 +192,16 @@ async fn a_slow_transfer_outlives_the_api_deadline() {
         .unwrap();
 
     let received = server.received_requests().await.unwrap();
-    let upload = received.iter().find(|r| r.method.as_str() == "POST").unwrap();
+    let upload = received
+        .iter()
+        .find(|r| r.method.as_str() == "POST")
+        .unwrap();
     let body = &upload.body;
-    assert!(body.len() > 256 * 1024, "the whole file went up: {} bytes", body.len());
+    assert!(
+        body.len() > 256 * 1024,
+        "the whole file went up: {} bytes",
+        body.len()
+    );
     let header = String::from_utf8_lossy(&body[..body.len().min(400)]);
     assert!(header.contains(r#"filename="upload.bin""#), "{header}");
 }
@@ -172,22 +214,37 @@ async fn a_download_with_no_answer_fails_after_the_stall_limit() {
     Mock::given(method("GET"))
         .and(path("/download/attachments/1001/notes.txt"))
         .respond_with(
-            ResponseTemplate::new(200).set_body_string("x").set_delay(Duration::from_secs(5)),
+            ResponseTemplate::new(200)
+                .set_body_string("x")
+                .set_delay(Duration::from_secs(5)),
         )
         .mount(&server)
         .await;
 
     let http = Http::new(&server.uri(), Auth::None, 4)
         .unwrap()
-        .with_policy(RetryPolicy { max_attempts: 1, ..RetryPolicy::immediate() })
-        .with_timeouts(Timeouts { stall: Duration::from_millis(200), ..short() });
+        .with_policy(RetryPolicy {
+            max_attempts: 1,
+            ..RetryPolicy::immediate()
+        })
+        .with_timeouts(Timeouts {
+            stall: Duration::from_millis(200),
+            ..short()
+        });
 
     let dir = tempfile::tempdir().unwrap();
     let dest = dir.path().join("notes.txt");
-    let err = http.download_to("download/attachments/1001/notes.txt", &dest).await.unwrap_err();
+    let err = http
+        .download_to("download/attachments/1001/notes.txt", &dest)
+        .await
+        .unwrap_err();
     assert!(matches!(err, ApiError::Network { .. }), "{err:?}");
     assert!(err.to_string().contains("no answer"), "{err}");
-    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "nothing left behind");
+    assert_eq!(
+        std::fs::read_dir(dir.path()).unwrap().count(),
+        0,
+        "nothing left behind"
+    );
 }
 
 /// An upload the server has whole but never answers is not sent again: the
@@ -204,7 +261,10 @@ async fn an_unanswered_upload_fails_once_and_is_not_repeated() {
     let http = Http::new(&server.uri(), Auth::None, 4)
         .unwrap()
         .with_policy(RetryPolicy::immediate())
-        .with_timeouts(Timeouts { after_upload: Duration::from_millis(200), ..short() });
+        .with_timeouts(Timeouts {
+            after_upload: Duration::from_millis(200),
+            ..short()
+        });
 
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("report.pdf");
@@ -214,7 +274,10 @@ async fn an_unanswered_upload_fails_once_and_is_not_repeated() {
         .await
         .unwrap_err();
     assert!(err.to_string().contains("no answer came"), "{err}");
-    assert_eq!(requests_to(&server, "/rest/api/content/1001/child/attachment").await, 1);
+    assert_eq!(
+        requests_to(&server, "/rest/api/content/1001/child/attachment").await,
+        1
+    );
 }
 
 /// A link in a response can name any host. The credential goes only to the
@@ -246,27 +309,40 @@ async fn the_credential_never_leaves_the_configured_host() {
         .mount(&other)
         .await;
 
-    let http = Http::new(&wiki.uri(), Auth::Bearer(confed_api::Secret::new("pat-token")), 4)
-        .unwrap()
-        .with_policy(RetryPolicy::immediate());
+    let http = Http::new(
+        &wiki.uri(),
+        Auth::Bearer(confed_api::Secret::new("pat-token")),
+        4,
+    )
+    .unwrap()
+    .with_policy(RetryPolicy::immediate());
 
     let spaces: Vec<String> =
-        confed_api::paginate::collect_cursor(&http, "rest/api/space", &[], None).await.unwrap();
+        confed_api::paginate::collect_cursor(&http, "rest/api/space", &[], None)
+            .await
+            .unwrap();
     assert_eq!(spaces, ["DOCS", "ENG"]);
 
     let dir = tempfile::tempdir().unwrap();
     let foreign = format!("{}/media/file.png", other.uri());
-    http.download_to(&foreign, &dir.path().join("file.png")).await.unwrap();
+    http.download_to(&foreign, &dir.path().join("file.png"))
+        .await
+        .unwrap();
 
     let at_other = other.received_requests().await.unwrap();
     assert_eq!(at_other.len(), 1, "only the download went there");
     assert!(
-        at_other.iter().all(|r| !r.headers.contains_key("authorization")),
+        at_other
+            .iter()
+            .all(|r| !r.headers.contains_key("authorization")),
         "no credential sent to another host"
     );
 
     let err = http.get_json::<Value>(&foreign, &[]).await.unwrap_err();
-    assert!(matches!(err, ApiError::Url(_)), "an API call elsewhere is refused: {err:?}");
+    assert!(
+        matches!(err, ApiError::Url(_)),
+        "an API call elsewhere is refused: {err:?}"
+    );
 }
 
 /// A transport failure keeps the error beneath it, for whoever walks the
@@ -276,9 +352,17 @@ async fn a_network_error_keeps_its_source() {
     // Nothing listens on port 1.
     let http = Http::new("http://127.0.0.1:1", Auth::None, 1)
         .unwrap()
-        .with_policy(RetryPolicy { max_attempts: 1, ..RetryPolicy::immediate() });
-    let err = http.get_json::<Value>("rest/api/space", &[]).await.unwrap_err();
-    let ApiError::Network { message, source } = &err else { panic!("{err:?}") };
+        .with_policy(RetryPolicy {
+            max_attempts: 1,
+            ..RetryPolicy::immediate()
+        });
+    let err = http
+        .get_json::<Value>("rest/api/space", &[])
+        .await
+        .unwrap_err();
+    let ApiError::Network { message, source } = &err else {
+        panic!("{err:?}")
+    };
     assert!(message.contains("could not connect"), "{message}");
     assert!(source.is_some(), "the reqwest error is kept");
     assert!(std::error::Error::source(&err).is_some());

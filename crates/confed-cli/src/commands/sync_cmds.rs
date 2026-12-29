@@ -17,7 +17,11 @@ pub mod fetch {
         let client = ctx.build_client()?;
         let engine = ctx.engine(client)?;
 
-        let pages = args.pages.iter().map(|p| ctx.resolve_page(p)).collect::<Result<Vec<_>>>()?;
+        let pages = args
+            .pages
+            .iter()
+            .map(|p| ctx.resolve_page(p))
+            .collect::<Result<Vec<_>>>()?;
 
         let ws = ctx.workspace_mut()?;
         let _lock = ws.lock()?;
@@ -63,7 +67,11 @@ pub mod fetch {
             let _ = writeln!(
                 human,
                 "Listed the attachments of {} again; {} changed.",
-                plural(outcome.attachments_refreshed, "unchanged page", "unchanged pages"),
+                plural(
+                    outcome.attachments_refreshed,
+                    "unchanged page",
+                    "unchanged pages"
+                ),
                 outcome.attachments_changed.len()
             );
         }
@@ -71,7 +79,11 @@ pub mod fetch {
             let _ = writeln!(
                 human,
                 "Read the comments of {} again; {} changed.",
-                plural(outcome.comments_refreshed, "unchanged page", "unchanged pages"),
+                plural(
+                    outcome.comments_refreshed,
+                    "unchanged page",
+                    "unchanged pages"
+                ),
                 outcome.comments_changed.len()
             );
         }
@@ -79,8 +91,11 @@ pub mod fetch {
             || !outcome.attachments_changed.is_empty()
             || !outcome.comments_changed.is_empty()
         {
-            let _ =
-                writeln!(human, "{}", style.dim("Run `confed pull` to write the changes to disk."));
+            let _ = writeln!(
+                human,
+                "{}",
+                style.dim("Run `confed pull` to write the changes to disk.")
+            );
         }
 
         let failures = outcome.failed.len();
@@ -124,9 +139,14 @@ pub mod pull {
         // must stop here: `--label typo --reset` would otherwise discard the
         // local edits of the whole space.
         if scope.is_empty() && (args.label.is_some() || args.cql.is_some()) {
-            let outcome =
-                confed_core::sync::PullOutcome { dry_run: args.dry_run, ..Default::default() };
-            let human = format!("{}\n", ctx.style.yellow("No page matches; nothing was pulled."));
+            let outcome = confed_core::sync::PullOutcome {
+                dry_run: args.dry_run,
+                ..Default::default()
+            };
+            let human = format!(
+                "{}\n",
+                ctx.style.yellow("No page matches; nothing was pulled.")
+            );
             return Ok(Output::from_result(&outcome, human)
                 .warn("no page matches the --label or --cql filter; nothing was pulled"));
         }
@@ -211,8 +231,11 @@ pub mod pull {
             );
         }
 
-        let skipped: Vec<String> =
-            outcome.skipped_dirty.iter().map(|b| format!("{}: {}", b.path, b.reason)).collect();
+        let skipped: Vec<String> = outcome
+            .skipped_dirty
+            .iter()
+            .map(|b| format!("{}: {}", b.path, b.reason))
+            .collect();
         let mut output = Output::from_result(&outcome, human)
             .warn_all(skipped)
             .warn_all(outcome.warnings.iter().cloned())
@@ -237,7 +260,11 @@ pub mod pull {
                 style.yellow(&format!(
                     "{} left as {} because of local changes.",
                     plural(outcome.skipped_dirty.len(), "page", "pages"),
-                    if outcome.skipped_dirty.len() == 1 { "it is" } else { "they are" }
+                    if outcome.skipped_dirty.len() == 1 {
+                        "it is"
+                    } else {
+                        "they are"
+                    }
                 )),
                 style.dim(&confed_core::sync::blocked_hint(&outcome.skipped_dirty))
             );
@@ -379,17 +406,28 @@ pub mod push {
             let _ = writeln!(
                 human,
                 "\n{}",
-                style
-                    .bold(&format!("--- {} ({}): {}", preview.path, preview.page_id, preview.what))
+                style.bold(&format!(
+                    "--- {} ({}): {}",
+                    preview.path, preview.page_id, preview.what
+                ))
             );
             let _ = writeln!(human, "{}", preview.storage);
         }
 
         if !outcome.losses.is_empty() {
-            let _ =
-                writeln!(human, "\n{}", style.yellow("Regenerating these edited blocks drops:"));
+            let _ = writeln!(
+                human,
+                "\n{}",
+                style.yellow("Regenerating these edited blocks drops:")
+            );
             for loss in &outcome.losses {
-                let _ = writeln!(human, "  {}:{}: {}", loss.path, loss.line, loss.what.join(", "));
+                let _ = writeln!(
+                    human,
+                    "  {}:{}: {}",
+                    loss.path,
+                    loss.line,
+                    loss.what.join(", ")
+                );
             }
         }
         let total = outcome.created.len() + outcome.pushed.len() + outcome.deleted.len();
@@ -411,7 +449,12 @@ pub mod push {
             } else {
                 String::new()
             };
-            let _ = writeln!(human, "\n{} pushed{}.", plural(total, "page", "pages"), attachments);
+            let _ = writeln!(
+                human,
+                "\n{} pushed{}.",
+                plural(total, "page", "pages"),
+                attachments
+            );
         }
 
         let mut output = Output::from_result(&outcome, human).warn_all(outcome.warnings.clone());

@@ -75,13 +75,25 @@ impl std::fmt::Display for Side {
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SpanError {
     #[error("block {block}: inverted {side} span {}..{}", span.0, span.1)]
-    Inverted { block: usize, side: Side, span: (usize, usize) },
+    Inverted {
+        block: usize,
+        side: Side,
+        span: (usize, usize),
+    },
     #[error("block {block}: storage span {}..{} exceeds body length {len}", span.0, span.1)]
-    PastEnd { block: usize, span: (usize, usize), len: usize },
+    PastEnd {
+        block: usize,
+        span: (usize, usize),
+        len: usize,
+    },
     #[error("block {block}: storage span {}..{} falls inside a character", span.0, span.1)]
     InsideCharacter { block: usize, span: (usize, usize) },
     #[error("block {block}: {side} span {}..{} overlaps the previous block", span.0, span.1)]
-    Overlapping { block: usize, side: Side, span: (usize, usize) },
+    Overlapping {
+        block: usize,
+        side: Side,
+        span: (usize, usize),
+    },
 }
 
 impl BlockMap {
@@ -103,16 +115,28 @@ impl BlockMap {
             let (start, end) = b.storage_span;
             let span = (start, end);
             if start > end {
-                return Err(SpanError::Inverted { block, side: Side::Storage, span });
+                return Err(SpanError::Inverted {
+                    block,
+                    side: Side::Storage,
+                    span,
+                });
             }
             if end > storage.len() {
-                return Err(SpanError::PastEnd { block, span, len: storage.len() });
+                return Err(SpanError::PastEnd {
+                    block,
+                    span,
+                    len: storage.len(),
+                });
             }
             if !storage.is_char_boundary(start) || !storage.is_char_boundary(end) {
                 return Err(SpanError::InsideCharacter { block, span });
             }
             if start < prev_end {
-                return Err(SpanError::Overlapping { block, side: Side::Storage, span });
+                return Err(SpanError::Overlapping {
+                    block,
+                    side: Side::Storage,
+                    span,
+                });
             }
             prev_end = end;
         }
@@ -126,10 +150,18 @@ impl BlockMap {
             let (start, end) = b.md_span;
             let span = (start, end);
             if start > end {
-                return Err(SpanError::Inverted { block, side: Side::Markdown, span });
+                return Err(SpanError::Inverted {
+                    block,
+                    side: Side::Markdown,
+                    span,
+                });
             }
             if start < prev_end {
-                return Err(SpanError::Overlapping { block, side: Side::Markdown, span });
+                return Err(SpanError::Overlapping {
+                    block,
+                    side: Side::Markdown,
+                    span,
+                });
             }
             prev_end = end;
         }
@@ -162,13 +194,19 @@ pub fn hash_text(text: &str) -> String {
     // Inline comment marks are a layer over the content, never content: a
     // block whose only difference is a mark must hash the same, or an untouched
     // paragraph would be regenerated because somebody commented on it.
-    let text =
-        if text.contains("<!--") { crate::marks::strip(text).body } else { text.to_string() };
+    let text = if text.contains("<!--") {
+        crate::marks::strip(text).body
+    } else {
+        text.to_string()
+    };
     // A table's column padding is layout, not content: one cell that renders
     // wider re-pads every row, and that must not make the table — or, through
     // a stale block map, the whole page — look changed.
     let text = if text.trim_start().starts_with('|') {
-        text.lines().map(normalize_table_line).collect::<Vec<_>>().join("\n")
+        text.lines()
+            .map(normalize_table_line)
+            .collect::<Vec<_>>()
+            .join("\n")
     } else {
         text
     };
@@ -178,8 +216,11 @@ pub fn hash_text(text: &str) -> String {
 /// [`hash_text`] as it was before table padding was normalized: what block
 /// maps recorded by an older confed hold.
 pub(crate) fn hash_text_unpadded_legacy(text: &str) -> String {
-    let text =
-        if text.contains("<!--") { crate::marks::strip(text).body } else { text.to_string() };
+    let text = if text.contains("<!--") {
+        crate::marks::strip(text).body
+    } else {
+        text.to_string()
+    };
     hash_raw(&text)
 }
 
@@ -194,10 +235,12 @@ fn hash_raw(text: &str) -> String {
 /// Lowercase hex, the form the hashes have always been stored in.
 fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
-    bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut out, b| {
-        let _ = write!(out, "{b:02x}");
-        out
-    })
+    bytes
+        .iter()
+        .fold(String::with_capacity(bytes.len() * 2), |mut out, b| {
+            let _ = write!(out, "{b:02x}");
+            out
+        })
 }
 
 /// `text` with the padding of its table rows taken out (see
@@ -206,7 +249,11 @@ pub fn normalize_table_padding(text: &str) -> String {
     if !text.lines().any(|l| l.trim_start().starts_with('|')) {
         return text.to_string();
     }
-    let mut out: String = text.lines().map(normalize_table_line).collect::<Vec<_>>().join("\n");
+    let mut out: String = text
+        .lines()
+        .map(normalize_table_line)
+        .collect::<Vec<_>>()
+        .join("\n");
     if text.ends_with('\n') {
         out.push('\n');
     }
@@ -221,7 +268,10 @@ fn normalize_table_line(line: &str) -> String {
         return line.to_string();
     }
     let collapsed = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
-    if collapsed.chars().all(|c| matches!(c, '|' | '-' | ':' | ' ')) {
+    if collapsed
+        .chars()
+        .all(|c| matches!(c, '|' | '-' | ':' | ' '))
+    {
         let mut out = String::with_capacity(collapsed.len());
         for c in collapsed.chars().filter(|c| *c != ' ') {
             if !(c == '-' && out.ends_with('-')) {
@@ -238,7 +288,12 @@ mod tests {
     use super::*;
 
     fn entry(kind: BlockKind, s: (usize, usize), m: (usize, usize)) -> BlockEntry {
-        BlockEntry { kind, storage_span: s, md_span: m, hash: hash_text("x") }
+        BlockEntry {
+            kind,
+            storage_span: s,
+            md_span: m,
+            hash: hash_text("x"),
+        }
     }
 
     #[test]
@@ -266,19 +321,28 @@ mod tests {
 
     #[test]
     fn spans_past_the_end_are_rejected() {
-        let map = BlockMap { blocks: vec![entry(BlockKind::Paragraph, (0, 99), (0, 1))] };
+        let map = BlockMap {
+            blocks: vec![entry(BlockKind::Paragraph, (0, 99), (0, 1))],
+        };
         assert!(map.validate_spans(&"x".repeat(10)).is_err());
     }
 
     #[test]
     fn spans_inside_a_character_are_rejected() {
         // "Фраза" is two bytes a letter: 3 is the middle of the second one.
-        let map = BlockMap { blocks: vec![entry(BlockKind::Paragraph, (0, 3), (0, 1))] };
+        let map = BlockMap {
+            blocks: vec![entry(BlockKind::Paragraph, (0, 3), (0, 1))],
+        };
         assert_eq!(
             map.validate_spans("Фраза"),
-            Err(SpanError::InsideCharacter { block: 0, span: (0, 3) })
+            Err(SpanError::InsideCharacter {
+                block: 0,
+                span: (0, 3)
+            })
         );
-        let map = BlockMap { blocks: vec![entry(BlockKind::Paragraph, (0, 4), (0, 1))] };
+        let map = BlockMap {
+            blocks: vec![entry(BlockKind::Paragraph, (0, 4), (0, 1))],
+        };
         assert!(map.validate_spans("Фраза").is_ok());
     }
 
@@ -292,7 +356,10 @@ mod tests {
 
     #[test]
     fn hashing_is_blind_to_inline_comment_marks() {
-        assert_eq!(hash_text("a <!--c 1 note-->b<!--/c 1--> c"), hash_text("a b c"));
+        assert_eq!(
+            hash_text("a <!--c 1 note-->b<!--/c 1--> c"),
+            hash_text("a b c")
+        );
         assert_ne!(hash_text("a <!-- other -->b c"), hash_text("a b c"));
     }
 

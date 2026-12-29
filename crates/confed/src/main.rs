@@ -4,5 +4,8 @@
 //! `confed-cli`, the interactive views in `confed-tui`.
 
 fn main() -> std::process::ExitCode {
-    confed_cli::main(confed_cli::Views { tui: confed_tui::run, pick_page: confed_tui::pick_page })
+    confed_cli::main(confed_cli::Views {
+        tui: confed_tui::run,
+        pick_page: confed_tui::pick_page,
+    })
 }

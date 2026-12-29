@@ -73,7 +73,12 @@ impl Borrowed {
         })?;
         let base_url = ws.base_url()?.unwrap_or_else(|| session.base_url.clone());
         let flavor = ws.flavor()?.unwrap_or(session.flavor);
-        Ok(Self { root, base_url, flavor, session })
+        Ok(Self {
+            root,
+            base_url,
+            flavor,
+            session,
+        })
     }
 
     /// The stored secret. `None` means it could not be read and the caller may
@@ -124,7 +129,11 @@ pub fn prepare_with(ctx: &mut Context, args: &InitArgs, known: Known) -> Result<
         for asked in known.base_url.iter().chain(explicit_base.iter()) {
             if !same_instance(asked, &from.base_url) {
                 return Err(ConfedError::usage_with_hint(
-                    format!("{} belongs to {}, not {asked}", from.root.display(), from.base_url),
+                    format!(
+                        "{} belongs to {}, not {asked}",
+                        from.root.display(),
+                        from.base_url
+                    ),
                     "drop --base-url to clone from that instance, or leave out --from \
                      and pass --token for this one",
                 ));
@@ -155,11 +164,15 @@ pub fn prepare_with(ctx: &mut Context, args: &InitArgs, known: Known) -> Result<
             ));
         }
     }
-    let flavor_hint =
-        flag_flavor.or(from.map(|f| f.flavor)).or_else(|| confed_api::guess_flavor(&base_url));
+    let flavor_hint = flag_flavor
+        .or(from.map(|f| f.flavor))
+        .or_else(|| confed_api::guess_flavor(&base_url));
 
     // Cloud always needs an email alongside the API token; DC uses a bearer PAT.
-    let username = match ctx.resolver.lookup(&config::USERNAME, ctx.global.username.as_deref()) {
+    let username = match ctx
+        .resolver
+        .lookup(&config::USERNAME, ctx.global.username.as_deref())
+    {
         Some(resolved) => Some(resolved.value),
         None => match from.and_then(|f| f.session.username.clone()) {
             Some(username) => Some(username),
@@ -170,7 +183,10 @@ pub fn prepare_with(ctx: &mut Context, args: &InitArgs, known: Known) -> Result<
         },
     };
 
-    let secret = match ctx.resolver.lookup(&config::TOKEN, ctx.global.token.as_deref()) {
+    let secret = match ctx
+        .resolver
+        .lookup(&config::TOKEN, ctx.global.token.as_deref())
+    {
         Some(resolved) => Some(Secret::new(resolved.value)),
         None => match from {
             Some(from) => from.secret(ctx.is_interactive())?,
@@ -181,10 +197,16 @@ pub fn prepare_with(ctx: &mut Context, args: &InitArgs, known: Known) -> Result<
         Some(secret) => secret,
         None if ctx.is_interactive() => Secret::new(prompt::read_secret(&format!(
             "{} token: ",
-            flavor_hint.map(|f| f.to_string()).unwrap_or_else(|| "API".into())
+            flavor_hint
+                .map(|f| f.to_string())
+                .unwrap_or_else(|| "API".into())
         ))?),
         None => {
-            return Err(ConfedError::missing_value("API token", "--token", "CONFED_TOKEN"));
+            return Err(ConfedError::missing_value(
+                "API token",
+                "--token",
+                "CONFED_TOKEN",
+            ));
         }
     };
     if secret.is_empty() {
@@ -207,7 +229,9 @@ pub fn prepare_with(ctx: &mut Context, args: &InitArgs, known: Known) -> Result<
         secret,
         flavor_hint,
         space: known.space.or_else(|| {
-            ctx.resolver.lookup(&config::SPACE, ctx.global.space_flag()).map(|r| r.value)
+            ctx.resolver
+                .lookup(&config::SPACE, ctx.global.space_flag())
+                .map(|r| r.value)
         }),
         credential_store,
     })
@@ -246,7 +270,12 @@ pub async fn initialize(
     }
 
     // Verify before storing anything: a bad token should not leave state behind.
-    let Connected { flavor, auth_method, client, user } = connect(ctx, &input).await?;
+    let Connected {
+        flavor,
+        auth_method,
+        client,
+        user,
+    } = connect(ctx, &input).await?;
 
     let space_key = resolve_space(ctx, &client, input.space.clone()).await?;
     let space = client.get_space(&space_key).await?;
@@ -319,7 +348,11 @@ pub async fn initialize(
     if !agent_docs.is_empty() {
         let _ = writeln!(human, "Wrote {}", agent_docs.join(" and "));
     }
-    let _ = writeln!(human, "\n{}", style.dim("Next: `confed pull` to download the space."));
+    let _ = writeln!(
+        human,
+        "\n{}",
+        style.dim("Next: `confed pull` to download the space.")
+    );
 
     let result = json!({
         "base_url": input.base_url,
@@ -377,11 +410,19 @@ pub async fn connect(ctx: &Context, input: &InitInput) -> Result<Connected> {
 
     let user = client.whoami().await.map_err(|e| match e {
         confed_api::ApiError::Auth(msg) | confed_api::ApiError::Forbidden(msg) => {
-            ConfedError::Auth(format!("could not authenticate against {}: {msg}", input.base_url))
+            ConfedError::Auth(format!(
+                "could not authenticate against {}: {msg}",
+                input.base_url
+            ))
         }
         other => other.into(),
     })?;
-    Ok(Connected { flavor, auth_method, client, user })
+    Ok(Connected {
+        flavor,
+        auth_method,
+        client,
+        user,
+    })
 }
 
 fn build_auth(input: &InitInput, method: AuthMethod) -> Auth {
@@ -404,15 +445,23 @@ async fn resolve_space(
         return Ok(key);
     }
     if !ctx.is_interactive() {
-        return Err(ConfedError::missing_value("space key", "--space", "CONFED_SPACE"));
+        return Err(ConfedError::missing_value(
+            "space key",
+            "--space",
+            "CONFED_SPACE",
+        ));
     }
 
     let spaces = client.list_spaces(Some(200)).await?;
     if spaces.is_empty() {
-        return Err(ConfedError::NotFound("no spaces are visible to this account".into()));
+        return Err(ConfedError::NotFound(
+            "no spaces are visible to this account".into(),
+        ));
     }
-    let labels: Vec<String> =
-        spaces.iter().map(|s| format!("{:<12} {}", s.id.key, s.name)).collect();
+    let labels: Vec<String> = spaces
+        .iter()
+        .map(|s| format!("{:<12} {}", s.id.key, s.name))
+        .collect();
     let choice = prompt::select("Which space should this directory track?", &labels)?;
     Ok(spaces[choice].id.key.clone())
 }
@@ -423,20 +472,35 @@ mod tests {
 
     #[test]
     fn the_same_instance_is_recognised_however_it_is_spelled() {
-        assert!(same_instance("https://wiki.example.test", "https://wiki.example.test/"));
+        assert!(same_instance(
+            "https://wiki.example.test",
+            "https://wiki.example.test/"
+        ));
         assert!(same_instance(
             "https://Wiki.Example.Test/confluence",
             "https://wiki.example.test/confluence/"
         ));
-        assert!(same_instance("https://wiki.example.test:443", "https://wiki.example.test"));
+        assert!(same_instance(
+            "https://wiki.example.test:443",
+            "https://wiki.example.test"
+        ));
 
-        assert!(!same_instance("https://wiki.example.test", "http://wiki.example.test"));
-        assert!(!same_instance("https://wiki.example.test", "https://wiki.corp"));
+        assert!(!same_instance(
+            "https://wiki.example.test",
+            "http://wiki.example.test"
+        ));
+        assert!(!same_instance(
+            "https://wiki.example.test",
+            "https://wiki.corp"
+        ));
         assert!(!same_instance(
             "https://wiki.example.test",
             "https://wiki.example.test/confluence"
         ));
-        assert!(!same_instance("http://127.0.0.1:8090", "http://127.0.0.1:8091"));
+        assert!(!same_instance(
+            "http://127.0.0.1:8090",
+            "http://127.0.0.1:8091"
+        ));
     }
 
     /// Without a terminal nobody can answer a keychain dialog, so a credential
@@ -463,7 +527,10 @@ mod tests {
         let hint = err.hint().unwrap();
         assert!(hint.contains("--token"), "{hint}");
         assert!(hint.contains("config --no-keychain"), "{hint}");
-        assert!(!dir.path().join(".session.db").exists(), "nothing was opened");
+        assert!(
+            !dir.path().join(".session.db").exists(),
+            "nothing was opened"
+        );
     }
 
     #[test]

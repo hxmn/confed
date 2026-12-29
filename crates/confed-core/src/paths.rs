@@ -49,12 +49,16 @@ pub fn plan_from_records(
     // page renamed on the server whose slug is still the one confed derived
     // from the title it last synced — its file follows the new title (a name
     // the user chose for it wins, and only the title changes).
-    let titles: HashMap<&str, &str> =
-        remote.iter().map(|r| (r.page_id.as_str(), r.title.as_str())).collect();
+    let titles: HashMap<&str, &str> = remote
+        .iter()
+        .map(|r| (r.page_id.as_str(), r.title.as_str()))
+        .collect();
     let existing: HashMap<String, String> = base
         .iter()
         .filter(|b| {
-            let renamed = titles.get(b.page_id.as_str()).is_some_and(|t| *t != b.title);
+            let renamed = titles
+                .get(b.page_id.as_str())
+                .is_some_and(|t| *t != b.title);
             !renamed || b.slug != slugify(&b.title)
         })
         .map(|b| (b.page_id.clone(), b.slug.clone()))
@@ -75,7 +79,10 @@ pub fn plan_paths(
     // pages there, not of the other children of its unseen parent.
     let mut children: HashMap<Option<String>, Vec<&PagePlacement>> = HashMap::new();
     for page in pages {
-        let parent = page.parent_id.clone().filter(|id| by_id.contains_key(id.as_str()));
+        let parent = page
+            .parent_id
+            .clone()
+            .filter(|id| by_id.contains_key(id.as_str()));
         children.entry(parent).or_default().push(page);
     }
     for siblings in children.values_mut() {
@@ -108,7 +115,9 @@ pub fn plan_paths(
 
     let mut out = HashMap::new();
     for page in pages {
-        let Some(slug) = slugs.get(&page.page_id) else { continue };
+        let Some(slug) = slugs.get(&page.page_id) else {
+            continue;
+        };
         let ancestors = ancestor_slugs(page, &by_id, &slugs);
         let path = page_path(&ancestors, slug);
         let sidecar = {
@@ -116,7 +125,14 @@ pub fn plan_paths(
             parts.push(sidecar_dir_name(slug));
             parts.join("/")
         };
-        out.insert(page.page_id.clone(), Placement { slug: slug.clone(), path, sidecar });
+        out.insert(
+            page.page_id.clone(),
+            Placement {
+                slug: slug.clone(),
+                path,
+                sidecar,
+            },
+        );
     }
     out
 }
@@ -136,8 +152,13 @@ fn ancestor_slugs(
         if seen.contains(&parent_id) {
             break;
         }
-        let Some(parent) = by_id.get(parent_id.as_str()) else { break };
-        let slug = slugs.get(&parent_id).cloned().unwrap_or_else(|| slugify(&parent.title));
+        let Some(parent) = by_id.get(parent_id.as_str()) else {
+            break;
+        };
+        let slug = slugs
+            .get(&parent_id)
+            .cloned()
+            .unwrap_or_else(|| slugify(&parent.title));
         chain.push(slug);
         seen.push(parent_id.clone());
         current = parent.parent_id.clone();
@@ -156,7 +177,11 @@ pub fn relative_link(from: &str, to: &str) -> String {
     };
     let to_parts: Vec<&str> = to.split('/').collect();
 
-    let common = from_dir.iter().zip(to_parts.iter()).take_while(|(a, b)| a == b).count();
+    let common = from_dir
+        .iter()
+        .zip(to_parts.iter())
+        .take_while(|(a, b)| a == b)
+        .count();
 
     let mut out: Vec<String> = std::iter::repeat_n("..".to_string(), from_dir.len() - common)
         .chain(to_parts[common..].iter().map(|s| (*s).to_string()))
@@ -198,7 +223,9 @@ pub fn checked_relative(path: &str) -> Result<String> {
         }
     }
     if climbs || parts.is_empty() {
-        return Err(ConfedError::usage(format!("{path} is not a path inside this workspace")));
+        return Err(ConfedError::usage(format!(
+            "{path} is not a path inside this workspace"
+        )));
     }
     Ok(parts.join("/"))
 }
@@ -234,9 +261,15 @@ mod tests {
             "Team Handbook/Onboarding.md"
         );
         assert_eq!(checked_relative("a/b/../Фраза.md").unwrap(), "a/Фраза.md");
-        for outside in
-            ["../x.md", "a/../../x.md", "/tmp/x.md", "C:/x.md", "\\\\host\\share\\x.md", "", "."]
-        {
+        for outside in [
+            "../x.md",
+            "a/../../x.md",
+            "/tmp/x.md",
+            "C:/x.md",
+            "\\\\host\\share\\x.md",
+            "",
+            ".",
+        ] {
             assert!(checked_relative(outside).is_err(), "{outside:?}");
         }
     }
@@ -281,11 +314,18 @@ mod tests {
     fn a_page_whose_parent_is_not_listed_does_not_share_a_top_level_file() {
         // Its parent (a folder, or a restricted page) is not in the listing,
         // so it lands at the top, beside a page with the same slug.
-        let pages = vec![page("1002", "Notes?", None), page("1003", "Notes:", Some("9999"))];
+        let pages = vec![
+            page("1002", "Notes?", None),
+            page("1003", "Notes:", Some("9999")),
+        ];
         let placed = plan_paths(&pages, &HashMap::new());
         assert_ne!(placed["1002"].path, placed["1003"].path);
         assert_ne!(placed["1002"].sidecar, placed["1003"].sidecar);
-        assert!(!placed["1003"].path.contains('/'), "{}", placed["1003"].path);
+        assert!(
+            !placed["1003"].path.contains('/'),
+            "{}",
+            placed["1003"].path
+        );
     }
 
     #[test]
@@ -303,8 +343,13 @@ mod tests {
 
     #[test]
     fn a_filename_already_on_disk_is_kept() {
-        let pages = vec![page("1", "Parent", None), page("2", "Renamed On Server", Some("1"))];
-        let existing = [("2".to_string(), "Original Name".to_string())].into_iter().collect();
+        let pages = vec![
+            page("1", "Parent", None),
+            page("2", "Renamed On Server", Some("1")),
+        ];
+        let existing = [("2".to_string(), "Original Name".to_string())]
+            .into_iter()
+            .collect();
         let placed = plan_paths(&pages, &existing);
         assert_eq!(placed["2"].path, "Parent/Original Name.md");
     }
@@ -331,7 +376,10 @@ mod tests {
         second.position = Some(2);
 
         let placed = plan_paths(&[second, first], &HashMap::new());
-        assert_eq!(placed["9"].path, "Plan.md", "position 1 wins the plain name");
+        assert_eq!(
+            placed["9"].path, "Plan.md",
+            "position 1 wins the plain name"
+        );
         assert!(placed["1"].path.contains('~'));
     }
 
@@ -398,11 +446,21 @@ mod tests {
             let mut second = remote("1002", sibling);
             second.position = Some(2);
             let remote = [first, second];
-            let bases =
-                [base("1001", "Planning", "Planning"), base("1002", sibling, &sibling_slug)];
+            let bases = [
+                base("1001", "Planning", "Planning"),
+                base("1002", sibling, &sibling_slug),
+            ];
             let placed = plan_from_records(&remote, &bases);
-            assert_eq!(placed["1002"].path, format!("{sibling_slug}.md"), "{renamed_to:?}");
-            assert!(placed["1001"].path.contains('~'), "{renamed_to:?}: {}", placed["1001"].path);
+            assert_eq!(
+                placed["1002"].path,
+                format!("{sibling_slug}.md"),
+                "{renamed_to:?}"
+            );
+            assert!(
+                placed["1001"].path.contains('~'),
+                "{renamed_to:?}: {}",
+                placed["1001"].path
+            );
         }
     }
 
@@ -411,7 +469,10 @@ mod tests {
     fn a_server_rename_moves_the_file() {
         let placed = plan_from_records(
             &[remote("1001", "Roadmap"), remote("1002", "Other")],
-            &[base("1001", "Planning", "Planning"), base("1002", "Other", "Other")],
+            &[
+                base("1001", "Planning", "Planning"),
+                base("1002", "Other", "Other"),
+            ],
         );
         assert_eq!(placed["1001"].path, "Roadmap.md");
     }
@@ -431,20 +492,41 @@ mod tests {
 
     #[test]
     fn relative_links_between_pages() {
-        assert_eq!(relative_link("Handbook/Onboarding.md", "Handbook/Policies.md"), "Policies.md");
-        assert_eq!(relative_link("Handbook/Onboarding.md", "Index.md"), "../Index.md");
-        assert_eq!(relative_link("Index.md", "Handbook/Onboarding.md"), "Handbook/Onboarding.md");
-        assert_eq!(relative_link("A/B/Deep.md", "A/C/Other.md"), "../C/Other.md");
+        assert_eq!(
+            relative_link("Handbook/Onboarding.md", "Handbook/Policies.md"),
+            "Policies.md"
+        );
+        assert_eq!(
+            relative_link("Handbook/Onboarding.md", "Index.md"),
+            "../Index.md"
+        );
+        assert_eq!(
+            relative_link("Index.md", "Handbook/Onboarding.md"),
+            "Handbook/Onboarding.md"
+        );
+        assert_eq!(
+            relative_link("A/B/Deep.md", "A/C/Other.md"),
+            "../C/Other.md"
+        );
         assert_eq!(relative_link("Page.md", "Page.md"), "Page.md");
     }
 
     #[test]
     fn sidecar_paths_follow_the_page_file() {
-        assert_eq!(sidecar_for("Handbook/Onboarding.md"), "Handbook/.Onboarding");
+        assert_eq!(
+            sidecar_for("Handbook/Onboarding.md"),
+            "Handbook/.Onboarding"
+        );
         assert_eq!(sidecar_for("Onboarding.md"), ".Onboarding");
         assert_eq!(sidecar_ref("Handbook/Onboarding.md"), ".Onboarding");
-        assert_eq!(storage_file_for("Handbook/Onboarding.md"), "Handbook/.Onboarding/storage.xml");
+        assert_eq!(
+            storage_file_for("Handbook/Onboarding.md"),
+            "Handbook/.Onboarding/storage.xml"
+        );
         assert_eq!(storage_file_for("Onboarding.md"), ".Onboarding/storage.xml");
-        assert_eq!(children_dir("Handbook/Onboarding.md"), "Handbook/Onboarding");
+        assert_eq!(
+            children_dir("Handbook/Onboarding.md"),
+            "Handbook/Onboarding"
+        );
     }
 }

@@ -151,14 +151,19 @@ impl App {
         let base = ws.state().all_pages()?;
         let remote = ws.state().all_remote()?;
 
-        let selected_path = self.selected().map(|row| self.tree.nodes[row.node].path.clone());
+        let selected_path = self
+            .selected()
+            .map(|row| self.tree.nodes[row.node].path.clone());
         let mut tree = Tree::build(&scan, &base, &remote);
         tree.carry_over(&self.tree);
         self.tree = tree;
 
         if let Some(path) = selected_path {
             let rows = self.rows();
-            if let Some(index) = rows.iter().position(|r| self.tree.nodes[r.node].path == path) {
+            if let Some(index) = rows
+                .iter()
+                .position(|r| self.tree.nodes[r.node].path == path)
+            {
                 self.cursor = index;
             }
         }
@@ -272,7 +277,11 @@ impl App {
                 self.filter.clear();
             }
             KeyCode::Char('d') => {
-                self.view = if self.view == View::Diff { View::Preview } else { View::Diff };
+                self.view = if self.view == View::Diff {
+                    View::Preview
+                } else {
+                    View::Diff
+                };
                 self.refresh_content();
             }
             KeyCode::Char('r') => {
@@ -403,9 +412,18 @@ impl App {
             return;
         };
         self.scroll = if forward {
-            headers.iter().copied().find(|&i| i > self.scroll).unwrap_or(first)
+            headers
+                .iter()
+                .copied()
+                .find(|&i| i > self.scroll)
+                .unwrap_or(first)
         } else {
-            headers.iter().rev().copied().find(|&i| i < self.scroll).unwrap_or(last)
+            headers
+                .iter()
+                .rev()
+                .copied()
+                .find(|&i| i < self.scroll)
+                .unwrap_or(last)
         };
     }
 
@@ -439,7 +457,9 @@ impl App {
     // ---- actions ----------------------------------------------------------
 
     fn open_in_browser(&mut self) {
-        let Some(node) = self.selected_node() else { return };
+        let Some(node) = self.selected_node() else {
+            return;
+        };
         let Some(page_id) = node.page_id.clone() else {
             self.status = "That page has no id yet — push it first.".into();
             return;
@@ -460,7 +480,9 @@ impl App {
     }
 
     fn open_resolver(&mut self) {
-        let Some(node) = self.selected_node() else { return };
+        let Some(node) = self.selected_node() else {
+            return;
+        };
         if node.state != PageState::Conflicted {
             self.status = "Only a conflicted page can be resolved (badge C).".into();
             return;
@@ -489,7 +511,9 @@ impl App {
     }
 
     fn commit_resolution(&mut self) {
-        let Some(resolver) = &self.resolver else { return };
+        let Some(resolver) = &self.resolver else {
+            return;
+        };
         if resolver.unresolved() > 0 {
             self.status = format!(
                 "{} hunk(s) still unresolved — press u or t on each.",
@@ -498,8 +522,11 @@ impl App {
             return;
         }
         let resolved = resolver.render();
-        let (page_id, path, original) =
-            (resolver.page_id.clone(), resolver.path.clone(), resolver.original.clone());
+        let (page_id, path, original) = (
+            resolver.page_id.clone(),
+            resolver.path.clone(),
+            resolver.original.clone(),
+        );
 
         let Some(ws) = self.ws.as_mut() else { return };
         let record = match ws.state().get_page(&page_id) {
@@ -557,7 +584,12 @@ impl App {
             .filter(|node| !node.path.is_empty() && node.state != PageState::RemoteNew)
             .map(|node| vec![node.path.clone()])
             .unwrap_or_default();
-        PushOptions { scope, with_attachments: true, with_comments: true, ..Default::default() }
+        PushOptions {
+            scope,
+            with_attachments: true,
+            with_comments: true,
+            ..Default::default()
+        }
     }
 
     fn confirm_push(&mut self) {
@@ -577,7 +609,10 @@ impl App {
             .and_then(|node| node.page_id.clone())
             .map(|id| vec![id])
             .unwrap_or_default();
-        let options = PullOptions { scope, ..PullOptions::everything() };
+        let options = PullOptions {
+            scope,
+            ..PullOptions::everything()
+        };
         self.spawn("pull", Work::Pull(Box::new(options)));
     }
 
@@ -599,8 +634,9 @@ impl App {
 
         let (tx, rx) = std::sync::mpsc::channel();
         let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
-        let spawned =
-            std::thread::Builder::new().name(format!("confed-tui-{label}")).spawn(move || {
+        let spawned = std::thread::Builder::new()
+            .name(format!("confed-tui-{label}"))
+            .spawn(move || {
                 // A cancel asks the engine to stop at its next page boundary,
                 // as Ctrl-C does in the CLI. Dropping the work instead could
                 // land between a page's request and its base record, leaving
@@ -681,7 +717,9 @@ impl App {
                             " The rules in {} were updated.",
                             sync.written.join(" and ")
                         )),
-                        Err(e) => self.status.push_str(&format!(" (rules not refreshed: {e})")),
+                        Err(e) => self
+                            .status
+                            .push_str(&format!(" (rules not refreshed: {e})")),
                     }
                 }
                 if let Err(e) = self.reload() {
@@ -719,7 +757,10 @@ impl App {
 
     /// How long the current job has been running, for the progress line.
     pub fn job_elapsed(&self) -> Duration {
-        self.job.as_ref().map(|j| j.started.elapsed()).unwrap_or_default()
+        self.job
+            .as_ref()
+            .map(|j| j.started.elapsed())
+            .unwrap_or_default()
     }
 }
 
@@ -759,7 +800,10 @@ async fn run_work(engine: &SyncEngine, ws: &mut Workspace, work: Work) -> Result
     match work {
         Work::Fetch => {
             let outcome = engine.fetch(ws, &FetchOptions::default()).await?;
-            Ok(format!("Fetched {} page(s), {} unchanged.", outcome.fetched, outcome.unchanged))
+            Ok(format!(
+                "Fetched {} page(s), {} unchanged.",
+                outcome.fetched, outcome.unchanged
+            ))
         }
         Work::Pull(options) => {
             let outcome = engine.pull(ws, &options).await?;
@@ -834,12 +878,18 @@ mod tests {
 
     impl Harness {
         fn new() -> Self {
-            let serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let serial = SERIAL
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let dir = tempfile::tempdir().expect("temp dir");
             let mut ws = Workspace::create(dir.path()).expect("workspace");
             ws.state().set_meta("space_key", "DOCS").unwrap();
-            ws.state().set_meta("base_url", "https://mock.test").unwrap();
-            ws.state().set_meta("flavor", Flavor::Cloud.as_str()).unwrap();
+            ws.state()
+                .set_meta("base_url", "https://mock.test")
+                .unwrap();
+            ws.state()
+                .set_meta("flavor", Flavor::Cloud.as_str())
+                .unwrap();
 
             let mock = Arc::new(MockClient::new(Flavor::Cloud));
             mock.seed_page("1001", "Runbook", None, "<p>Original text.</p>");
@@ -848,19 +898,35 @@ mod tests {
             let client: Arc<dyn ConfluenceClient> = mock.clone();
             let engine = Arc::new(SyncEngine::new(
                 Arc::clone(&client),
-                SpaceId { key: "DOCS".into(), numeric: Some("1001".into()) },
+                SpaceId {
+                    key: "DOCS".into(),
+                    numeric: Some("1001".into()),
+                },
                 2,
             ));
 
-            let runtime =
-                tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("runtime");
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .expect("runtime");
             runtime
                 .block_on(engine.pull(&mut ws, &PullOptions::everything()))
                 .expect("initial pull");
 
-            let app = App::new(ws, Some(engine), Some(client), Some(runtime.handle().clone()))
-                .expect("app");
-            Self { app, mock, runtime, _dir: dir, _serial: serial }
+            let app = App::new(
+                ws,
+                Some(engine),
+                Some(client),
+                Some(runtime.handle().clone()),
+            )
+            .expect("app");
+            Self {
+                app,
+                mock,
+                runtime,
+                _dir: dir,
+                _serial: serial,
+            }
         }
 
         fn press(&mut self, code: KeyCode) {
@@ -874,7 +940,11 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(5));
                 self.app.poll_jobs();
             }
-            assert!(!self.app.busy(), "the job never finished: {}", self.app.status);
+            assert!(
+                !self.app.busy(),
+                "the job never finished: {}",
+                self.app.status
+            );
         }
 
         fn select(&mut self, path: &str) {
@@ -913,8 +983,12 @@ mod tests {
     #[test]
     fn the_tree_shows_the_pulled_hierarchy() {
         let harness = Harness::new();
-        let labels: Vec<&str> =
-            harness.app.rows().iter().map(|row| harness.app.tree.nodes[row.node].label()).collect();
+        let labels: Vec<&str> = harness
+            .app
+            .rows()
+            .iter()
+            .map(|row| harness.app.tree.nodes[row.node].label())
+            .collect();
         assert_eq!(labels, ["Runbook", "Failover"]);
         assert_eq!(harness.state_of("Runbook.md"), PageState::Unchanged);
     }
@@ -935,7 +1009,11 @@ mod tests {
             .filter(|line| line.kind == LineKind::Add)
             .map(|line| line.text.as_str())
             .collect();
-        assert!(added.contains(&"+A new paragraph."), "{:?}", harness.app.content);
+        assert!(
+            added.contains(&"+A new paragraph."),
+            "{:?}",
+            harness.app.content
+        );
     }
 
     #[test]
@@ -963,7 +1041,11 @@ mod tests {
         harness.press(KeyCode::Char('n'));
         assert_eq!(harness.app.scroll as usize, headers[0]);
         harness.press(KeyCode::Char('N'));
-        assert_eq!(harness.app.scroll as usize, *headers.last().unwrap(), "wraps backwards");
+        assert_eq!(
+            harness.app.scroll as usize,
+            *headers.last().unwrap(),
+            "wraps backwards"
+        );
     }
 
     /// The acceptance test for the whole action path: plan, confirm, upload.
@@ -979,15 +1061,29 @@ mod tests {
         let plan = harness.app.plan.as_ref().expect("a plan");
         assert_eq!(plan.ops.len(), 1);
         assert_eq!(plan.ops[0].path, "Runbook.md");
-        assert_eq!(harness.mock.page_version("1001"), Some(1), "no upload before confirming");
+        assert_eq!(
+            harness.mock.page_version("1001"),
+            Some(1),
+            "no upload before confirming"
+        );
 
         harness.press(KeyCode::Enter);
         harness.settle();
 
-        assert!(harness.app.status.starts_with("Pushed: 1 updated"), "{}", harness.app.status);
+        assert!(
+            harness.app.status.starts_with("Pushed: 1 updated"),
+            "{}",
+            harness.app.status
+        );
         let body = harness.mock.page_body("1001").expect("page");
-        assert!(body.contains("A new paragraph"), "the edit reached the server: {body}");
-        assert!(body.contains("Original text"), "untouched content survives: {body}");
+        assert!(
+            body.contains("A new paragraph"),
+            "the edit reached the server: {body}"
+        );
+        assert!(
+            body.contains("Original text"),
+            "untouched content survives: {body}"
+        );
         assert_eq!(harness.mock.page_version("1001"), Some(2));
         assert_eq!(harness.state_of("Runbook.md"), PageState::Unchanged);
     }
@@ -1004,9 +1100,25 @@ mod tests {
         harness.app.cancel_job();
         harness.settle();
 
-        let base = harness.app.ws.as_ref().unwrap().state().get_page("1001").unwrap().unwrap();
-        assert_eq!(Some(base.version), harness.mock.page_version("1001"), "{}", harness.app.status);
-        assert!(!confed_core::interrupt::requested(), "the stop request is cleared");
+        let base = harness
+            .app
+            .ws
+            .as_ref()
+            .unwrap()
+            .state()
+            .get_page("1001")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            Some(base.version),
+            harness.mock.page_version("1001"),
+            "{}",
+            harness.app.status
+        );
+        assert!(
+            !confed_core::interrupt::requested(),
+            "the stop request is cleared"
+        );
     }
 
     #[test]
@@ -1020,17 +1132,27 @@ mod tests {
         assert_eq!(harness.app.mode, Mode::Browse);
         assert!(harness.app.plan.is_none());
         assert_eq!(harness.app.status, "Push cancelled.");
-        assert!(harness.mock.mutating_calls().is_empty(), "{:?}", harness.mock.mutating_calls());
+        assert!(
+            harness.mock.mutating_calls().is_empty(),
+            "{:?}",
+            harness.mock.mutating_calls()
+        );
     }
 
     #[test]
     fn fetch_then_pull_brings_in_a_page_created_by_somebody_else() {
         let mut harness = Harness::new();
-        harness.mock.seed_page("1003", "Escalation", Some("1001"), "<p>Who to call.</p>");
+        harness
+            .mock
+            .seed_page("1003", "Escalation", Some("1001"), "<p>Who to call.</p>");
 
         harness.press(KeyCode::Char('f'));
         harness.settle();
-        assert!(harness.app.status.starts_with("Fetched"), "{}", harness.app.status);
+        assert!(
+            harness.app.status.starts_with("Fetched"),
+            "{}",
+            harness.app.status
+        );
         assert_eq!(
             harness.state_of("Runbook/Escalation.md"),
             PageState::RemoteNew,
@@ -1049,8 +1171,15 @@ mod tests {
         harness.press(KeyCode::Char('p'));
         harness.settle();
 
-        assert!(harness.path("Runbook/Escalation.md").exists(), "{}", harness.app.status);
-        assert_eq!(harness.state_of("Runbook/Escalation.md"), PageState::Unchanged);
+        assert!(
+            harness.path("Runbook/Escalation.md").exists(),
+            "{}",
+            harness.app.status
+        );
+        assert_eq!(
+            harness.state_of("Runbook/Escalation.md"),
+            PageState::Unchanged
+        );
     }
 
     /// A diverged page merges into conflict markers; the resolver clears them
@@ -1059,12 +1188,19 @@ mod tests {
     fn a_conflicted_page_is_resolved_from_the_three_pane_view() {
         let mut harness = Harness::new();
         harness.edit("Runbook.md", "\nOur addition.\n");
-        harness.mock.remote_edit("1001", "<p>Original text.</p><p>Their addition.</p>");
+        harness
+            .mock
+            .remote_edit("1001", "<p>Original text.</p><p>Their addition.</p>");
 
         harness.select("Runbook.md");
         harness.press(KeyCode::Char('p'));
         harness.settle();
-        assert_eq!(harness.state_of("Runbook.md"), PageState::Conflicted, "{}", harness.app.status);
+        assert_eq!(
+            harness.state_of("Runbook.md"),
+            PageState::Conflicted,
+            "{}",
+            harness.app.status
+        );
 
         harness.select("Runbook.md");
         harness.press(KeyCode::Char('c'));
@@ -1076,13 +1212,22 @@ mod tests {
         // Writing with hunks still open is refused.
         harness.press(KeyCode::Char('w'));
         assert_eq!(harness.app.mode, Mode::Conflict);
-        assert!(harness.app.status.contains("unresolved"), "{}", harness.app.status);
+        assert!(
+            harness.app.status.contains("unresolved"),
+            "{}",
+            harness.app.status
+        );
 
         harness.press(KeyCode::Char('U')); // take ours everywhere
         harness.press(KeyCode::Char('w'));
 
         assert_eq!(harness.app.mode, Mode::Browse);
-        assert_eq!(harness.state_of("Runbook.md"), PageState::Modified, "{}", harness.app.status);
+        assert_eq!(
+            harness.state_of("Runbook.md"),
+            PageState::Modified,
+            "{}",
+            harness.app.status
+        );
         let file = std::fs::read_to_string(harness.path("Runbook.md")).unwrap();
         assert!(!confed_core::merge::has_conflict_markers(&file));
         assert!(file.contains("Our addition."));
@@ -1093,7 +1238,11 @@ mod tests {
         assert_eq!(harness.app.mode, Mode::PushPlan);
         harness.press(KeyCode::Enter);
         harness.settle();
-        assert!(harness.mock.page_body("1001").unwrap().contains("Our addition"));
+        assert!(harness
+            .mock
+            .page_body("1001")
+            .unwrap()
+            .contains("Our addition"));
     }
 
     /// A pull from the TUI moves the rules page like one from the command
@@ -1105,20 +1254,33 @@ mod tests {
         ws.state().set_meta("rules_page_id", "1001").unwrap();
         confed_core::agent_docs::sync_rules(ws).expect("the first copy");
         let agents = harness.path("AGENTS.md");
-        assert!(std::fs::read_to_string(&agents).unwrap().contains("Original text."));
+        assert!(std::fs::read_to_string(&agents)
+            .unwrap()
+            .contains("Original text."));
 
-        harness.mock.remote_edit("1001", "<p>Original text.</p><p>Ask before deleting.</p>");
+        harness
+            .mock
+            .remote_edit("1001", "<p>Original text.</p><p>Ask before deleting.</p>");
         harness.select("Runbook.md");
         harness.press(KeyCode::Char('p'));
         harness.settle();
 
         assert!(
-            harness.app.status.ends_with("The rules in CLAUDE.md and AGENTS.md were updated."),
+            harness
+                .app
+                .status
+                .ends_with("The rules in CLAUDE.md and AGENTS.md were updated."),
             "{}",
             harness.app.status
         );
-        assert!(std::fs::read_to_string(&agents).unwrap().contains("Ask before deleting."));
-        assert_eq!(harness.state_of("Runbook.md"), PageState::Unchanged, "they are not pages");
+        assert!(std::fs::read_to_string(&agents)
+            .unwrap()
+            .contains("Ask before deleting."));
+        assert_eq!(
+            harness.state_of("Runbook.md"),
+            PageState::Unchanged,
+            "they are not pages"
+        );
     }
 
     #[test]
@@ -1127,7 +1289,11 @@ mod tests {
         harness.press(KeyCode::Char('f'));
         if harness.app.busy() {
             harness.press(KeyCode::Char('f'));
-            assert!(harness.app.status.starts_with("Already running"), "{}", harness.app.status);
+            assert!(
+                harness.app.status.starts_with("Already running"),
+                "{}",
+                harness.app.status
+            );
         }
         harness.settle();
     }
@@ -1138,7 +1304,10 @@ mod tests {
         harness.press(KeyCode::Char('f'));
         harness.app.shutdown();
         assert!(!harness.app.busy());
-        assert!(harness.app.workspace().is_some(), "the workspace always comes back");
+        assert!(
+            harness.app.workspace().is_some(),
+            "the workspace always comes back"
+        );
         drop(harness.runtime);
     }
 
@@ -1175,9 +1344,17 @@ mod tests {
         for c in "fail".chars() {
             harness.press(KeyCode::Char(c));
         }
-        let labels: Vec<&str> =
-            harness.app.rows().iter().map(|row| harness.app.tree.nodes[row.node].label()).collect();
-        assert_eq!(labels, ["Runbook", "Failover"], "the parent stays for context");
+        let labels: Vec<&str> = harness
+            .app
+            .rows()
+            .iter()
+            .map(|row| harness.app.tree.nodes[row.node].label())
+            .collect();
+        assert_eq!(
+            labels,
+            ["Runbook", "Failover"],
+            "the parent stays for context"
+        );
         harness.press(KeyCode::Esc);
         assert_eq!(harness.app.mode, Mode::Browse);
         assert!(harness.app.filter.is_empty());

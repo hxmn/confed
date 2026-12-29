@@ -148,7 +148,11 @@ impl FetchOutcome {
             let names: Vec<&str> = self.failed.iter().map(|f| f.title.as_str()).collect();
             out.push(format!(
                 "{} could not be read from the server, and {} shown as of the last fetch: {}",
-                if self.failed.len() == 1 { "1 page" } else { "some pages" },
+                if self.failed.len() == 1 {
+                    "1 page"
+                } else {
+                    "some pages"
+                },
                 if self.failed.len() == 1 { "is" } else { "are" },
                 names.join(", ")
             ));
@@ -161,12 +165,19 @@ impl FetchOutcome {
     /// under something confed does not sync.
     pub fn check_warnings(&self) -> Vec<String> {
         let containers = (!self.under_containers.is_empty()).then(|| {
-            let mut kinds: Vec<&str> =
-                self.under_containers.iter().map(|(_, k)| k.as_str()).collect();
+            let mut kinds: Vec<&str> = self
+                .under_containers
+                .iter()
+                .map(|(_, k)| k.as_str())
+                .collect();
             kinds.sort_unstable();
             kinds.dedup();
-            let names: Vec<&str> =
-                self.under_containers.iter().take(5).map(|(title, _)| title.as_str()).collect();
+            let names: Vec<&str> = self
+                .under_containers
+                .iter()
+                .take(5)
+                .map(|(title, _)| title.as_str())
+                .collect();
             format!(
                 "{} sit under a {} confed does not sync, and {} placed at the top of the \
                  workspace: {}{}",
@@ -176,9 +187,17 @@ impl FetchOutcome {
                     format!("{} pages", self.under_containers.len())
                 },
                 kinds.join(" or "),
-                if self.under_containers.len() == 1 { "is" } else { "are" },
+                if self.under_containers.len() == 1 {
+                    "is"
+                } else {
+                    "are"
+                },
                 names.join(", "),
-                if self.under_containers.len() > 5 { ", …" } else { "" }
+                if self.under_containers.len() > 5 {
+                    ", …"
+                } else {
+                    ""
+                }
             )
         });
         self.attachment_check_warning()
@@ -279,7 +298,10 @@ pub(super) enum Voucher {
     /// They were just put back from the page cache, where the state had none
     /// of its own: the cache's marks. What the state did have was left in
     /// place, and only its own mark can vouch for that.
-    Cache { own_attachments: bool, own_comments: bool },
+    Cache {
+        own_attachments: bool,
+        own_comments: bool,
+    },
     /// Nobody: the page is read.
     Nobody,
 }
@@ -316,7 +338,9 @@ impl ExtraCheck {
         });
         Ok(Self {
             extra,
-            state_mark: state.get_meta(extra.mark_key())?.and_then(|m| trusted_mark(&m)),
+            state_mark: state
+                .get_meta(extra.mark_key())?
+                .and_then(|m| trusted_mark(&m)),
             cache_mark: cached.and_then(|m| trusted_mark(&m)),
             covered: Vec::new(),
             uncovered: Vec::new(),
@@ -331,7 +355,10 @@ impl ExtraCheck {
     pub(super) fn place(&mut self, page_id: &str, voucher: &Voucher) {
         let mark = match voucher {
             Voucher::State => self.state_mark,
-            Voucher::Cache { own_attachments, own_comments } => {
+            Voucher::Cache {
+                own_attachments,
+                own_comments,
+            } => {
                 let own = match self.extra {
                     Extra::Attachments => *own_attachments,
                     Extra::Comments => *own_comments,
@@ -382,7 +409,10 @@ pub(super) fn comment_record(page_id: &str, comment: &Comment) -> CommentRecord 
         body_markdown: confed_converter::storage_fragment_to_markdown(&comment.body_storage)
             .unwrap_or_else(|_| comment.body_storage.clone()),
         resolved: comment.resolved,
-        anchor: comment.anchor.as_ref().and_then(|a| serde_json::to_string(a).ok()),
+        anchor: comment
+            .anchor
+            .as_ref()
+            .and_then(|a| serde_json::to_string(a).ok()),
         synced_at: Some(now()),
     }
 }
@@ -420,10 +450,14 @@ pub(super) fn same_comments(before: &[CommentRecord], after: &[CommentRecord]) -
 /// same versions. Where confed's local copies stand is left out.
 pub(super) fn same_attachments(before: &[AttachmentRecord], after: &[AttachmentRecord]) -> bool {
     let key = |records: &[AttachmentRecord]| {
-        let mut keys: Vec<_> =
-            records.iter().map(|r| (&r.attachment_id, &r.filename, r.version)).collect();
+        let mut keys: Vec<_> = records
+            .iter()
+            .map(|r| (&r.attachment_id, &r.filename, r.version))
+            .collect();
         keys.sort();
-        keys.into_iter().map(|(id, file, v)| (id.clone(), file.clone(), v)).collect::<Vec<_>>()
+        keys.into_iter()
+            .map(|(id, file, v)| (id.clone(), file.clone(), v))
+            .collect::<Vec<_>>()
     };
     key(before) == key(after)
 }
@@ -435,7 +469,9 @@ pub(super) fn same_attachments(before: &[AttachmentRecord], after: &[AttachmentR
 /// nothing and every page is read again. One ahead by less than the overlap
 /// the search adds anyway is ordinary drift, and the overlap covers it.
 pub(super) fn trusted_mark(value: &str) -> Option<chrono::DateTime<chrono::Utc>> {
-    let mark = chrono::DateTime::parse_from_rfc3339(value).ok()?.with_timezone(&chrono::Utc);
+    let mark = chrono::DateTime::parse_from_rfc3339(value)
+        .ok()?
+        .with_timezone(&chrono::Utc);
     let drift = chrono::Duration::minutes(CHECK_OVERLAP_MINUTES as i64);
     (mark <= chrono::Utc::now() + drift).then_some(mark)
 }
@@ -525,7 +561,10 @@ impl SyncEngine {
                         children.entry(parent).or_default().push(node);
                     }
                     Ok(Some((parent_kind, parent))) => {
-                        children.entry(format!("container:{parent}")).or_default().push(node);
+                        children
+                            .entry(format!("container:{parent}"))
+                            .or_default()
+                            .push(node);
                         containers.push((parent_kind, parent));
                     }
                     Ok(None) => {}
@@ -651,7 +690,10 @@ impl SyncEngine {
         let tracked = state.remote_index()?.iter().filter(|r| !r.deleted).count();
         let mut gone_ids = Vec::new();
         for page_id in vanished {
-            let gone = match self.client.get_page(&PageId::new(&page_id), BodyFormat::Storage).await
+            let gone = match self
+                .client
+                .get_page(&PageId::new(&page_id), BodyFormat::Storage)
+                .await
             {
                 Ok(page) => {
                     // Archived too: it leaves the listing of current pages, and a
@@ -717,7 +759,11 @@ impl SyncEngine {
                     continue;
                 }
                 if let Some(since) = &opts.since {
-                    if summary.updated_at.as_deref().is_some_and(|u| u < since.as_str()) {
+                    if summary
+                        .updated_at
+                        .as_deref()
+                        .is_some_and(|u| u < since.as_str())
+                    {
                         continue;
                     }
                 }
@@ -780,7 +826,10 @@ impl SyncEngine {
                                 !state.page_attachments(&summary.id.0)?.is_empty();
                             let own_comments = !state.page_comments(&summary.id.0)?.is_empty();
                             restore_extras(state, &summary.id.0, &extras)?;
-                            Voucher::Cache { own_attachments, own_comments }
+                            Voucher::Cache {
+                                own_attachments,
+                                own_comments,
+                            }
                         }
                         None => Voucher::Nobody,
                     }
@@ -831,20 +880,28 @@ impl SyncEngine {
             } else if let (true, Some(mark)) =
                 (whole_space && !check.covered.is_empty(), check.oldest_mark)
             {
-                self.progress.stage(&format!("Checking {}", extra.name()), None);
+                self.progress
+                    .stage(&format!("Checking {}", extra.name()), None);
                 let minutes = minutes_since(mark) + CHECK_OVERLAP_MINUTES;
                 let activity = match extra {
                     Extra::Attachments => {
-                        self.client.recent_attachment_activity(&self.space, minutes).await
+                        self.client
+                            .recent_attachment_activity(&self.space, minutes)
+                            .await
                     }
                     Extra::Comments => {
-                        self.client.recent_comment_activity(&self.space, minutes).await
+                        self.client
+                            .recent_comment_activity(&self.space, minutes)
+                            .await
                     }
                 };
                 match activity {
                     Ok(confed_api::ContentActivity::Pages(pages)) => {
                         again.extend(
-                            check.covered.iter().filter(|id| pages.iter().any(|p| p.0 == **id)),
+                            check
+                                .covered
+                                .iter()
+                                .filter(|id| pages.iter().any(|p| p.0 == **id)),
                         );
                     }
                     Ok(confed_api::ContentActivity::Unbounded) => again.extend(&check.covered),
@@ -892,8 +949,10 @@ impl SyncEngine {
             .into_iter()
             .map(|(page_id, needs)| FetchWork::owed(page_id, &needs))
             .collect();
-        let titles: HashMap<String, String> =
-            summaries.iter().map(|s| (s.id.0.clone(), s.title.clone())).collect();
+        let titles: HashMap<String, String> = summaries
+            .iter()
+            .map(|s| (s.id.0.clone(), s.title.clone()))
+            .collect();
         self.progress.stage("Fetching", Some(work.len()));
         let tally = self.run_fetches(ws, work, &titles).await?;
         // Pages asked for by name have their labels read too: a label changes
@@ -1002,7 +1061,13 @@ impl SyncEngine {
                         }),
                     }
                 }
-                Ok((id, Fetched::Extras { attachments, comments })) => {
+                Ok((
+                    id,
+                    Fetched::Extras {
+                        attachments,
+                        comments,
+                    },
+                )) => {
                     let title = title_of(&id);
                     self.progress.item(&title);
                     // One transaction for the page, as for a page read whole.
@@ -1157,7 +1222,9 @@ impl SyncEngine {
         while let Some((id, read)) = reads.next().await {
             match read {
                 Ok(labels) => {
-                    let Some(mut remote) = ws.state().get_remote(&id)? else { continue };
+                    let Some(mut remote) = ws.state().get_remote(&id)? else {
+                        continue;
+                    };
                     if !worktree::same_labels(&remote.labels, &labels) {
                         remote.labels = labels;
                         ws.state().upsert_remote(&remote)?;
@@ -1185,14 +1252,31 @@ impl SyncEngine {
         let comments = async { self.client.list_comments(&page_id).await.map_err(said) };
 
         if !item.body {
-            let attachments = if item.attachments { Some(attachments.await) } else { None };
-            let comments = if item.comments { Some(comments.await) } else { None };
-            return Ok((item.page_id, Fetched::Extras { attachments, comments }));
+            let attachments = if item.attachments {
+                Some(attachments.await)
+            } else {
+                None
+            };
+            let comments = if item.comments {
+                Some(comments.await)
+            } else {
+                None
+            };
+            return Ok((
+                item.page_id,
+                Fetched::Extras {
+                    attachments,
+                    comments,
+                },
+            ));
         }
         match self.client.get_page(&page_id, BodyFormat::Storage).await {
             Ok(page) => {
-                let fetched =
-                    FetchedPage { page, attachments: attachments.await, comments: comments.await };
+                let fetched = FetchedPage {
+                    page,
+                    attachments: attachments.await,
+                    comments: comments.await,
+                };
                 Ok((item.page_id, Fetched::Page(Box::new(fetched))))
             }
             Err(e) => Err((item, e.into())),
@@ -1512,7 +1596,8 @@ impl SyncEngine {
             }
         }
         if !unknown.is_empty() {
-            self.progress.stage("Looking up mentioned people", Some(unknown.len()));
+            self.progress
+                .stage("Looking up mentioned people", Some(unknown.len()));
         }
         for (attr, id) in unknown {
             self.progress.item(&id);

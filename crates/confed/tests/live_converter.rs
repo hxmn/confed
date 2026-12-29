@@ -164,8 +164,10 @@ fn differing(before: &Value, after: &Value) -> Vec<String> {
     for i in 0..a.len().max(b.len()) {
         let (x, y) = (a.get(i).map(normalized), b.get(i).map(normalized));
         if x != y {
-            let kind =
-                |v: &Option<Value>| v.as_ref().map_or("—".to_string(), |v| v["type"].to_string());
+            let kind = |v: &Option<Value>| {
+                v.as_ref()
+                    .map_or("—".to_string(), |v| v["type"].to_string())
+            };
             out.push(format!(
                 "#{i} {} → {}\n  before: {}\n  after:  {}",
                 kind(&x),
@@ -184,7 +186,11 @@ fn read(file: &Path) -> String {
 
 fn edit(file: &Path, from: &str, to: &str) {
     let text = read(file);
-    assert!(text.contains(from), "{} has no {from:?}:\n{text}", file.display());
+    assert!(
+        text.contains(from),
+        "{} has no {from:?}:\n{text}",
+        file.display()
+    );
     std::fs::write(file, text.replacen(from, to, 1)).unwrap();
 }
 
@@ -198,11 +204,15 @@ async fn editor_elements_survive_an_unrelated_edit() {
     let dir = tempfile::tempdir().unwrap();
     let space = TestSpace::create(&site, dir.path());
     let raw = Raw::new(&site);
-    let account =
-        raw.ok("rest/api/user/current").await["accountId"].as_str().unwrap_or_default().to_string();
+    let account = raw.ok("rest/api/user/current").await["accountId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
     let space_id = raw.space_id(&space.key).await;
     let adf = editor_page(&account).to_string();
-    let id = raw.create_page(&space_id, None, "Editor Page", "atlas_doc_format", &adf).await;
+    let id = raw
+        .create_page(&space_id, None, "Editor Page", "atlas_doc_format", &adf)
+        .await;
     let before = raw.page_adf(&id).await;
 
     let ws = space.clone_into(dir.path(), "ws");
@@ -210,14 +220,26 @@ async fn editor_elements_survive_an_unrelated_edit() {
     eprintln!("as Markdown:\n{}", read(&file));
     edit(&file, "Edit me.", "Edited by confed.");
     let pushed = ok(&site, &ws, &["push"]);
-    assert_eq!(pushed["pushed"].as_array().map(Vec::len), Some(1), "{pushed}");
+    assert_eq!(
+        pushed["pushed"].as_array().map(Vec::len),
+        Some(1),
+        "{pushed}"
+    );
 
     let after = raw.page_adf(&id).await;
-    assert_eq!(after["content"][0], para("Edited by confed."), "the edit arrived");
+    assert_eq!(
+        after["content"][0],
+        para("Edited by confed."),
+        "the edit arrived"
+    );
     let mut expected = before.clone();
     expected["content"][0] = para("Edited by confed.");
     let broken = differing(&expected, &after);
-    assert!(broken.is_empty(), "elements changed by an unrelated edit:\n{}", broken.join("\n"));
+    assert!(
+        broken.is_empty(),
+        "elements changed by an unrelated edit:\n{}",
+        broken.join("\n")
+    );
 
     let status = ok(&site, &ws, &["status", "--fetch"]);
     assert_eq!(status["clean"], json!(true), "{status}");
@@ -235,12 +257,22 @@ async fn links_survive_an_edit_of_their_paragraph() {
     let space = TestSpace::create(&site, dir.path());
     let other = TestSpace::create(&site, dir.path());
     let raw = Raw::new(&site);
-    let account =
-        raw.ok("rest/api/user/current").await["accountId"].as_str().unwrap_or_default().to_string();
+    let account = raw.ok("rest/api/user/current").await["accountId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
     let space_id = raw.space_id(&space.key).await;
     let other_id = raw.space_id(&other.key).await;
-    raw.create_page(&space_id, None, "Target Page", "storage", "<p>Target.</p>").await;
-    raw.create_page(&other_id, None, "Elsewhere Page", "storage", "<p>Elsewhere.</p>").await;
+    raw.create_page(&space_id, None, "Target Page", "storage", "<p>Target.</p>")
+        .await;
+    raw.create_page(
+        &other_id,
+        None,
+        "Elsewhere Page",
+        "storage",
+        "<p>Elsewhere.</p>",
+    )
+    .await;
     let body = format!(
         "<p>Links: <ac:link><ri:page ri:content-title=\"Target Page\" /><ac:plain-text-link-body><![CDATA[the target]]></ac:plain-text-link-body></ac:link>, \
          <ac:link><ri:page ri:space-key=\"{}\" ri:content-title=\"Elsewhere Page\" /></ac:link>, \
@@ -248,7 +280,8 @@ async fn links_survive_an_edit_of_their_paragraph() {
          <ac:link><ri:user ri:account-id=\"{account}\" /></ac:link>.</p><p>Second paragraph.</p>",
         other.key
     );
-    raw.create_page(&space_id, None, "Linking Page", "storage", &body).await;
+    raw.create_page(&space_id, None, "Linking Page", "storage", &body)
+        .await;
 
     let ws = space.clone_into(dir.path(), "ws");
     let file = find_named(&ws, "Linking Page.md");
@@ -260,21 +293,39 @@ async fn links_survive_an_edit_of_their_paragraph() {
     edit(&file, "Links:", "Links, edited:");
     ok(&site, &ws, &["push"]);
 
-    let id = raw.find_page(&space_id, "Linking Page").await.expect("the page")["id"]
+    let id = raw
+        .find_page(&space_id, "Linking Page")
+        .await
+        .expect("the page")["id"]
         .as_str()
         .unwrap()
         .to_string();
-    let stored = raw.page(&id).await["body"]["storage"]["value"].as_str().unwrap_or("").to_string();
-    assert!(stored.contains("Links, edited:"), "the edit arrived: {stored}");
-    assert!(stored.contains("ri:content-title=\"Target Page\""), "the page link: {stored}");
+    let stored = raw.page(&id).await["body"]["storage"]["value"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    assert!(
+        stored.contains("Links, edited:"),
+        "the edit arrived: {stored}"
+    );
+    assert!(
+        stored.contains("ri:content-title=\"Target Page\""),
+        "the page link: {stored}"
+    );
     assert!(stored.contains("the target"), "its text: {stored}");
     assert!(
         stored.contains(&format!("ri:space-key=\"{}\"", other.key))
             && stored.contains("Elsewhere Page"),
         "the link to another space: {stored}"
     );
-    assert!(stored.contains("ri:filename=\"notes.txt\""), "the attachment link: {stored}");
-    assert!(stored.contains(&format!("ri:account-id=\"{account}\"")), "the mention: {stored}");
+    assert!(
+        stored.contains("ri:filename=\"notes.txt\""),
+        "the attachment link: {stored}"
+    );
+    assert!(
+        stored.contains(&format!("ri:account-id=\"{account}\"")),
+        "the mention: {stored}"
+    );
 
     let status = ok(&site, &ws, &["status", "--fetch"]);
     assert_eq!(status["clean"], json!(true), "{status}");

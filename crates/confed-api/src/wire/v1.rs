@@ -26,8 +26,10 @@ pub fn attachment_from_response(
         },
         other => other,
     };
-    let content: Content = serde_json::from_value(object)
-        .map_err(|e| ApiError::Decode { context: "attachment upload".to_string(), source: e })?;
+    let content: Content = serde_json::from_value(object).map_err(|e| ApiError::Decode {
+        context: "attachment upload".to_string(),
+        source: e,
+    })?;
     Ok(content.into_attachment(page))
 }
 
@@ -66,11 +68,18 @@ pub async fn search_users(
     let q = query.replace('\\', "\\\\").replace('"', "\\\"");
     let attempts = [
         ("rest/api/search/user", format!("user.fullname ~ \"{q}\"")),
-        ("rest/api/search", format!("type = user and user.fullname ~ \"{q}\"")),
+        (
+            "rest/api/search",
+            format!("type = user and user.fullname ~ \"{q}\""),
+        ),
     ];
     for (endpoint, cql) in attempts {
-        let found: crate::error::ApiResult<serde_json::Value> =
-            http.get_json(endpoint, &[("cql", cql), ("limit", limit.max(1).to_string())]).await;
+        let found: crate::error::ApiResult<serde_json::Value> = http
+            .get_json(
+                endpoint,
+                &[("cql", cql), ("limit", limit.max(1).to_string())],
+            )
+            .await;
         match found {
             Ok(value) => {
                 let hits: Vec<UserHit> =
@@ -246,7 +255,10 @@ impl Space {
     pub fn into_domain(self) -> crate::types::Space {
         let key = self.key.unwrap_or_default();
         crate::types::Space {
-            id: SpaceId { key: key.clone(), numeric: self.id.map(|i| i.as_string()) },
+            id: SpaceId {
+                key: key.clone(),
+                numeric: self.id.map(|i| i.as_string()),
+            },
             name: self.name.unwrap_or_else(|| key.clone()),
             kind: self.kind,
             homepage_id: self.homepage.map(|h| PageId::new(h.id.as_string())),
@@ -344,11 +356,17 @@ impl Content {
         PageSummary {
             id: PageId::new(self.id.as_string()),
             title: self.title.clone().unwrap_or_default(),
-            space_key: self.space_key().unwrap_or_else(|| fallback_space.to_string()),
+            space_key: self
+                .space_key()
+                .unwrap_or_else(|| fallback_space.to_string()),
             parent_id: self.parent_id(),
             position: None,
             version: self.version.as_ref().and_then(|v| v.number).unwrap_or(1),
-            status: self.status.as_deref().map(PageStatus::parse).unwrap_or(PageStatus::Current),
+            status: self
+                .status
+                .as_deref()
+                .map(PageStatus::parse)
+                .unwrap_or(PageStatus::Current),
             labels: self.labels(),
             author: self.author(),
             created_at: self.history.as_ref().and_then(|h| h.created_date.clone()),
@@ -360,7 +378,10 @@ impl Content {
 
     pub fn into_page(self, fallback_space: &str) -> crate::types::Page {
         let summary = self.summary(fallback_space);
-        crate::types::Page { summary, body_storage: self.body_storage() }
+        crate::types::Page {
+            summary,
+            body_storage: self.body_storage(),
+        }
     }
 
     pub fn into_attachment(self, fallback_page: &PageId) -> crate::types::Attachment {
@@ -410,7 +431,10 @@ impl Content {
             // thread's: its own `inlineProperties` are empty.
             Some(_) if parent_comment_id.is_some() => (CommentKind::Inline, None),
             Some(props) => {
-                let text = props.original_selection.or(props.original_text).unwrap_or_default();
+                let text = props
+                    .original_selection
+                    .or(props.original_text)
+                    .unwrap_or_default();
                 let orphaned = text.is_empty()
                     || ext
                         .resolution
@@ -508,7 +532,11 @@ impl SearchResult {
                 .filter(|e| !e.trim().is_empty()),
             version: content.version.as_ref().and_then(|v| v.number),
             author: content.author(),
-            when: content.version.as_ref().and_then(|v| v.when.clone()).or(self.last_modified),
+            when: content
+                .version
+                .as_ref()
+                .and_then(|v| v.when.clone())
+                .or(self.last_modified),
         })
     }
 }
@@ -617,7 +645,10 @@ async fn recent_activity(
                     )
                     .await;
                 match looked_up {
-                    Ok(Content { container: Some(container), .. }) => container,
+                    Ok(Content {
+                        container: Some(container),
+                        ..
+                    }) => container,
                     // It changed somewhere, and nothing says where.
                     Ok(_) => return Ok(ContentActivity::Unbounded),
                     // Deleted since the search listed it.
@@ -631,7 +662,9 @@ async fn recent_activity(
         if container.kind.as_deref().is_some_and(|k| k != "page") {
             continue;
         }
-        let Some(page) = container.id.map(|i| PageId::new(i.as_string())) else { continue };
+        let Some(page) = container.id.map(|i| PageId::new(i.as_string())) else {
+            continue;
+        };
         if !pages.contains(&page) {
             pages.push(page);
         }
@@ -654,14 +687,19 @@ pub async fn move_page_to(
     target: &PageId,
 ) -> ApiResult<()> {
     let path = format!("rest/api/content/{id}/move/{}/{target}", position.as_str());
-    match http.put_json::<_, serde_json::Value>(&path, &serde_json::json!({})).await {
+    match http
+        .put_json::<_, serde_json::Value>(&path, &serde_json::json!({}))
+        .await
+    {
         Ok(_) => Ok(()),
-        Err(ApiError::Server { status: 405, .. }) => {
-            Err(ApiError::unsupported(flavor, "move a page through rest/api/content/{id}/move"))
-        }
-        Err(ApiError::NotFound(body)) if is_route_miss(&body) => {
-            Err(ApiError::unsupported(flavor, "move a page through rest/api/content/{id}/move"))
-        }
+        Err(ApiError::Server { status: 405, .. }) => Err(ApiError::unsupported(
+            flavor,
+            "move a page through rest/api/content/{id}/move",
+        )),
+        Err(ApiError::NotFound(body)) if is_route_miss(&body) => Err(ApiError::unsupported(
+            flavor,
+            "move a page through rest/api/content/{id}/move",
+        )),
         Err(e) => Err(e),
     }
 }
@@ -679,7 +717,9 @@ pub const PROBE_TARGET: &str = "0";
 /// uri` (or the request is a 405). An answer that is neither is `unknown`.
 pub async fn probe_move(http: &crate::http::Http) -> ApiResult<Probe> {
     let path = format!("rest/api/content/{PROBE_TARGET}/move/append/{PROBE_TARGET}");
-    let answer = http.put_json::<_, serde_json::Value>(&path, &serde_json::json!({})).await;
+    let answer = http
+        .put_json::<_, serde_json::Value>(&path, &serde_json::json!({}))
+        .await;
     Ok(classify_move_probe(answer))
 }
 
@@ -734,14 +774,20 @@ pub fn is_route_miss(body: &str) -> bool {
 /// `GET rest/api/content/{id}/restriction/byOperation`: the operations whose
 /// restriction names at least one person or group.
 pub async fn page_restrictions(http: &crate::http::Http, id: &PageId) -> ApiResult<Vec<String>> {
-    let raw: serde_json::Value =
-        http.get_json(&format!("rest/api/content/{id}/restriction/byOperation"), &[]).await?;
+    let raw: serde_json::Value = http
+        .get_json(
+            &format!("rest/api/content/{id}/restriction/byOperation"),
+            &[],
+        )
+        .await?;
     Ok(restricted_operations(&raw))
 }
 
 /// The operations of a `restriction/byOperation` answer that restrict anyone.
 pub fn restricted_operations(raw: &serde_json::Value) -> Vec<String> {
-    let Some(map) = raw.as_object() else { return Vec::new() };
+    let Some(map) = raw.as_object() else {
+        return Vec::new();
+    };
     let mut out: Vec<String> = map
         .iter()
         .filter(|(_, entry)| {
@@ -765,7 +811,10 @@ pub async fn page_operations(
     id: &PageId,
 ) -> ApiResult<Option<Vec<String>>> {
     let raw: serde_json::Value = http
-        .get_json(&format!("rest/api/content/{id}"), &[("expand", "operations".to_string())])
+        .get_json(
+            &format!("rest/api/content/{id}"),
+            &[("expand", "operations".to_string())],
+        )
         .await?;
     Ok(operations_of(&raw))
 }
@@ -773,8 +822,10 @@ pub async fn page_operations(
 /// The `operation` names of an `operations` expansion, or `None` without one.
 pub fn operations_of(raw: &serde_json::Value) -> Option<Vec<String>> {
     let list = raw["operations"].as_array()?;
-    let mut out: Vec<String> =
-        list.iter().filter_map(|op| op["operation"].as_str().map(str::to_string)).collect();
+    let mut out: Vec<String> = list
+        .iter()
+        .filter_map(|op| op["operation"].as_str().map(str::to_string))
+        .collect();
     out.sort();
     out.dedup();
     Some(out)
@@ -787,7 +838,9 @@ mod tests {
     #[test]
     fn the_move_probe_tells_a_missing_route_from_a_missing_target() {
         let json404 = |m: &str| {
-            Err(ApiError::NotFound(format!(r#"PUT …: {{"statusCode":404,"message":"{m}"}}"#)))
+            Err(ApiError::NotFound(format!(
+                r#"PUT …: {{"statusCode":404,"message":"{m}"}}"#
+            )))
         };
         assert_eq!(
             classify_move_probe(json404("No content found with id: ContentId{id=0}")),
@@ -800,14 +853,22 @@ mod tests {
             Probe::Unavailable
         );
         assert_eq!(
-            classify_move_probe(Err(ApiError::NotFound("PUT …: <html>Not Found</html>".into()))),
+            classify_move_probe(Err(ApiError::NotFound(
+                "PUT …: <html>Not Found</html>".into()
+            ))),
             Probe::Unavailable
         );
         assert_eq!(
-            classify_move_probe(Err(ApiError::Server { status: 405, body: String::new() })),
+            classify_move_probe(Err(ApiError::Server {
+                status: 405,
+                body: String::new()
+            })),
             Probe::Unavailable
         );
-        assert_eq!(classify_move_probe(Err(ApiError::network("down"))), Probe::Unknown);
+        assert_eq!(
+            classify_move_probe(Err(ApiError::network("down"))),
+            Probe::Unknown
+        );
     }
 
     #[test]
@@ -885,7 +946,10 @@ mod tests {
         }))
         .unwrap();
         let comment = c.into_comment(&PageId::new("0"));
-        assert_eq!(comment.parent_comment_id, Some(crate::types::CommentId::new("262")));
+        assert_eq!(
+            comment.parent_comment_id,
+            Some(crate::types::CommentId::new("262"))
+        );
     }
 
     #[test]
@@ -899,7 +963,10 @@ mod tests {
         .unwrap();
         let comment = c.into_comment(&PageId::new("0"));
         assert_eq!(comment.kind, CommentKind::Inline);
-        assert_eq!(comment.parent_comment_id, Some(crate::types::CommentId::new("8")));
+        assert_eq!(
+            comment.parent_comment_id,
+            Some(crate::types::CommentId::new("8"))
+        );
         assert!(comment.anchor.is_none());
     }
 
@@ -913,7 +980,10 @@ mod tests {
         assert_eq!(page.summary.author.as_deref(), Some("Alice Ng"));
         assert_eq!(page.summary.labels, Some(vec!["guide".to_string()]));
         assert_eq!(page.body_storage, "<p>hi</p>");
-        assert_eq!(page.summary.created_at.as_deref(), Some("2026-01-01T00:00:00Z"));
+        assert_eq!(
+            page.summary.created_at.as_deref(),
+            Some("2026-01-01T00:00:00Z")
+        );
     }
 
     #[test]
@@ -1030,11 +1100,16 @@ mod tests {
             "resultGlobalContainer": { "title": "Documentation", "displayUrl": "/spaces/DOCS" }
         }))
         .unwrap();
-        let d = r.into_domain(|u| format!("https://acme.atlassian.net/wiki{u}")).unwrap();
+        let d = r
+            .into_domain(|u| format!("https://acme.atlassian.net/wiki{u}"))
+            .unwrap();
         assert_eq!(d.title, "Onboarding");
         assert_eq!(d.space_key.as_deref(), Some("DOCS"));
         assert_eq!(d.excerpt.as_deref(), Some("your first week checklist"));
-        assert_eq!(d.url, "https://acme.atlassian.net/wiki/spaces/DOCS/pages/1001/Onboarding");
+        assert_eq!(
+            d.url,
+            "https://acme.atlassian.net/wiki/spaces/DOCS/pages/1001/Onboarding"
+        );
     }
 
     #[test]

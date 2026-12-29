@@ -49,21 +49,39 @@ async fn whoami_space_clone_and_teardown() {
         let raw = Raw::new(&site);
         let (status, found) = raw.get(&format!("api/v2/spaces?keys={}", space.key)).await;
         assert_eq!(status, 200, "{found}");
-        assert_eq!(found["results"][0]["key"], json!(space.key), "the checker sees it: {found}");
+        assert_eq!(
+            found["results"][0]["key"],
+            json!(space.key),
+            "the checker sees it: {found}"
+        );
 
         let out = confed(
             &site,
             dir.path(),
-            &["clone", &space.key, "ws", "--credential-store", "sqlite", "--json"],
+            &[
+                "clone",
+                &space.key,
+                "ws",
+                "--credential-store",
+                "sqlite",
+                "--json",
+            ],
         );
         assert_eq!(code(&out), 0, "clone: {}", stderr(&out));
-        let out = confed(&site, &dir.path().join("ws"), &["status", "--fetch", "--json"]);
+        let out = confed(
+            &site,
+            &dir.path().join("ws"),
+            &["status", "--fetch", "--json"],
+        );
         assert_eq!(code(&out), 0, "status: {}", stderr(&out));
         assert_eq!(result(&out)["clean"], json!(true), "{}", result(&out));
         space.key.clone()
     };
 
-    assert!(Raw::new(&site).space_gone(&key).await, "{key} is still there");
+    assert!(
+        Raw::new(&site).space_gone(&key).await,
+        "{key} is still there"
+    );
     report();
 }
 
@@ -83,7 +101,10 @@ async fn a_failing_test_leaves_no_space_behind() {
     assert!(failed.is_err());
     let key = made.into_inner().unwrap();
     assert!(key.starts_with(PREFIX), "{key}");
-    assert!(Raw::new(&site).space_gone(&key).await, "{key} is still there");
+    assert!(
+        Raw::new(&site).space_gone(&key).await,
+        "{key} is still there"
+    );
     report();
 }
 
@@ -98,9 +119,10 @@ async fn init_stores_the_token_from_a_flag_or_the_environment() {
     let space = TestSpace::create(&site, dir.path());
     let lower = space.key.to_lowercase();
 
-    for (name, from_env, key) in
-        [("flag", false, space.key.as_str()), ("env", true, lower.as_str())]
-    {
+    for (name, from_env, key) in [
+        ("flag", false, space.key.as_str()),
+        ("env", true, lower.as_str()),
+    ] {
         let ws = dir.path().join(name);
         std::fs::create_dir(&ws).unwrap();
         let mut args = vec![
@@ -115,35 +137,59 @@ async fn init_stores_the_token_from_a_flag_or_the_environment() {
             "sqlite",
             "--json",
         ];
-        let env: &[(&str, &str)] = if from_env { &[("CONFED_TOKEN", &site.token)] } else { &[] };
+        let env: &[(&str, &str)] = if from_env {
+            &[("CONFED_TOKEN", &site.token)]
+        } else {
+            &[]
+        };
         if !from_env {
             args.extend(["--token", &site.token]);
         }
         let out = confed_bare(&ws, env, &args);
         assert_eq!(code(&out), 0, "init ({name}): {}", stderr(&out));
         let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), stderr(&out));
-        assert!(!said.contains(&site.token), "init ({name}) printed the token");
+        assert!(
+            !said.contains(&site.token),
+            "init ({name}) printed the token"
+        );
         let init = result(&out);
         assert_eq!(init["flavor"], json!("cloud"), "{init}");
         assert_eq!(init["credential_store"], json!("sqlite"), "{init}");
-        assert_eq!(init["space"]["key"], json!(space.key), "the space's own key: {init}");
+        assert_eq!(
+            init["space"]["key"],
+            json!(space.key),
+            "the space's own key: {init}"
+        );
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(ws.join(".session.db")).unwrap().permissions().mode();
+            let mode = std::fs::metadata(ws.join(".session.db"))
+                .unwrap()
+                .permissions()
+                .mode();
             assert_eq!(mode & 0o777, 0o600, ".session.db is the owner's only");
         }
 
         // Stored: nothing in the environment from here on.
         let out = confed_bare(&ws, &[], &["whoami", "--json"]);
-        assert_eq!(code(&out), 0, "whoami from the stored token ({name}): {}", stderr(&out));
+        assert_eq!(
+            code(&out),
+            0,
+            "whoami from the stored token ({name}): {}",
+            stderr(&out)
+        );
         let out = confed_bare(&ws, &[], &["doctor", "--json"]);
-        let checks = result(&out)["checks"].as_array().cloned().unwrap_or_default();
+        let checks = result(&out)["checks"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
         let credentials = checks.iter().find(|c| c["name"] == "credentials").cloned();
         let credentials = credentials.unwrap_or_else(|| panic!("no credentials check: {checks:?}"));
         assert_eq!(credentials["status"], json!("pass"), "{credentials}");
         assert!(
-            credentials["detail"].as_str().is_some_and(|d| d.starts_with("api_token auth")),
+            credentials["detail"]
+                .as_str()
+                .is_some_and(|d| d.starts_with("api_token auth")),
             "the method stored: {credentials}"
         );
     }
@@ -183,15 +229,40 @@ async fn init_refusals_exit_as_documented() {
             3,
             "authentication",
         ),
-        ("a revoked token", wiki, user, "not-a-token", "DOCS", 3, "authentication"),
-        ("no such space", wiki, user, token, "CFTNOSUCH", 6, "CFTNOSUCH"),
+        (
+            "a revoked token",
+            wiki,
+            user,
+            "not-a-token",
+            "DOCS",
+            3,
+            "authentication",
+        ),
+        (
+            "no such space",
+            wiki,
+            user,
+            token,
+            "CFTNOSUCH",
+            6,
+            "CFTNOSUCH",
+        ),
     ];
     for (what, base_url, user, token, space, exit, says) in cases {
         let dir = tempfile::tempdir().unwrap();
         let out = confed_bare(
             dir.path(),
             &[("CONFED_TOKEN", token)],
-            &["init", "--base-url", base_url, "--user", user, "--space", space, "--json"],
+            &[
+                "init",
+                "--base-url",
+                base_url,
+                "--user",
+                user,
+                "--space",
+                space,
+                "--json",
+            ],
         );
         let err = stderr(&out);
         let said = format!("{}{err}", String::from_utf8_lossy(&out.stdout));
@@ -222,7 +293,10 @@ async fn sweep() {
             let kept = key == SCALE_KEY;
             if key.starts_with(PREFIX) && !kept && created.is_some_and(|age| age > SWEEP_AFTER) {
                 let (status, body) = raw.delete(&format!("rest/api/space/{key}")).await;
-                assert!(status < 300 || status == 404, "deleting {key}: {status} {body}");
+                assert!(
+                    status < 300 || status == 404,
+                    "deleting {key}: {status} {body}"
+                );
                 deleted += 1;
             }
         }

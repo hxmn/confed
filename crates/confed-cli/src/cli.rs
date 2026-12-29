@@ -50,7 +50,13 @@ pub struct GlobalArgs {
     /// Space key bound to this directory. `confed instance` commands take
     /// several (repeat it, or separate keys with commas) to limit themselves
     /// to those spaces.
-    #[arg(long, global = true, env = "CONFED_SPACE", value_name = "KEY", value_delimiter = ',')]
+    #[arg(
+        long,
+        global = true,
+        env = "CONFED_SPACE",
+        value_name = "KEY",
+        value_delimiter = ','
+    )]
     pub space: Vec<String>,
 
     /// Skip flavor auto-detection.
@@ -328,7 +334,12 @@ pub struct CloneArgs {
     pub label: Option<String>,
 
     /// With --all: leave this space out. Repeatable, or comma-separated.
-    #[arg(long = "exclude", value_name = "KEY", requires = "all", value_delimiter = ',')]
+    #[arg(
+        long = "exclude",
+        value_name = "KEY",
+        requires = "all",
+        value_delimiter = ','
+    )]
     pub exclude: Vec<String>,
 
     #[command(flatten)]
@@ -1617,7 +1628,11 @@ impl InstanceMvArgs {
     /// sibling, whose place the page takes.
     pub fn destination(&self) -> &str {
         if self.sibling_is_destination() {
-            return self.before.as_deref().or(self.after.as_deref()).unwrap_or_default();
+            return self
+                .before
+                .as_deref()
+                .or(self.after.as_deref())
+                .unwrap_or_default();
         }
         self.pages.last().map(String::as_str).unwrap_or_default()
     }
@@ -1737,9 +1752,10 @@ mod tests {
 
     #[test]
     fn instance_commands_take_several_spaces_and_an_alias() {
-        let cli =
-            Cli::try_parse_from(["confed", "i", "status", "--space", "DOCS,ENG", "--space", "OPS"])
-                .unwrap();
+        let cli = Cli::try_parse_from([
+            "confed", "i", "status", "--space", "DOCS,ENG", "--space", "OPS",
+        ])
+        .unwrap();
         assert_eq!(cli.global.space, ["DOCS", "ENG", "OPS"]);
         assert_eq!(cli.command.name(), "instance");
         let cli = Cli::try_parse_from(["confed", "instance", "mv", "DOCS:a.md", "ENG:", "--root"])
@@ -1752,7 +1768,10 @@ mod tests {
             }
             other => panic!("expected instance mv, got {other:?}"),
         }
-        assert!(Cli::try_parse_from(["confed", "instance", "clone"]).is_err(), "keys or --all");
+        assert!(
+            Cli::try_parse_from(["confed", "instance", "clone"]).is_err(),
+            "keys or --all"
+        );
     }
 
     #[test]
@@ -1766,7 +1785,16 @@ mod tests {
             }
             other => panic!("expected perms list, got {other:?}"),
         }
-        let grant = ["confed", "admin", "perms", "grant", "group:writers", "DOCS:", "--op", "a:b"];
+        let grant = [
+            "confed",
+            "admin",
+            "perms",
+            "grant",
+            "group:writers",
+            "DOCS:",
+            "--op",
+            "a:b",
+        ];
         assert!(Cli::try_parse_from(grant).is_ok());
     }
 
@@ -1774,7 +1802,14 @@ mod tests {
     fn a_group_takes_users_or_another_groups_members() {
         let parse =
             |args: &[&str]| Cli::try_parse_from([&["confed", "admin", "group"], args].concat());
-        assert!(parse(&["create", "writers", "--members-from", "editors", "--dry-run"]).is_ok());
+        assert!(parse(&[
+            "create",
+            "writers",
+            "--members-from",
+            "editors",
+            "--dry-run"
+        ])
+        .is_ok());
         assert!(parse(&["add", "writers", "--members-from", "editors"]).is_ok());
         assert!(parse(&["add", "writers", "alice.ng", "--members-from", "editors"]).is_ok());
         assert!(parse(&["add", "writers"]).is_err(), "somebody to add");
@@ -1787,7 +1822,16 @@ mod tests {
             Cli::try_parse_from([&["confed", "admin", "perms", "copy"], args].concat())
         };
         assert!(parse(&["--from", "DOCS", "--to", "ENG"]).is_ok());
-        let renamed = ["--from", "DOCS", "--to", "ENG", "--subject", "group:a", "--as", "group:b"];
+        let renamed = [
+            "--from",
+            "DOCS",
+            "--to",
+            "ENG",
+            "--subject",
+            "group:a",
+            "--as",
+            "group:b",
+        ];
         assert!(parse(&renamed).is_ok());
         assert!(parse(&["--from", "DOCS"]).is_err(), "a destination");
         assert!(
@@ -1801,7 +1845,13 @@ mod tests {
         let parse = |args: &[&str]| {
             Cli::try_parse_from([&["confed", "instance", "create", "NOTES"], args].concat())
         };
-        let all = ["--permissions-from", "DOCS", "--map", "group:a=group:b", "--create-groups"];
+        let all = [
+            "--permissions-from",
+            "DOCS",
+            "--map",
+            "group:a=group:b",
+            "--create-groups",
+        ];
         match parse(&all).unwrap().command {
             Command::Instance(InstanceCommand::Create(args)) => {
                 assert_eq!(args.permissions_from.as_deref(), Some("DOCS"));
@@ -1810,7 +1860,10 @@ mod tests {
             }
             other => panic!("expected instance create, got {other:?}"),
         }
-        assert!(parse(&["--map", "group:a=group:b"]).is_err(), "from which space?");
+        assert!(
+            parse(&["--map", "group:a=group:b"]).is_err(),
+            "from which space?"
+        );
         assert!(parse(&["--permissions-from", "DOCS", "--create-groups"]).is_err());
     }
 

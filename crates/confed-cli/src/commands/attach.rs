@@ -25,11 +25,21 @@ pub async fn run(ctx: &mut Context, args: &AttachArgs) -> Result<Output> {
     }
 
     if let Some(filename) = &args.remove {
-        return remove(ctx, &page_id, &record.local_path, &sidecar, filename, args.push).await;
+        return remove(
+            ctx,
+            &page_id,
+            &record.local_path,
+            &sidecar,
+            filename,
+            args.push,
+        )
+        .await;
     }
 
     if args.files.is_empty() {
-        return Err(ConfedError::usage("give at least one file to attach, or use --list"));
+        return Err(ConfedError::usage(
+            "give at least one file to attach, or use --list",
+        ));
     }
 
     std::fs::create_dir_all(&sidecar)
@@ -99,7 +109,9 @@ pub async fn run(ctx: &mut Context, args: &AttachArgs) -> Result<Output> {
 async fn list(ctx: &mut Context, page_id: &str, remote: bool) -> Result<Output> {
     let (rows, source) = if remote {
         let client = ctx.build_client()?;
-        let listed = client.list_attachments(&confed_api::PageId::new(page_id)).await?;
+        let listed = client
+            .list_attachments(&confed_api::PageId::new(page_id))
+            .await?;
         let rows = listed
             .iter()
             .map(|a| {
@@ -247,7 +259,9 @@ async fn remove(
                     .dim("Run `confed push --allow-delete` to delete it, or re-run with --push.")
             ),
         )
-        .warn(format!("{filename} is still an attachment on page {page_id}: {needs}")));
+        .warn(format!(
+            "{filename} is still an attachment on page {page_id}: {needs}"
+        )));
     }
 
     let client = ctx.build_client()?;
@@ -288,7 +302,9 @@ async fn remove(
         human,
     );
     if !deleted {
-        output = output.warn(format!("{filename} is still an attachment on page {page_id}"));
+        output = output.warn(format!(
+            "{filename} is still an attachment on page {page_id}"
+        ));
         output.exit = confed_core::error::ExitCode::Partial;
     }
     Ok(output)

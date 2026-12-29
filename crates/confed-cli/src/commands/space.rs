@@ -36,7 +36,12 @@ async fn create(ctx: &mut Context, args: &SpaceCreateArgs) -> Result<Output> {
     checks.refuse_taken()?;
     if !confirmed(
         ctx,
-        &format!("Create space {} ({}) on {}?", new.key, new.name, client.base_url()),
+        &format!(
+            "Create space {} ({}) on {}?",
+            new.key,
+            new.name,
+            client.base_url()
+        ),
     )? {
         return Ok(cancelled());
     }
@@ -45,7 +50,10 @@ async fn create(ctx: &mut Context, args: &SpaceCreateArgs) -> Result<Output> {
     let _ = writeln!(
         human,
         "{}",
-        ctx.style.dim(&format!("`confed clone {}` makes a workspace of it.", space.id.key))
+        ctx.style.dim(&format!(
+            "`confed clone {}` makes a workspace of it.",
+            space.id.key
+        ))
     );
     Ok(Output::new(
         json!({ "action": "create", "dry_run": false, "space": space_json(&space, client.as_ref()) }),
@@ -108,9 +116,15 @@ pub fn validate_key(key: &str, flavor: Flavor) -> Result<()> {
             "it is {} characters, and Confluence {flavor_name} takes at most {MAX_KEY_LEN}",
             key.len()
         ))
-    } else if !key.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()) {
+    } else if !key
+        .chars()
+        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+    {
         let upper = key.to_ascii_uppercase();
-        if upper.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()) {
+        if upper
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+        {
             Some(format!("it is not uppercase; did you mean {upper}?"))
         } else {
             Some("it has characters other than letters A-Z and digits".to_string())
@@ -201,8 +215,15 @@ pub async fn check(client: &dyn ConfluenceClient, new: &NewSpace, dry_run: bool)
     if taken_by.is_none() {
         validate_key(&new.key, client.flavor())?;
     }
-    let permission = if dry_run { Some(client.probe_create_space().await?) } else { None };
-    Ok(Checks { taken_by, permission })
+    let permission = if dry_run {
+        Some(client.probe_create_space().await?)
+    } else {
+        None
+    };
+    Ok(Checks {
+        taken_by,
+        permission,
+    })
 }
 
 // ------------------------------------------------------------- reporting ---

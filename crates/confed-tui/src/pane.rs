@@ -28,7 +28,10 @@ pub struct Line {
 
 impl Line {
     pub fn new(kind: LineKind, text: impl Into<String>) -> Self {
-        Self { kind, text: text.into() }
+        Self {
+            kind,
+            text: text.into(),
+        }
     }
 }
 
@@ -105,7 +108,10 @@ pub fn diff(ws: &Workspace, page_id: &str, path: &str, side: DiffSide) -> Vec<Li
 
 fn build_diff(ws: &Workspace, page_id: &str, path: &str, side: DiffSide) -> Result<Vec<Line>> {
     let Some(record) = ws.state().get_page(page_id)? else {
-        return Ok(vec![Line::new(LineKind::Warn, "No base version yet — run `confed fetch`.")]);
+        return Ok(vec![Line::new(
+            LineKind::Warn,
+            "No base version yet — run `confed fetch`.",
+        )]);
     };
 
     // The same context the file on disk was rendered with, so the diff shows
@@ -125,8 +131,9 @@ fn build_diff(ws: &Workspace, page_id: &str, path: &str, side: DiffSide) -> Resu
 
     let left = confed_core::sync::comparable_markdown(&storage, &options)?;
     let content = std::fs::read_to_string(ws.absolute(path)).unwrap_or_default();
-    let right =
-        confed_core::frontmatter::parse(&content, path).map(|file| file.body).unwrap_or(content);
+    let right = confed_core::frontmatter::parse(&content, path)
+        .map(|file| file.body)
+        .unwrap_or(content);
 
     Ok(unified(&left, &right))
 }
@@ -137,12 +144,20 @@ pub fn unified(left: &str, right: &str) -> Vec<Line> {
     let mut lines = Vec::new();
 
     for group in diff.grouped_ops(3) {
-        let (Some(first), Some(last)) = (group.first(), group.last()) else { continue };
+        let (Some(first), Some(last)) = (group.first(), group.last()) else {
+            continue;
+        };
         let old = first.old_range().start..last.old_range().end;
         let new = first.new_range().start..last.new_range().end;
         lines.push(Line::new(
             LineKind::Hunk,
-            format!("@@ -{},{} +{},{} @@", old.start + 1, old.len(), new.start + 1, new.len()),
+            format!(
+                "@@ -{},{} +{},{} @@",
+                old.start + 1,
+                old.len(),
+                new.start + 1,
+                new.len()
+            ),
         ));
         for op in &group {
             for change in diff.iter_changes(op) {
@@ -208,6 +223,10 @@ mod tests {
         let started = std::time::Instant::now();
         let lines = render_markdown(&big);
         assert_eq!(lines.len(), 10_000);
-        assert!(started.elapsed().as_millis() < 500, "took {:?}", started.elapsed());
+        assert!(
+            started.elapsed().as_millis() < 500,
+            "took {:?}",
+            started.elapsed()
+        );
     }
 }

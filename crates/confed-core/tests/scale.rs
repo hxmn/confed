@@ -21,8 +21,9 @@ fn status_on_five_thousand_pages() {
     let ws = Workspace::create(dir.path()).unwrap();
     ws.state().set_meta("space_key", "DOCS").unwrap();
     // A page body of a realistic size: about 8 KB of storage.
-    let body: String =
-        (0..120).map(|i| format!("<p>Paragraph {i} of the page, a line of text.</p>")).collect();
+    let body: String = (0..120)
+        .map(|i| format!("<p>Paragraph {i} of the page, a line of text.</p>"))
+        .collect();
 
     ws.state()
         .atomically(|state| {
@@ -96,8 +97,16 @@ fn status_on_five_thousand_pages() {
         .unwrap();
 
     let started = Instant::now();
-    let (base, remote) = (ws.state().all_pages().unwrap(), ws.state().all_remote().unwrap());
-    println!("reading the state ({} + {} rows): {:?}", base.len(), remote.len(), started.elapsed());
+    let (base, remote) = (
+        ws.state().all_pages().unwrap(),
+        ws.state().all_remote().unwrap(),
+    );
+    println!(
+        "reading the state ({} + {} rows): {:?}",
+        base.len(),
+        remote.len(),
+        started.elapsed()
+    );
     let started = Instant::now();
     let (files, _) = worktree::read_working_files(&ws).unwrap();
     println!("reading {} files: {:?}", files.len(), started.elapsed());

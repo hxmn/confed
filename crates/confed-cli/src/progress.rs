@@ -108,7 +108,9 @@ fn truncate(line: &str, width: usize) -> String {
 }
 
 fn terminal_width() -> usize {
-    crossterm::terminal::size().map(|(cols, _)| cols as usize).unwrap_or(80)
+    crossterm::terminal::size()
+        .map(|(cols, _)| cols as usize)
+        .unwrap_or(80)
 }
 
 impl Progress for TerminalProgress {
@@ -117,7 +119,8 @@ impl Progress for TerminalProgress {
         self.last_detail.lock().expect("progress poisoned").clear();
         self.done.store(0, Ordering::Relaxed);
         self.total.store(total.unwrap_or(0), Ordering::Relaxed);
-        self.has_total.store(usize::from(total.is_some()), Ordering::Relaxed);
+        self.has_total
+            .store(usize::from(total.is_some()), Ordering::Relaxed);
         self.draw(true);
     }
 
@@ -157,7 +160,11 @@ const JSONL_INTERVAL: Duration = Duration::from_secs(1);
 
 impl JsonlProgress {
     pub fn new(space: Option<String>) -> Self {
-        Self { space, started: Instant::now(), current: Mutex::new(None) }
+        Self {
+            space,
+            started: Instant::now(),
+            current: Mutex::new(None),
+        }
     }
 
     fn line(&self, mut event: serde_json::Value) {
@@ -197,7 +204,9 @@ impl Progress for JsonlProgress {
 
     fn item(&self, detail: &str) {
         let mut current = self.current.lock().expect("progress poisoned");
-        let Some(stage) = current.as_mut() else { return };
+        let Some(stage) = current.as_mut() else {
+            return;
+        };
         stage.done += 1;
         if stage.last_line.elapsed() < JSONL_INTERVAL {
             return;
@@ -233,10 +242,19 @@ mod tests {
     fn progress_is_shown_only_when_someone_is_watching() {
         // stderr is not a terminal under `cargo test`, so every case is false —
         // which is itself the property that matters for CI logs.
-        assert!(!TerminalProgress::should_show(true, false, false), "--silent");
-        assert!(!TerminalProgress::should_show(false, true, false), "--quiet");
+        assert!(
+            !TerminalProgress::should_show(true, false, false),
+            "--silent"
+        );
+        assert!(
+            !TerminalProgress::should_show(false, true, false),
+            "--quiet"
+        );
         assert!(!TerminalProgress::should_show(false, false, true), "--json");
-        assert!(!TerminalProgress::should_show(false, false, false), "redirected stderr");
+        assert!(
+            !TerminalProgress::should_show(false, false, false),
+            "redirected stderr"
+        );
     }
 
     #[test]
@@ -245,7 +263,10 @@ mod tests {
         progress.stage("Writing", Some(2));
         progress.item("One.md");
         progress.item("Two.md");
-        assert_eq!(progress.current.lock().unwrap().as_ref().map(|s| s.done), Some(2));
+        assert_eq!(
+            progress.current.lock().unwrap().as_ref().map(|s| s.done),
+            Some(2)
+        );
         progress.finish();
         assert!(progress.current.lock().unwrap().is_none());
     }
@@ -255,7 +276,11 @@ mod tests {
         assert_eq!(truncate("short", 20), "short");
         assert_eq!(truncate("exactly ten", 11), "exactly ten");
         assert_eq!(truncate("a much longer line than fits", 10), "a much lo…");
-        assert_eq!(truncate("anything", 0), "anything", "an unknown width does not truncate");
+        assert_eq!(
+            truncate("anything", 0),
+            "anything",
+            "an unknown width does not truncate"
+        );
     }
 
     #[test]
@@ -277,8 +302,14 @@ mod tests {
 
     #[test]
     fn a_stage_with_no_known_total_shows_a_bare_count() {
-        assert_eq!(render_line("Listing pages", 0, None, "", 80), "Listing pages 0");
-        assert_eq!(render_line("Listing pages", 5, None, "", 80), "Listing pages 5");
+        assert_eq!(
+            render_line("Listing pages", 0, None, "", 80),
+            "Listing pages 0"
+        );
+        assert_eq!(
+            render_line("Listing pages", 5, None, "", 80),
+            "Listing pages 5"
+        );
     }
 
     #[test]

@@ -28,7 +28,8 @@ pub fn run(ctx: &mut Context, args: &NewArgs) -> Result<Output> {
     let parent = file.frontmatter.parent_id.clone();
     let human = format!(
         "Created {path}\n{}\n",
-        ctx.style.dim("It will be created on the server by the next `confed push`.")
+        ctx.style
+            .dim("It will be created on the server by the next `confed push`.")
     );
     Ok(Output::new(
         json!({
@@ -46,13 +47,22 @@ pub async fn run_and_push(ctx: &mut Context, args: &NewArgs) -> Result<Output> {
         return Ok(created);
     }
 
-    let path = created.result["created_file"].as_str().unwrap_or_default().to_string();
+    let path = created.result["created_file"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
     let client = ctx.build_client()?;
     let engine = ctx.engine(client)?;
     let ws = ctx.workspace_mut()?;
     let _lock = ws.lock()?;
     let outcome = engine
-        .push(ws, &confed_core::sync::PushOptions { scope: vec![path], ..Default::default() })
+        .push(
+            ws,
+            &confed_core::sync::PushOptions {
+                scope: vec![path],
+                ..Default::default()
+            },
+        )
         .await?;
 
     let human = format!(
@@ -93,7 +103,10 @@ fn scaffold(ctx: &Context, args: &NewArgs) -> Result<(String, MarkdownFile)> {
 
     // A page inside `A/B/` is a child of the page at `A/B.md`.
     let parent_id = match &dir {
-        Some(dir) => ws.state().get_page_by_path(&format!("{dir}.md"))?.map(|p| p.page_id),
+        Some(dir) => ws
+            .state()
+            .get_page_by_path(&format!("{dir}.md"))?
+            .map(|p| p.page_id),
         None => None,
     };
 
@@ -140,7 +153,13 @@ mod tests {
     }
 
     fn args(path: &str) -> NewArgs {
-        NewArgs { path: path.into(), title: None, labels: vec![], template: None, push: false }
+        NewArgs {
+            path: path.into(),
+            title: None,
+            labels: vec![],
+            template: None,
+            push: false,
+        }
     }
 
     #[test]
@@ -152,7 +171,11 @@ mod tests {
         assert_eq!(path, "Runbooks/Database Failover.md");
         assert_eq!(file.frontmatter.title, "Database Failover");
         assert!(file.frontmatter.is_new());
-        assert!(!file.body.contains("# "), "no heading repeats the title: {:?}", file.body);
+        assert!(
+            !file.body.contains("# "),
+            "no heading repeats the title: {:?}",
+            file.body
+        );
     }
 
     #[test]
@@ -174,7 +197,10 @@ mod tests {
         let ctx = context(dir.path());
         let (path, file) = scaffold(&ctx, &args("Q3/Q4: Plan?")).unwrap();
         assert_eq!(path, "Q3/Q4- Plan-.md");
-        assert_eq!(file.frontmatter.title, "Q4: Plan?", "the title keeps the real characters");
+        assert_eq!(
+            file.frontmatter.title, "Q4: Plan?",
+            "the title keeps the real characters"
+        );
     }
 
     #[test]

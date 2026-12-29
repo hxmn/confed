@@ -96,15 +96,25 @@ fn parse(source: &str) -> Vec<Release> {
 fn finish(version: String, date: Option<String>, body: &[&str]) -> Release {
     // The comparison links Keep a Changelog collects at the bottom of the file
     // land inside the last section; they are markup, not release notes.
-    let notes: Vec<&str> = body.iter().copied().filter(|l| !is_link_definition(l)).collect();
-    Release { version, date, notes: notes.join("\n").trim().to_string() }
+    let notes: Vec<&str> = body
+        .iter()
+        .copied()
+        .filter(|l| !is_link_definition(l))
+        .collect();
+    Release {
+        version,
+        date,
+        notes: notes.join("\n").trim().to_string(),
+    }
 }
 
 /// A trailing `[0.1.0]: https://…` reference definition.
 fn is_link_definition(line: &str) -> bool {
     let line = line.trim_start();
     line.starts_with('[')
-        && line.split_once("]: ").is_some_and(|(_, target)| !target.trim().is_empty())
+        && line
+            .split_once("]: ")
+            .is_some_and(|(_, target)| !target.trim().is_empty())
 }
 
 /// `[0.1.0] - 2026-08-30`, `[Unreleased]`, or the same without the brackets.
@@ -122,7 +132,10 @@ fn parse_heading(heading: &str) -> Option<(String, Option<String>)> {
     }
 
     let date = tail.trim().trim_start_matches('-').trim();
-    Some((version.to_string(), (!date.is_empty()).then(|| date.to_string())))
+    Some((
+        version.to_string(),
+        (!date.is_empty()).then(|| date.to_string()),
+    ))
 }
 
 /// Enough of semver to order releases: pre-release and build metadata are
@@ -150,7 +163,9 @@ mod tests {
     #[test]
     fn the_packaged_changelog_is_the_repository_changelog() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../CHANGELOG.md");
-        let Ok(repository) = std::fs::read_to_string(&root) else { return };
+        let Ok(repository) = std::fs::read_to_string(&root) else {
+            return;
+        };
         assert!(
             repository == SOURCE,
             "crates/confed-cli/CHANGELOG.md is out of date: `cp CHANGELOG.md crates/confed-cli/` \
@@ -193,7 +208,10 @@ Not a release.
 
     #[test]
     fn a_section_carries_its_date_and_body_without_the_heading() {
-        let release = parse(SAMPLE).into_iter().find(|r| r.version == "0.2.0").unwrap();
+        let release = parse(SAMPLE)
+            .into_iter()
+            .find(|r| r.version == "0.2.0")
+            .unwrap();
         assert_eq!(release.date.as_deref(), Some("2026-09-01"));
         assert_eq!(release.notes, "### Added\n\n- A thing.");
 
@@ -202,7 +220,10 @@ Not a release.
         assert!(unreleased.notes.is_empty(), "an empty section has no notes");
 
         let oldest = parse(SAMPLE).into_iter().last().unwrap();
-        assert_eq!(oldest.notes, "### Added\n\n- The first thing.", "link definitions are markup");
+        assert_eq!(
+            oldest.notes, "### Added\n\n- The first thing.",
+            "link definitions are markup"
+        );
     }
 
     #[test]
@@ -216,12 +237,17 @@ Not a release.
 
     #[test]
     fn since_returns_what_an_upgrade_brought() {
-        let newer: Vec<String> =
-            newer_than(parse(SAMPLE), "0.1.0").into_iter().map(|r| r.version).collect();
+        let newer: Vec<String> = newer_than(parse(SAMPLE), "0.1.0")
+            .into_iter()
+            .map(|r| r.version)
+            .collect();
         // The empty Unreleased section is not news.
         assert_eq!(newer, ["0.2.0"]);
 
-        assert!(newer_than(parse(SAMPLE), "0.2.0").is_empty(), "nothing follows the newest entry");
+        assert!(
+            newer_than(parse(SAMPLE), "0.2.0").is_empty(),
+            "nothing follows the newest entry"
+        );
     }
 
     #[test]
@@ -242,13 +268,19 @@ Not a release.
             !release.notes.is_empty(),
             "the changelog section for {VERSION} is empty; describe the release"
         );
-        assert!(release.date.is_some(), "the {VERSION} section needs a release date");
+        assert!(
+            release.date.is_some(),
+            "the {VERSION} section needs a release date"
+        );
     }
 
     #[test]
     fn no_released_section_claims_to_be_newer_than_this_build() {
-        let newer: Vec<String> =
-            since(VERSION).into_iter().filter(|r| !r.is_unreleased()).map(|r| r.version).collect();
+        let newer: Vec<String> = since(VERSION)
+            .into_iter()
+            .filter(|r| !r.is_unreleased())
+            .map(|r| r.version)
+            .collect();
         assert!(
             newer.is_empty(),
             "CHANGELOG.md documents {newer:?} but Cargo.toml still says {VERSION}"

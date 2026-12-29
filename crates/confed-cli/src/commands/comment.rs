@@ -17,11 +17,19 @@ use std::fmt::Write;
 
 pub async fn run(ctx: &mut Context, command: &CommentCommand) -> Result<Output> {
     match command {
-        CommentCommand::List { page, unresolved, inline, refresh } => {
+        CommentCommand::List {
+            page,
+            unresolved,
+            inline,
+            refresh,
+        } => {
             match ctx.resolve_page(page) {
                 Ok(page_id) => {
-                    let refreshed =
-                        if *refresh { Some(refresh_now(ctx, &page_id).await?) } else { None };
+                    let refreshed = if *refresh {
+                        Some(refresh_now(ctx, &page_id).await?)
+                    } else {
+                        None
+                    };
                     list(ctx, page, *unresolved, *inline, refreshed)
                 }
                 // Not in the workspace — removed with `confed rm`, or never
@@ -33,21 +41,46 @@ pub async fn run(ctx: &mut Context, command: &CommentCommand) -> Result<Output> 
                 Err(e) => Err(e),
             }
         }
-        CommentCommand::Add { page, body, anchor, occurrence, sidecar, push } => {
-            let placement = AnchorPlacement { occurrence: *occurrence, sidecar: *sidecar };
-            add(ctx, page, body.as_deref(), anchor.as_deref(), placement, None, *push).await
+        CommentCommand::Add {
+            page,
+            body,
+            anchor,
+            occurrence,
+            sidecar,
+            push,
+        } => {
+            let placement = AnchorPlacement {
+                occurrence: *occurrence,
+                sidecar: *sidecar,
+            };
+            add(
+                ctx,
+                page,
+                body.as_deref(),
+                anchor.as_deref(),
+                placement,
+                None,
+                *push,
+            )
+            .await
         }
-        CommentCommand::Reply { comment_ids, body, push } => {
-            reply(ctx, comment_ids, body, *push).await
-        }
-        CommentCommand::Resolve { comment_ids, all, push } => {
-            resolve(ctx, comment_ids, all.as_deref(), *push).await
-        }
+        CommentCommand::Reply {
+            comment_ids,
+            body,
+            push,
+        } => reply(ctx, comment_ids, body, *push).await,
+        CommentCommand::Resolve {
+            comment_ids,
+            all,
+            push,
+        } => resolve(ctx, comment_ids, all.as_deref(), *push).await,
         CommentCommand::Edit { comment_id, body } => edit_comment(ctx, comment_id, body).await,
         CommentCommand::Rm { comment_ids } => remove(ctx, comment_ids).await,
-        CommentCommand::PruneMarkers { page, dry_run, message } => {
-            prune_markers(ctx, page, *dry_run, message.clone()).await
-        }
+        CommentCommand::PruneMarkers {
+            page,
+            dry_run,
+            message,
+        } => prune_markers(ctx, page, *dry_run, message.clone()).await,
     }
 }
 
@@ -74,9 +107,14 @@ async fn prune_markers(
     } else if dry_run {
         human.push_str("Dry run — nothing was changed.\n");
     }
-    let markers: Vec<serde_json::Value> =
-        pruned.iter().map(|(r, text)| json!({ "ref": r, "text": text })).collect();
-    Ok(Output::new(json!({ "page_id": page_id, "dry_run": dry_run, "removed": markers }), human))
+    let markers: Vec<serde_json::Value> = pruned
+        .iter()
+        .map(|(r, text)| json!({ "ref": r, "text": text }))
+        .collect();
+    Ok(Output::new(
+        json!({ "page_id": page_id, "dry_run": dry_run, "removed": markers }),
+        human,
+    ))
 }
 
 /// Push the comment work of `pages` now — nothing else: no page edits, no
@@ -90,7 +128,12 @@ async fn push_now(ctx: &mut Context, pages: Vec<String>) -> Result<confed_core::
 }
 
 fn comment_push(pages: Vec<String>) -> PushOptions {
-    PushOptions { scope: pages, with_comments: true, comments_only: true, ..Default::default() }
+    PushOptions {
+        scope: pages,
+        with_comments: true,
+        comments_only: true,
+        ..Default::default()
+    }
 }
 
 /// Read one page's comments from the server now, whatever the last fetch saw,
@@ -134,7 +177,10 @@ async fn reply(ctx: &mut Context, ids: &[String], body: &str, push: bool) -> Res
         let path = sidecar_path(ctx, &page_id)?;
         let existing = std::fs::read_to_string(&path).unwrap_or_default();
         let mut sidecar = if existing.is_empty() {
-            comments::Sidecar { page_id: page_id.clone(), ..Default::default() }
+            comments::Sidecar {
+                page_id: page_id.clone(),
+                ..Default::default()
+            }
         } else {
             comments::parse(&existing)?
         };
@@ -154,8 +200,10 @@ async fn reply(ctx: &mut Context, ids: &[String], body: &str, push: bool) -> Res
     let mut result = json!({ "queued": queued, "draft": !push });
     let mut failed = Vec::new();
     let human = if push {
-        let pages: Vec<String> =
-            queued.iter().filter_map(|q| q["page_id"].as_str().map(str::to_string)).collect();
+        let pages: Vec<String> = queued
+            .iter()
+            .filter_map(|q| q["page_id"].as_str().map(str::to_string))
+            .collect();
         let outcome = push_now(ctx, pages).await?;
         failed = outcome.failed.clone();
         // `push`, as `add --push` names it; `result` is the old name, kept
@@ -168,15 +216,22 @@ async fn reply(ctx: &mut Context, ids: &[String], body: &str, push: bool) -> Res
         let mut asked: Vec<(String, String)> = queued
             .iter()
             .filter_map(|q| {
-                Some((q["page_id"].as_str()?.to_string(), q["reply_to"].as_str()?.to_string()))
+                Some((
+                    q["page_id"].as_str()?.to_string(),
+                    q["reply_to"].as_str()?.to_string(),
+                ))
             })
             .collect();
         let mut posted = Vec::new();
         let mut human = String::new();
         for reply in &outcome.replies_added {
-            let Some(page_id) = asked.first().map(|(p, _)| p.clone()) else { break };
+            let Some(page_id) = asked.first().map(|(p, _)| p.clone()) else {
+                break;
+            };
             let records = ctx.workspace()?.state().page_comments(&page_id)?;
-            let Some(r) = records.iter().find(|r| &r.comment_id == reply) else { continue };
+            let Some(r) = records.iter().find(|r| &r.comment_id == reply) else {
+                continue;
+            };
             let parent = r.parent_comment_id.clone().unwrap_or_default();
             let root_of = |id: &str| {
                 let mut current = id.to_string();
@@ -189,13 +244,17 @@ async fn reply(ctx: &mut Context, ids: &[String], body: &str, push: bool) -> Res
                 }
                 current
             };
-            let index =
-                asked.iter().position(|(_, a)| *a == parent || root_of(a) == parent).unwrap_or(0);
+            let index = asked
+                .iter()
+                .position(|(_, a)| *a == parent || root_of(a) == parent)
+                .unwrap_or(0);
             let (_, requested) = asked.remove(index);
             let _ = write!(human, "  reply    {} on {parent}", r.comment_id);
             if requested != parent {
-                let _ =
-                    write!(human, " (asked for {requested}; an inline thread is one level deep)");
+                let _ = write!(
+                    human,
+                    " (asked for {requested}; an inline thread is one level deep)"
+                );
             }
             human.push('\n');
             posted.push(json!({
@@ -233,7 +292,10 @@ async fn edit_comment(ctx: &mut Context, id: &str, body: &str) -> Result<Output>
     let ws = ctx.workspace_mut()?;
     let _lock = ws.lock()?;
     engine.edit_comment(ws, id, body).await?;
-    Ok(Output::new(json!({ "comment_id": id, "edited": true }), format!("Edited {id}.\n")))
+    Ok(Output::new(
+        json!({ "comment_id": id, "edited": true }),
+        format!("Edited {id}.\n"),
+    ))
 }
 
 /// Delete posted comments on the server right away.
@@ -277,8 +339,10 @@ async fn remove(ctx: &mut Context, ids: &[String]) -> Result<Output> {
             }
         }
     }
-    let mut human =
-        format!("Deleted {}", crate::output::plural(deleted.len(), "comment", "comments"));
+    let mut human = format!(
+        "Deleted {}",
+        crate::output::plural(deleted.len(), "comment", "comments")
+    );
     if !replies.is_empty() {
         human.push_str(&format!(
             " and {}",
@@ -288,8 +352,11 @@ async fn remove(ctx: &mut Context, ids: &[String]) -> Result<Output> {
     human.push_str(".\n");
     let failures = failed.len();
     let deleted_any = !deleted.is_empty();
-    let mut output = Output::new(json!({ "deleted": deleted, "replies_deleted": replies }), human)
-        .with_errors(failed);
+    let mut output = Output::new(
+        json!({ "deleted": deleted, "replies_deleted": replies }),
+        human,
+    )
+    .with_errors(failed);
     // Some deleted and some not is partial (8); none deleted is the failure's own.
     if failures > 0 {
         output.exit = match (deleted_any, first_exit) {
@@ -306,7 +373,9 @@ fn sidecar_path(ctx: &Context, page_id: &str) -> Result<std::path::PathBuf> {
         .state()
         .get_page(page_id)?
         .ok_or_else(|| ConfedError::NotFound(format!("no page {page_id}")))?;
-    Ok(ws.absolute(&paths::sidecar_for(&record.local_path)).join(comments::COMMENTS_FILENAME))
+    Ok(ws
+        .absolute(&paths::sidecar_for(&record.local_path))
+        .join(comments::COMMENTS_FILENAME))
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -337,7 +406,10 @@ async fn list_live(
     inline_only: bool,
 ) -> Result<Output> {
     let client = ctx.build_client()?;
-    let comments = match client.list_comments(&confed_api::PageId::new(page_id)).await {
+    let comments = match client
+        .list_comments(&confed_api::PageId::new(page_id))
+        .await
+    {
         Ok(c) => c,
         Err(confed_api::ApiError::NotFound(_)) => {
             return Err(ConfedError::NotFound(format!(
@@ -366,13 +438,21 @@ async fn list_live(
         }
         let body = confed_converter::storage_fragment_to_markdown(&c.body_storage)
             .unwrap_or_else(|_| c.body_storage.clone());
-        let indent = if c.parent_comment_id.is_some() { "    " } else { "" };
+        let indent = if c.parent_comment_id.is_some() {
+            "    "
+        } else {
+            ""
+        };
         let _ = writeln!(
             human,
             "{indent}{} {} {}",
             ctx.style.bold(c.author.as_deref().unwrap_or("unknown")),
             ctx.style.dim(c.created_at.as_deref().unwrap_or_default()),
-            if resolved { ctx.style.green("(resolved)") } else { String::new() }
+            if resolved {
+                ctx.style.green("(resolved)")
+            } else {
+                String::new()
+            }
         );
         for line in body.trim().lines() {
             let _ = writeln!(human, "{indent}  {line}");
@@ -394,10 +474,13 @@ async fn list_live(
     if entries.is_empty() {
         human.push_str("No comments.\n");
     }
-    Ok(Output::new(json!({ "page_id": page_id, "source": "server", "comments": entries }), human)
-        .warn(format!(
-            "page {page_id} is not in this workspace; these comments were read from the server"
-        )))
+    Ok(Output::new(
+        json!({ "page_id": page_id, "source": "server", "comments": entries }),
+        human,
+    )
+    .warn(format!(
+        "page {page_id} is not in this workspace; these comments were read from the server"
+    )))
 }
 
 /// `refreshed` is whether the comments had changed, when they were just read
@@ -417,13 +500,17 @@ fn list(
         Some(_) => Some(confed_core::state::now()),
         None => ctx.workspace()?.state().get_meta(COMMENTS_CHECKED_AT_KEY)?,
     };
-    let marks = page_file(ctx, &page_id).map(|(_, _, f)| f.marks).unwrap_or_default();
+    let marks = page_file(ctx, &page_id)
+        .map(|(_, _, f)| f.marks)
+        .unwrap_or_default();
 
     // A reply has no status of its own: it is as resolved as its thread.
     let thread_resolved = |record: &confed_core::state::CommentRecord| {
         let mut current = record;
         for _ in 0..records.len() {
-            let Some(parent) = current.parent_comment_id.as_deref() else { break };
+            let Some(parent) = current.parent_comment_id.as_deref() else {
+                break;
+            };
             match records.iter().find(|r| r.comment_id == parent) {
                 Some(p) => current = p,
                 None => break,
@@ -449,13 +536,23 @@ fn list(
             .filter(|_| record.parent_comment_id.is_none())
             .and_then(|a| serde_json::from_str(a).ok());
 
-        let indent = if record.parent_comment_id.is_some() { "    " } else { "" };
+        let indent = if record.parent_comment_id.is_some() {
+            "    "
+        } else {
+            ""
+        };
         let _ = writeln!(
             human,
             "{indent}{} {} {}",
-            ctx.style.bold(&record.author.clone().unwrap_or_else(|| "unknown".into())),
-            ctx.style.dim(&record.created_at.clone().unwrap_or_default()),
-            if resolved { ctx.style.green("(resolved)") } else { String::new() }
+            ctx.style
+                .bold(&record.author.clone().unwrap_or_else(|| "unknown".into())),
+            ctx.style
+                .dim(&record.created_at.clone().unwrap_or_default()),
+            if resolved {
+                ctx.style.green("(resolved)")
+            } else {
+                String::new()
+            }
         );
         let mark = marks
             .iter()
@@ -466,11 +563,13 @@ fn list(
                 "{indent}  {} {}{}",
                 ctx.style.dim("on:"),
                 if anchor.orphaned {
-                    ctx.style.yellow(&format!("\"{}\" (anchor text is gone)", anchor.text))
+                    ctx.style
+                        .yellow(&format!("\"{}\" (anchor text is gone)", anchor.text))
                 } else {
                     format!("\"{}\"", anchor.text)
                 },
-                mark.map(|m| ctx.style.dim(&format!("  L{}", m.line))).unwrap_or_default()
+                mark.map(|m| ctx.style.dim(&format!("  L{}", m.line)))
+                    .unwrap_or_default()
             );
         }
         for line in record.body_markdown.lines() {
@@ -513,8 +612,10 @@ fn list(
             let _ = writeln!(human, "  {} on \"{text}\"", ctx.style.dim(r));
         }
     }
-    let orphan_markers: Vec<serde_json::Value> =
-        orphans.iter().map(|(r, text)| json!({ "ref": r, "text": text })).collect();
+    let orphan_markers: Vec<serde_json::Value> = orphans
+        .iter()
+        .map(|(r, text)| json!({ "ref": r, "text": text }))
+        .collect();
 
     let as_of = match (refreshed, &checked_at) {
         (Some(true), _) => "Read from the server just now; comments.md was updated.".to_string(),
@@ -542,7 +643,11 @@ fn list(
     let output = Output::new(result, human);
     // Comments are read from the local copy; say so when the page itself is
     // gone from the server.
-    let gone = ctx.workspace()?.state().get_remote(&page_id)?.is_some_and(|r| r.deleted);
+    let gone = ctx
+        .workspace()?
+        .state()
+        .get_remote(&page_id)?
+        .is_some_and(|r| r.deleted);
     Ok(if gone {
         output.warn(format!(
             "page {page_id} was deleted on the server (as of the last fetch); these are the \
@@ -568,7 +673,10 @@ async fn add(
         Some(text) => text.to_string(),
         None if ctx.is_interactive() => crate::prompt::read_line("Comment: ")?,
         None => {
-            return Err(ConfedError::usage_with_hint("no comment body", "pass -m \"your comment\""))
+            return Err(ConfedError::usage_with_hint(
+                "no comment body",
+                "pass -m \"your comment\"",
+            ))
         }
     };
     if body.trim().is_empty() {
@@ -581,7 +689,12 @@ async fn add(
     // anchor fails before anything is written or sent.
     let mut selection = None;
     if let Some(anchor_text) = anchor {
-        selection = Some(check_anchor(ctx, &page_id, anchor_text, placement.occurrence)?);
+        selection = Some(check_anchor(
+            ctx,
+            &page_id,
+            anchor_text,
+            placement.occurrence,
+        )?);
         let (flavor, caps) = ctx.capabilities()?;
         if !caps.inline_comment_create {
             return Err(ConfedError::Unsupported(format!(
@@ -600,14 +713,18 @@ async fn add(
             );
         }
         if let Some((path, line)) = body_draft {
-            let mut human =
-                format!("Added a draft inline comment at line {line} of {}\n", path.display());
+            let mut human = format!(
+                "Added a draft inline comment at line {line} of {}\n",
+                path.display()
+            );
             let mut result = json!({ "page_id": page_id, "draft": true, "body": body, "anchor": anchor_text, "line": line, "written_to": "body" });
             if push {
                 let engine = ctx.engine(ctx.build_client()?)?;
                 let ws = ctx.workspace_mut()?;
                 let _lock = ws.lock()?;
-                let outcome = engine.push(ws, &comment_push(vec![page_id.clone()])).await?;
+                let outcome = engine
+                    .push(ws, &comment_push(vec![page_id.clone()]))
+                    .await?;
                 human = format!("Posted {} comment(s).\n", outcome.comments_added.len());
                 result["posted"] = json!(outcome.comments_added);
                 result["comments"] = posted_details(ctx, &page_id, &outcome.comments_added)?;
@@ -622,14 +739,21 @@ async fn add(
     let path = sidecar_path(ctx, &page_id)?;
     let existing = std::fs::read_to_string(&path).unwrap_or_default();
     let mut sidecar = if existing.is_empty() {
-        comments::Sidecar { page_id: page_id.clone(), ..Default::default() }
+        comments::Sidecar {
+            page_id: page_id.clone(),
+            ..Default::default()
+        }
     } else {
         comments::parse(&existing)?
     };
 
     sidecar.comments.push(SidecarComment {
         id: None,
-        kind: if anchor.is_some() { SidecarKind::Inline } else { SidecarKind::Footer },
+        kind: if anchor.is_some() {
+            SidecarKind::Inline
+        } else {
+            SidecarKind::Footer
+        },
         reply_to,
         author: None,
         date: None,
@@ -664,7 +788,9 @@ async fn add(
         let engine = ctx.engine(client)?;
         let ws = ctx.workspace_mut()?;
         let _lock = ws.lock()?;
-        let outcome = engine.push(ws, &comment_push(vec![page_id.clone()])).await?;
+        let outcome = engine
+            .push(ws, &comment_push(vec![page_id.clone()]))
+            .await?;
         human = format!("Posted {} comment(s).\n", outcome.comments_added.len());
         result["posted"] = json!(outcome.comments_added);
         result["comments"] = posted_details(ctx, &page_id, &outcome.comments_added)?;
@@ -781,8 +907,12 @@ fn write_sidecar(ctx: &Context, page_id: &str, sidecar: &comments::Sidecar) -> R
         .get_page(page_id)?
         .ok_or_else(|| ConfedError::NotFound(format!("no page {page_id}")))?;
     let records = ws.state().page_comments(page_id)?;
-    let drafts: Vec<SidecarComment> =
-        sidecar.comments.iter().filter(|c| c.is_draft()).cloned().collect();
+    let drafts: Vec<SidecarComment> = sidecar
+        .comments
+        .iter()
+        .filter(|c| c.is_draft())
+        .cloned()
+        .collect();
 
     let path = sidecar_path(ctx, page_id)?;
     if let Some(parent) = path.parent() {
@@ -816,7 +946,9 @@ fn body_draft(
         return Ok(None);
     }
     let (path, original, mut file) = page_file(ctx, page_id)?;
-    let Ok((start, end)) = locate_anchor(&file, anchor, occurrence) else { return Ok(None) };
+    let Ok((start, end)) = locate_anchor(&file, anchor, occurrence) else {
+        return Ok(None);
+    };
     let before = file.drafts().count();
     let line = file.body[..start].matches('\n').count() + 1;
     file.marks.push(confed_converter::Mark {
@@ -871,7 +1003,11 @@ fn locate_anchor(
                 .map(|(i, &at)| format!("{}: line {}", i + 1, body[..at].matches('\n').count() + 1))
                 .collect();
             return Err(ConfedError::usage_with_hint(
-                format!("the text \"{text}\" appears {} times ({})", found.len(), lines.join(", ")),
+                format!(
+                    "the text \"{text}\" appears {} times ({})",
+                    found.len(),
+                    lines.join(", ")
+                ),
                 "pick one with --occurrence N, or include more surrounding words",
             ));
         }
@@ -921,8 +1057,9 @@ fn posted_details(ctx: &Context, page_id: &str, ids: &[String]) -> Result<serde_
         .iter()
         .map(|id| {
             let record = records.iter().find(|r| &r.comment_id == id);
-            let anchor: Option<confed_api::InlineAnchor> =
-                record.and_then(|r| r.anchor.as_deref()).and_then(|a| serde_json::from_str(a).ok());
+            let anchor: Option<confed_api::InlineAnchor> = record
+                .and_then(|r| r.anchor.as_deref())
+                .and_then(|a| serde_json::from_str(a).ok());
             json!({
                 "id": id,
                 "page_id": record.map(|r| r.page_id.as_str()),
@@ -938,7 +1075,12 @@ fn posted_details(ctx: &Context, page_id: &str, ids: &[String]) -> Result<serde_
 fn page_of_comment(ctx: &Context, comment_id: &str) -> Result<String> {
     let ws = ctx.workspace()?;
     for record in ws.state().all_pages()? {
-        if ws.state().page_comments(&record.page_id)?.iter().any(|c| c.comment_id == comment_id) {
+        if ws
+            .state()
+            .page_comments(&record.page_id)?
+            .iter()
+            .any(|c| c.comment_id == comment_id)
+        {
             return Ok(record.page_id);
         }
     }

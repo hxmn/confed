@@ -63,7 +63,10 @@ pub struct SpaceRef {
 
 impl SpaceRef {
     fn id(&self) -> SpaceId {
-        SpaceId { key: self.key.clone(), numeric: self.numeric.clone() }
+        SpaceId {
+            key: self.key.clone(),
+            numeric: self.numeric.clone(),
+        }
     }
 }
 
@@ -346,7 +349,10 @@ impl MovePlan {
         if self.position == MovePosition::After {
             roots.reverse();
         }
-        roots.into_iter().map(|r| (r, self.position, self.target_id.clone())).collect()
+        roots
+            .into_iter()
+            .map(|r| (r, self.position, self.target_id.clone()))
+            .collect()
     }
 
     /// Whether the server has been asked to move this root.
@@ -369,10 +375,15 @@ impl MovePlan {
         if self.blocking.is_empty() {
             return None;
         }
-        let mut refusal =
-            Refusal { problems: self.blocking.iter().map(|b| b.message.clone()).collect() };
+        let mut refusal = Refusal {
+            problems: self.blocking.iter().map(|b| b.message.clone()).collect(),
+        };
         refusal.problems.extend(self.blocked.clone());
-        Some(refusal.into_error(&format!("cannot move {} to space {}", self.what(), self.dest.key)))
+        Some(refusal.into_error(&format!(
+            "cannot move {} to space {}",
+            self.what(),
+            self.dest.key
+        )))
     }
 
     /// The roots, for a message: one path, or how many and the first.
@@ -465,7 +476,11 @@ pub struct Refusal {
 
 impl Refusal {
     fn into_error(self, summary: &str) -> ConfedError {
-        let list = self.problems.iter().map(|p| format!("\n  - {p}")).collect::<String>();
+        let list = self
+            .problems
+            .iter()
+            .map(|p| format!("\n  - {p}"))
+            .collect::<String>();
         ConfedError::state_with_hint(
             format!("{summary}:{list}"),
             "nothing was changed; fix these and run the move again (`--dry-run` shows the plan)",
@@ -498,8 +513,12 @@ pub async fn draft(
     spaces: &BTreeMap<String, Workspace>,
     req: &MoveRequest,
 ) -> Result<MovePlan> {
-    let src = spaces.get(&req.source.key).ok_or_else(|| missing_space(&req.source.key))?;
-    let dst = spaces.get(&req.dest.key).ok_or_else(|| missing_space(&req.dest.key))?;
+    let src = spaces
+        .get(&req.source.key)
+        .ok_or_else(|| missing_space(&req.source.key))?;
+    let dst = spaces
+        .get(&req.dest.key)
+        .ok_or_else(|| missing_space(&req.dest.key))?;
     if req.source.key == req.dest.key {
         return Err(ConfedError::usage_with_hint(
             format!("the page is already in space {}", req.source.key),
@@ -510,8 +529,15 @@ pub async fn draft(
         return Err(ConfedError::usage("there is nothing to move"));
     };
 
-    let mut checks =
-        Checks { client, spaces, req, src, dst, blocking: Vec::new(), warnings: Vec::new() };
+    let mut checks = Checks {
+        client,
+        spaces,
+        req,
+        src,
+        dst,
+        blocking: Vec::new(),
+        warnings: Vec::new(),
+    };
 
     let roots = checks.roots()?;
     let remote = src.state().all_remote()?;
@@ -541,7 +567,11 @@ pub async fn draft(
         source: req.source.clone(),
         dest: req.dest.clone(),
         root_id: first.clone(),
-        roots: pages.iter().filter(|p| p.depth == 0).map(|p| p.page_id.clone()).collect(),
+        roots: pages
+            .iter()
+            .filter(|p| p.depth == 0)
+            .map(|p| p.page_id.clone())
+            .collect(),
         position: req.position,
         target_id: req.target_id.clone(),
         new_parent_id: req.new_parent_id.clone(),
@@ -671,11 +701,14 @@ impl Checks<'_> {
                 let (id, depth) = subtree[index].clone();
                 let mut kids = children.get(id.as_str()).cloned().unwrap_or_default();
                 kids.sort_by(|a, b| {
-                    a.position.cmp(&b.position).then_with(|| a.title.cmp(&b.title))
+                    a.position
+                        .cmp(&b.position)
+                        .then_with(|| a.title.cmp(&b.title))
                 });
                 for kid in kids {
-                    if let Some(at) =
-                        subtree[..start].iter().position(|(k, d)| k == &kid.page_id && *d == 0)
+                    if let Some(at) = subtree[..start]
+                        .iter()
+                        .position(|(k, d)| k == &kid.page_id && *d == 0)
                     {
                         // An earlier root is under this one.
                         let path = src
@@ -748,7 +781,11 @@ impl Checks<'_> {
                             "{}: {}{}",
                             base.local_path,
                             describe_state(status.state),
-                            if status.tampering.is_empty() { "" } else { " (frontmatter edited)" }
+                            if status.tampering.is_empty() {
+                                ""
+                            } else {
+                                " (frontmatter edited)"
+                            }
                         ),
                     )
                     .page(id, src_key, &base.local_path),
@@ -765,7 +802,10 @@ impl Checks<'_> {
                 blocking.push(
                     Blocker::new(
                         "comment_drafts",
-                        format!("{}: {drafts} comment draft(s) not pushed yet", base.local_path),
+                        format!(
+                            "{}: {drafts} comment draft(s) not pushed yet",
+                            base.local_path
+                        ),
                     )
                     .page(id, src_key, &base.local_path),
                 );
@@ -800,10 +840,15 @@ impl Checks<'_> {
         let src = self.src;
         let src_key = self.req.source.key.as_str();
         let blocking = &mut self.blocking;
-        let dirs: Vec<String> = pages.iter().map(|p| paths::children_dir(&p.from_path)).collect();
+        let dirs: Vec<String> = pages
+            .iter()
+            .map(|p| paths::children_dir(&p.from_path))
+            .collect();
         for status in &scan.pages {
             if status.state == PageState::LocalNew
-                && dirs.iter().any(|d| status.path.starts_with(&format!("{d}/")))
+                && dirs
+                    .iter()
+                    .any(|d| status.path.starts_with(&format!("{d}/")))
             {
                 let mut blocker = Blocker::new(
                     "unpushed_page",
@@ -916,7 +961,9 @@ impl Checks<'_> {
                 }
             }
             let wanted = page.final_title().to_string();
-            let Some(existing) = taken.get(&wanted.to_lowercase()) else { continue };
+            let Some(existing) = taken.get(&wanted.to_lowercase()) else {
+                continue;
+            };
             let suffixed = format!("{wanted} ({})", req.source.key);
             let suffix_free = !taken.contains_key(&suffixed.to_lowercase());
             match req.on_conflict {
@@ -1035,7 +1082,10 @@ impl Checks<'_> {
                 Ok(None) | Err(_) => unchecked = true,
             }
         }
-        let landing = req.new_parent_id.clone().unwrap_or_else(|| req.target_id.clone());
+        let landing = req
+            .new_parent_id
+            .clone()
+            .unwrap_or_else(|| req.target_id.clone());
         match client.page_operations(&PageId::new(&landing)).await {
             Ok(Some(ops)) if !ops.iter().any(|o| o == "create") => blocking.push(
                 Blocker::new(
@@ -1083,7 +1133,9 @@ impl Checks<'_> {
         let blocking = &mut self.blocking;
         let placements = simulate_placements(src, dst, pages, req)?;
         for page in pages.iter_mut() {
-            let Some(placement) = placements.get(&page.page_id) else { continue };
+            let Some(placement) = placements.get(&page.page_id) else {
+                continue;
+            };
             page.to_path = placement.path.clone();
             for path in [placement.path.clone(), placement.sidecar.clone()] {
                 if dst.absolute(&path).exists() {
@@ -1243,9 +1295,14 @@ fn simulate_placements(
     let mut remote = dst.state().all_remote()?;
     let mut base = dst.state().all_pages()?;
     for page in pages {
-        let Some(record) = src.state().get_page(&page.page_id)? else { continue };
-        let parent =
-            if page.depth == 0 { req.new_parent_id.clone() } else { page.parent_id.clone() };
+        let Some(record) = src.state().get_page(&page.page_id)? else {
+            continue;
+        };
+        let parent = if page.depth == 0 {
+            req.new_parent_id.clone()
+        } else {
+            page.parent_id.clone()
+        };
         remote.push(RemotePage {
             page_id: page.page_id.clone(),
             title: page.final_title().to_string(),
@@ -1262,12 +1319,19 @@ fn simulate_placements(
             fetched_at: now(),
             deleted: false,
         });
-        base.push(PageRecord { parent_id: parent, ..record });
+        base.push(PageRecord {
+            parent_id: parent,
+            ..record
+        });
     }
     let placements = paths::plan_from_records(&remote, &base);
     Ok(pages
         .iter()
-        .filter_map(|p| placements.get(&p.page_id).map(|pl| (p.page_id.clone(), pl.clone())))
+        .filter_map(|p| {
+            placements
+                .get(&p.page_id)
+                .map(|pl| (p.page_id.clone(), pl.clone()))
+        })
         .collect())
 }
 
@@ -1359,7 +1423,9 @@ pub async fn abort(
     // The journal can lag the server: a process killed between the move and
     // recording it. Ask where the page is before undoing anything.
     for id in plan.root_ids() {
-        let root = client.get_page(&PageId::new(&id), BodyFormat::Storage).await?;
+        let root = client
+            .get_page(&PageId::new(&id), BodyFormat::Storage)
+            .await?;
         if root.summary.space_key == plan.dest.key {
             return Err(ConfedError::state_with_hint(
                 format!(
@@ -1398,8 +1464,12 @@ pub async fn abort(
         }
     }
     for id in &renamed {
-        let Some(page) = plan.pages.iter().find(|p| &p.page_id == id) else { continue };
-        let current = client.get_page(&PageId::new(id), BodyFormat::Storage).await?;
+        let Some(page) = plan.pages.iter().find(|p| &p.page_id == id) else {
+            continue;
+        };
+        let current = client
+            .get_page(&PageId::new(id), BodyFormat::Storage)
+            .await?;
         if current.summary.title == page.title {
             continue;
         }
@@ -1436,7 +1506,9 @@ async fn server_move(
 ) -> Result<()> {
     let mut placed = Vec::new();
     for root in plan.root_ids() {
-        let current = client.get_page(&PageId::new(&root), BodyFormat::Storage).await?;
+        let current = client
+            .get_page(&PageId::new(&root), BodyFormat::Storage)
+            .await?;
         placed.push(
             current.summary.space_key == plan.dest.key
                 && current.summary.parent_id.as_ref().map(|p| p.0.clone()) == plan.new_parent_id,
@@ -1452,7 +1524,9 @@ async fn server_move(
             .filter_map(|p| p.new_title.clone().map(|t| (p.page_id.clone(), t)))
             .collect();
         for (id, title) in renames {
-            let page = client.get_page(&PageId::new(&id), BodyFormat::Storage).await?;
+            let page = client
+                .get_page(&PageId::new(&id), BodyFormat::Storage)
+                .await?;
             if page.summary.title != title {
                 client
                     .update_page(
@@ -1482,7 +1556,10 @@ async fn server_move(
         // Asked once. A resume of a move the server is still working on waits
         // for it rather than asking again.
         if !already && !plan.was_requested(&root) {
-            if let Err(e) = client.move_page_to(&id, position, &PageId::new(&target)).await {
+            if let Err(e) = client
+                .move_page_to(&id, position, &PageId::new(&target))
+                .await
+            {
                 return Err(move_error(client, plan, &root, e).await);
             }
             plan.requested.push(root.clone());
@@ -1585,11 +1662,15 @@ async fn wait_for_move(
             }
             waiting_on = still;
             if waiting_on.is_empty() {
-                return Ok(client.get_page(&PageId::new(root), BodyFormat::Storage).await?);
+                return Ok(client
+                    .get_page(&PageId::new(root), BodyFormat::Storage)
+                    .await?);
             }
         }
         if started.elapsed() >= limit {
-            return Ok(client.get_page(&PageId::new(root), BodyFormat::Storage).await?);
+            return Ok(client
+                .get_page(&PageId::new(root), BodyFormat::Storage)
+                .await?);
         }
         tokio::time::sleep(interval.min(limit.saturating_sub(started.elapsed()))).await;
         interval = (interval * 2).min(std::time::Duration::from_secs(10));
@@ -1616,8 +1697,12 @@ async fn move_error(
         ),
         ApiError::NotFound(message) => {
             // Gone pages, or a server without the endpoint?
-            let root = client.get_page(&PageId::new(root), BodyFormat::Storage).await;
-            let target = client.get_page(&PageId::new(&plan.target_id), BodyFormat::Storage).await;
+            let root = client
+                .get_page(&PageId::new(root), BodyFormat::Storage)
+                .await;
+            let target = client
+                .get_page(&PageId::new(&plan.target_id), BodyFormat::Storage)
+                .await;
             if root.is_ok() && target.is_ok() {
                 ConfedError::Unsupported(
                     "this server has no page move endpoint (rest/api/content/{id}/move answered \
@@ -1643,7 +1728,9 @@ async fn write_destination(
     spaces: &mut BTreeMap<String, Workspace>,
     plan: &mut MovePlan,
 ) -> Result<()> {
-    let mut src = spaces.remove(&plan.source.key).ok_or_else(|| missing_space(&plan.source.key))?;
+    let mut src = spaces
+        .remove(&plan.source.key)
+        .ok_or_else(|| missing_space(&plan.source.key))?;
     let Some(mut dst) = spaces.remove(&plan.dest.key) else {
         spaces.insert(plan.source.key.clone(), src);
         return Err(missing_space(&plan.dest.key));
@@ -1675,8 +1762,11 @@ pub async fn transfer(
     // The destination must list every moved page: a server still moving them
     // in the background, or not yet showing them, is waited out by a resume,
     // not guessed at.
-    let unlisted: Vec<&str> =
-        ids.iter().filter(|id| !listed.contains_key(*id)).map(String::as_str).collect();
+    let unlisted: Vec<&str> = ids
+        .iter()
+        .filter(|id| !listed.contains_key(*id))
+        .map(String::as_str)
+        .collect();
     if !unlisted.is_empty() {
         return Err(ConfedError::state_with_hint(
             format!(
@@ -1778,16 +1868,28 @@ pub async fn transfer(
         base_rows.push((record, from_source));
     }
     let placements = {
-        let mut remote: Vec<RemotePage> =
-            dst.state().all_remote()?.into_iter().filter(|r| !ids.contains(&r.page_id)).collect();
+        let mut remote: Vec<RemotePage> = dst
+            .state()
+            .all_remote()?
+            .into_iter()
+            .filter(|r| !ids.contains(&r.page_id))
+            .collect();
         remote.extend(remote_rows.iter().cloned());
         remote.extend(unheld.iter().cloned());
-        let mut base: Vec<PageRecord> =
-            dst.state().all_pages()?.into_iter().filter(|b| !ids.contains(&b.page_id)).collect();
+        let mut base: Vec<PageRecord> = dst
+            .state()
+            .all_pages()?
+            .into_iter()
+            .filter(|b| !ids.contains(&b.page_id))
+            .collect();
         base.extend(base_rows.iter().map(|(b, _)| b.clone()));
         paths::plan_from_records(&remote, &base)
     };
-    if let Some(page) = plan.pages.iter().find(|p| !placements.contains_key(&p.page_id)) {
+    if let Some(page) = plan
+        .pages
+        .iter()
+        .find(|p| !placements.contains_key(&p.page_id))
+    {
         return Err(ConfedError::state(format!(
             "no place for page {} in {}; nothing was written",
             page.page_id, plan.dest.dir
@@ -1851,9 +1953,18 @@ pub async fn transfer(
             moved.push(MovedPage {
                 page_id: page.page_id.clone(),
                 title: page.final_title().to_string(),
-                from: Location { space: plan.source.key.clone(), path: page.from_path.clone() },
-                to: Location { space: plan.dest.key.clone(), path: placement.path.clone() },
-                version: listed.get(&page.page_id).map(|s| s.version).unwrap_or_default(),
+                from: Location {
+                    space: plan.source.key.clone(),
+                    path: page.from_path.clone(),
+                },
+                to: Location {
+                    space: plan.dest.key.clone(),
+                    path: placement.path.clone(),
+                },
+                version: listed
+                    .get(&page.page_id)
+                    .map(|s| s.version)
+                    .unwrap_or_default(),
             });
             continue;
         }
@@ -1893,9 +2004,18 @@ pub async fn transfer(
             moved.push(MovedPage {
                 page_id: page.page_id.clone(),
                 title: page.final_title().to_string(),
-                from: Location { space: plan.source.key.clone(), path: page.from_path.clone() },
-                to: Location { space: plan.dest.key.clone(), path: placement.path.clone() },
-                version: listed.get(&page.page_id).map(|s| s.version).unwrap_or(record.version),
+                from: Location {
+                    space: plan.source.key.clone(),
+                    path: page.from_path.clone(),
+                },
+                to: Location {
+                    space: plan.dest.key.clone(),
+                    path: placement.path.clone(),
+                },
+                version: listed
+                    .get(&page.page_id)
+                    .map(|s| s.version)
+                    .unwrap_or(record.version),
             });
         }
     }
@@ -1977,7 +2097,9 @@ fn merge_dir(from: &Path, to: &Path) -> Result<()> {
 
 /// Forget the moved pages in the source, and tidy the directories they left.
 fn remove_from_source(spaces: &mut BTreeMap<String, Workspace>, plan: &MovePlan) -> Result<()> {
-    let src = spaces.get_mut(&plan.source.key).ok_or_else(|| missing_space(&plan.source.key))?;
+    let src = spaces
+        .get_mut(&plan.source.key)
+        .ok_or_else(|| missing_space(&plan.source.key))?;
     let ids = plan.page_ids();
     let state = src.state();
     state.conn().execute_batch("BEGIN IMMEDIATE")?;
@@ -1990,8 +2112,17 @@ fn remove_from_source(spaces: &mut BTreeMap<String, Workspace>, plan: &MovePlan)
             for removed in state.removed_attachments(id)? {
                 state.forget_removed_attachment(id, &removed.filename)?;
             }
-            state.conn().execute("DELETE FROM fetch_queue WHERE page_id = ?1", [id])?;
-            state.log("instance-mv", Some(id), None, None, "ok", Some(&plan.dest.key))?;
+            state
+                .conn()
+                .execute("DELETE FROM fetch_queue WHERE page_id = ?1", [id])?;
+            state.log(
+                "instance-mv",
+                Some(id),
+                None,
+                None,
+                "ok",
+                Some(&plan.dest.key),
+            )?;
         }
         Ok(())
     })();
@@ -2011,7 +2142,10 @@ fn remove_from_source(spaces: &mut BTreeMap<String, Workspace>, plan: &MovePlan)
         .pages
         .iter()
         .flat_map(|p| {
-            [paths::children_dir(&p.from_path), parent_dir(&p.from_path).unwrap_or_default()]
+            [
+                paths::children_dir(&p.from_path),
+                parent_dir(&p.from_path).unwrap_or_default(),
+            ]
         })
         .filter(|d| !d.is_empty())
         .collect();
@@ -2042,7 +2176,10 @@ async fn fix_links(
         // Done once rewritten, or left to the server. A dead link in the page
         // is no reason to skip it: recorded before the update, it would keep a
         // page whose update failed from ever being retried.
-        if plan.links_rewritten.iter().any(|r| r.page_id == fix.page_id)
+        if plan
+            .links_rewritten
+            .iter()
+            .any(|r| r.page_id == fix.page_id)
             || plan.links_by_server.contains(&fix.page_id)
         {
             continue;
@@ -2050,7 +2187,11 @@ async fn fix_links(
         let id = PageId::new(&fix.page_id);
         let page = client.get_page(&id, BodyFormat::Storage).await?;
         let own = page.summary.space_key.clone();
-        let before = if fix.moved { plan.source.key.clone() } else { own.clone() };
+        let before = if fix.moved {
+            plan.source.key.clone()
+        } else {
+            own.clone()
+        };
         // The page as this workspace had it before the move, for what its
         // links reached then.
         let ours = [&plan.dest.key, &plan.source.key, &fix.space]
@@ -2073,7 +2214,10 @@ async fn fix_links(
             relativize: plan.relativize,
             exists: None,
         };
-        let links_before = ours.as_deref().map(|o| link_targets(o, &as_it_was)).unwrap_or_default();
+        let links_before = ours
+            .as_deref()
+            .map(|o| link_targets(o, &as_it_was))
+            .unwrap_or_default();
         // What the server can say about spaces this instance does not hold.
         for link in links.iter().chain(&links_before) {
             known.look_up(client, &link.meant).await;
@@ -2096,7 +2240,12 @@ async fn fix_links(
                 .filter(|b| {
                     b.reaches.1 == link.reaches.1 && known.exists(&b.reaches.0, &b.reaches.1)
                 })
-                .map(|b| moves.get(&b.reaches).cloned().unwrap_or_else(|| b.reaches.clone()))
+                .map(|b| {
+                    moves
+                        .get(&b.reaches)
+                        .cloned()
+                        .unwrap_or_else(|| b.reaches.clone())
+                })
                 .find(|now| known.exists(&now.0, &now.1));
             if let Some(now) = was {
                 repairs.insert(link.named.clone(), now);
@@ -2104,7 +2253,11 @@ async fn fix_links(
             }
         }
         let exists = |space: &str, title: &str| known.exists(space, title);
-        let ctx = LinkContext { exists: Some(&exists), moves: &repairs, ..unjudged };
+        let ctx = LinkContext {
+            exists: Some(&exists),
+            moves: &repairs,
+            ..unjudged
+        };
         let (rewritten, count) = rewrite_links(&page.body_storage, &ctx);
 
         // Links the move concerns that reach nothing, before or after.
@@ -2113,8 +2266,11 @@ async fn fix_links(
             let concerns_the_move = fix.moved
                 || link.named != link.meant
                 || moves.values().any(|to| to == &link.reaches);
-            let ends_at =
-                if exists(&link.meant.0, &link.meant.1) { &link.meant } else { &link.reaches };
+            let ends_at = if exists(&link.meant.0, &link.meant.1) {
+                &link.meant
+            } else {
+                &link.reaches
+            };
             if concerns_the_move
                 && !exists(&ends_at.0, &ends_at.1)
                 && !repaired_titles.contains(&link.reaches.1)
@@ -2141,10 +2297,17 @@ async fn fix_links(
         if count == 0 {
             // Fixed by the server only if the server's copy is not ours.
             let ours = spaces
-                .get(if fix.moved { &plan.dest.key } else { &fix.space })
+                .get(if fix.moved {
+                    &plan.dest.key
+                } else {
+                    &fix.space
+                })
                 .and_then(|ws| ws.state().get_page(&fix.page_id).ok().flatten())
                 .map(|record| record.storage_body);
-            if ours.as_deref().is_some_and(|ours| ours != page.body_storage) {
+            if ours
+                .as_deref()
+                .is_some_and(|ours| ours != page.body_storage)
+            {
                 plan.links_by_server.push(fix.page_id.clone());
             }
             continue;
@@ -2210,7 +2373,11 @@ impl PageIndex {
             titles.remove(&(plan.source.key.clone(), page.title.clone()));
             titles.insert((plan.dest.key.clone(), page.final_title().to_string()));
         }
-        Ok(Self { registered: spaces.keys().cloned().collect(), titles, asked: HashMap::new() })
+        Ok(Self {
+            registered: spaces.keys().cloned().collect(),
+            titles,
+            asked: HashMap::new(),
+        })
     }
 
     async fn look_up(&mut self, client: &Arc<dyn ConfluenceClient>, page: &(String, String)) {
@@ -2241,17 +2408,26 @@ async fn settle(
     concurrency: usize,
 ) -> Result<()> {
     let mut scopes: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    scopes.entry(plan.dest.key.clone()).or_default().extend(plan.page_ids());
+    scopes
+        .entry(plan.dest.key.clone())
+        .or_default()
+        .extend(plan.page_ids());
     scopes.entry(plan.source.key.clone()).or_default();
     for fix in &plan.links {
-        let space = if fix.moved { plan.dest.key.clone() } else { fix.space.clone() };
+        let space = if fix.moved {
+            plan.dest.key.clone()
+        } else {
+            fix.space.clone()
+        };
         scopes.entry(space).or_default().push(fix.page_id.clone());
     }
     for (key, mut scope) in scopes {
         // A moved page that links to others is in the scope twice.
         scope.sort();
         scope.dedup();
-        let Some(ws) = spaces.get_mut(&key) else { continue };
+        let Some(ws) = spaces.get_mut(&key) else {
+            continue;
+        };
         let changed = take_in_silent_changes(client, ws, &scope).await?;
         if !changed.is_empty() {
             plan.warnings.push(format!(
@@ -2261,20 +2437,28 @@ async fn settle(
                 changed.join(", ")
             ));
         }
-        let space = SpaceId { key: key.clone(), numeric: ws.space_numeric_id()? };
+        let space = SpaceId {
+            key: key.clone(),
+            numeric: ws.space_numeric_id()?,
+        };
         let engine = SyncEngine::new(client.clone(), space, concurrency);
         let outcome = engine
             .pull(
                 ws,
                 &PullOptions {
-                    scope: if scope.is_empty() { vec![plan.root_id.clone()] } else { scope },
+                    scope: if scope.is_empty() {
+                        vec![plan.root_id.clone()]
+                    } else {
+                        scope
+                    },
                     with_attachments: true,
                     with_comments: true,
                     ..Default::default()
                 },
             )
             .await?;
-        plan.warnings.extend(outcome.warnings.into_iter().map(|w| format!("{key}: {w}")));
+        plan.warnings
+            .extend(outcome.warnings.into_iter().map(|w| format!("{key}: {w}")));
         if !outcome.conflicted.is_empty() {
             return Err(ConfedError::Conflict(format!(
                 "{key}: {} page(s) were left with conflict markers by the closing pull",
@@ -2284,15 +2468,21 @@ async fn settle(
     }
 
     // Afterwards: each moved page is tracked once, in the destination, clean.
-    let src = spaces.get(&plan.source.key).ok_or_else(|| missing_space(&plan.source.key))?;
-    let dst = spaces.get(&plan.dest.key).ok_or_else(|| missing_space(&plan.dest.key))?;
+    let src = spaces
+        .get(&plan.source.key)
+        .ok_or_else(|| missing_space(&plan.source.key))?;
+    let dst = spaces
+        .get(&plan.dest.key)
+        .ok_or_else(|| missing_space(&plan.dest.key))?;
     let dscan = worktree::scan(dst)?;
     let mut at_destination = 0;
     for moved in &mut plan.moved {
         let in_source = src.state().get_page(&moved.page_id)?.is_some();
         if in_source {
-            plan.warnings
-                .push(format!("{} is still tracked in {}", moved.page_id, plan.source.key));
+            plan.warnings.push(format!(
+                "{} is still tracked in {}",
+                moved.page_id, plan.source.key
+            ));
         }
         match dst.state().get_page(&moved.page_id)? {
             Some(record) => {
@@ -2322,8 +2512,12 @@ async fn settle(
     }
 
     // What a person would check by hand afterwards, so no one has to.
-    let mut remaining: Vec<String> =
-        src.state().all_pages()?.into_iter().map(|p| p.local_path).collect();
+    let mut remaining: Vec<String> = src
+        .state()
+        .all_pages()?
+        .into_iter()
+        .map(|p| p.local_path)
+        .collect();
     remaining.sort();
     let sscan = worktree::scan(src)?;
     plan.verified = Some(Verified {
@@ -2350,7 +2544,9 @@ pub async fn take_in_silent_changes(
     let scan = worktree::scan(ws)?;
     let mut changed = Vec::new();
     for id in page_ids {
-        let Some(mut base) = ws.state().get_page(id)? else { continue };
+        let Some(mut base) = ws.state().get_page(id)? else {
+            continue;
+        };
         let clean = scan
             .pages
             .iter()
@@ -2431,7 +2627,10 @@ mod tests {
         entries
             .iter()
             .map(|(s, t, ns, nt)| {
-                ((s.to_string(), t.to_string()), (ns.to_string(), nt.to_string()))
+                (
+                    (s.to_string(), t.to_string()),
+                    (ns.to_string(), nt.to_string()),
+                )
             })
             .collect()
     }
@@ -2459,9 +2658,15 @@ mod tests {
     fn a_link_shown_in_a_code_sample_or_a_comment_is_left_as_it_is() {
         let moved = [("DOCS", "Onboarding", "ENG", "Onboarding")];
         let sample = r#"<ac:structured-macro ac:name="code"><ac:plain-text-body><![CDATA[<ac:link><ri:page ri:content-title="Onboarding" /></ac:link>]]></ac:plain-text-body></ac:structured-macro>"#;
-        assert_eq!(rewrite(sample, "DOCS", "DOCS", &moved), (sample.to_string(), 0));
+        assert_eq!(
+            rewrite(sample, "DOCS", "DOCS", &moved),
+            (sample.to_string(), 0)
+        );
         let comment = r#"<!-- <ri:page ri:content-title="Onboarding" /> --><p>x</p>"#;
-        assert_eq!(rewrite(comment, "DOCS", "DOCS", &moved), (comment.to_string(), 0));
+        assert_eq!(
+            rewrite(comment, "DOCS", "DOCS", &moved),
+            (comment.to_string(), 0)
+        );
 
         // A real link after them is still fixed.
         let both = format!(
@@ -2481,7 +2686,12 @@ mod tests {
     #[test]
     fn a_link_left_behind_gets_the_new_space() {
         let src = r#"<p>See <ac:link><ri:page ri:content-title="Onboarding" /></ac:link>.</p>"#;
-        let (out, n) = rewrite(src, "DOCS", "DOCS", &[("DOCS", "Onboarding", "ENG", "Onboarding")]);
+        let (out, n) = rewrite(
+            src,
+            "DOCS",
+            "DOCS",
+            &[("DOCS", "Onboarding", "ENG", "Onboarding")],
+        );
         assert_eq!(n, 1);
         assert_eq!(
             out,
@@ -2520,7 +2730,10 @@ mod tests {
                 exists: None,
             },
         );
-        assert_eq!(kept, r#"<ri:page ri:space-key="ENG" ri:content-title="Onboarding"/>"#);
+        assert_eq!(
+            kept,
+            r#"<ri:page ri:space-key="ENG" ri:content-title="Onboarding"/>"#
+        );
         let (dropped, n) = rewrite_links(
             src,
             &LinkContext {
@@ -2535,16 +2748,31 @@ mod tests {
         assert_eq!(dropped, r#"<ri:page ri:content-title="Onboarding"/>"#);
 
         // From a third space, the key is all that changes.
-        let (out, _) = rewrite(src, "OPS", "OPS", &[("DOCS", "Onboarding", "ENG", "Onboarding")]);
-        assert_eq!(out, r#"<ri:page ri:space-key="ENG" ri:content-title="Onboarding"/>"#);
+        let (out, _) = rewrite(
+            src,
+            "OPS",
+            "OPS",
+            &[("DOCS", "Onboarding", "ENG", "Onboarding")],
+        );
+        assert_eq!(
+            out,
+            r#"<ri:page ri:space-key="ENG" ri:content-title="Onboarding"/>"#
+        );
     }
 
     #[test]
     fn a_renamed_page_is_linked_by_its_new_title() {
         let src = r#"<ri:page ri:content-title="Onboarding" />"#;
-        let (out, _) =
-            rewrite(src, "DOCS", "DOCS", &[("DOCS", "Onboarding", "ENG", "Onboarding (DOCS)")]);
-        assert_eq!(out, r#"<ri:page ri:space-key="ENG" ri:content-title="Onboarding (DOCS)" />"#);
+        let (out, _) = rewrite(
+            src,
+            "DOCS",
+            "DOCS",
+            &[("DOCS", "Onboarding", "ENG", "Onboarding (DOCS)")],
+        );
+        assert_eq!(
+            out,
+            r#"<ri:page ri:space-key="ENG" ri:content-title="Onboarding (DOCS)" />"#
+        );
     }
 
     #[test]
@@ -2556,14 +2784,23 @@ mod tests {
             r#"<p><ri:pageish ri:content-title="Onboarding"/></p>"#,
             r#"</ac:rich-text-body></ac:structured-macro>"#
         );
-        let (out, n) = rewrite(src, "DOCS", "DOCS", &[("DOCS", "Onboarding", "ENG", "Onboarding")]);
+        let (out, n) = rewrite(
+            src,
+            "DOCS",
+            "DOCS",
+            &[("DOCS", "Onboarding", "ENG", "Onboarding")],
+        );
         assert_eq!(n, 0);
         assert_eq!(out, src);
 
         // A link inside a macro changes; the macro and its id do not.
         let inside = src.replace("Other", "Onboarding");
-        let (out, n) =
-            rewrite(&inside, "DOCS", "DOCS", &[("DOCS", "Onboarding", "ENG", "Onboarding")]);
+        let (out, n) = rewrite(
+            &inside,
+            "DOCS",
+            "DOCS",
+            &[("DOCS", "Onboarding", "ENG", "Onboarding")],
+        );
         assert_eq!(n, 1);
         assert!(out.contains(r#"ac:macro-id="0f4a-77""#));
         assert_eq!(out.len(), inside.len() + r#" ri:space-key="ENG""#.len());
@@ -2661,9 +2898,20 @@ mod tests {
             "message": null,
         }))
         .unwrap();
-        plan.pages = vec![page("1002"), PlannedPage { depth: 1, ..page("1003") }, page("1004")];
+        plan.pages = vec![
+            page("1002"),
+            PlannedPage {
+                depth: 1,
+                ..page("1003")
+            },
+            page("1004"),
+        ];
         let order: Vec<String> = plan.server_moves().into_iter().map(|(r, _, _)| r).collect();
-        assert_eq!(order, ["1004", "1002"], "each right after the target: 2002, 1002, 1004");
+        assert_eq!(
+            order,
+            ["1004", "1002"],
+            "each right after the target: 2002, 1002, 1004"
+        );
         assert_eq!(plan.subtree_of("1002"), ["1002", "1003"]);
         assert!(!plan.was_requested("1002"));
     }
@@ -2671,7 +2919,12 @@ mod tests {
     #[test]
     fn a_truncated_tag_is_left_alone() {
         let src = r#"<p><ri:page ri:content-title="Onboarding""#;
-        let (out, n) = rewrite(src, "DOCS", "DOCS", &[("DOCS", "Onboarding", "ENG", "Onboarding")]);
+        let (out, n) = rewrite(
+            src,
+            "DOCS",
+            "DOCS",
+            &[("DOCS", "Onboarding", "ENG", "Onboarding")],
+        );
         assert_eq!((out.as_str(), n), (src, 0));
     }
 }

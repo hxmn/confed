@@ -33,13 +33,28 @@ pub struct Check {
 
 impl Check {
     pub(crate) fn pass(name: &'static str, detail: impl Into<String>) -> Self {
-        Self { name, status: CheckStatus::Pass, detail: detail.into(), fix_applied: false }
+        Self {
+            name,
+            status: CheckStatus::Pass,
+            detail: detail.into(),
+            fix_applied: false,
+        }
     }
     pub(crate) fn warn(name: &'static str, detail: impl Into<String>) -> Self {
-        Self { name, status: CheckStatus::Warn, detail: detail.into(), fix_applied: false }
+        Self {
+            name,
+            status: CheckStatus::Warn,
+            detail: detail.into(),
+            fix_applied: false,
+        }
     }
     pub(crate) fn fail(name: &'static str, detail: impl Into<String>) -> Self {
-        Self { name, status: CheckStatus::Fail, detail: detail.into(), fix_applied: false }
+        Self {
+            name,
+            status: CheckStatus::Fail,
+            detail: detail.into(),
+            fix_applied: false,
+        }
     }
     pub(crate) fn fixed(mut self) -> Self {
         self.fix_applied = true;
@@ -70,18 +85,29 @@ pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
         Err(e) => checks.push(Check::fail("state database", e.to_string())),
     }
 
-    let schema = ctx.workspace()?.state().get_meta("schema_version")?.unwrap_or_default();
+    let schema = ctx
+        .workspace()?
+        .state()
+        .get_meta("schema_version")?
+        .unwrap_or_default();
     checks.push(Check::pass("state schema", format!("version {schema}")));
 
     // --- .gitignore -------------------------------------------------------
     let gitignore = std::fs::read_to_string(root.join(".gitignore")).unwrap_or_default();
     let missing: Vec<&str> = workspace::IGNORED_FILES
         .iter()
-        .filter(|f| !gitignore.lines().any(|l| l.trim().trim_start_matches('/') == **f))
+        .filter(|f| {
+            !gitignore
+                .lines()
+                .any(|l| l.trim().trim_start_matches('/') == **f)
+        })
         .copied()
         .collect();
     if missing.is_empty() {
-        checks.push(Check::pass("gitignore", "credentials and state are ignored"));
+        checks.push(Check::pass(
+            "gitignore",
+            "credentials and state are ignored",
+        ));
     } else {
         let detail = format!("not ignored: {}", missing.join(", "));
         checks.push(if args.fix {
@@ -94,16 +120,27 @@ pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
 
     // --- credentials ------------------------------------------------------
     match ctx.session()? {
-        None => checks.push(Check::fail("credentials", "no session stored; run `confed init`")),
+        None => checks.push(Check::fail(
+            "credentials",
+            "no session stored; run `confed init`",
+        )),
         Some(session) => {
             checks.push(Check::pass(
                 "credentials",
-                format!("{} auth for {}", session.auth_method.as_str(), session.base_url),
+                format!(
+                    "{} auth for {}",
+                    session.auth_method.as_str(),
+                    session.base_url
+                ),
             ));
             if let Some(warning) = crate::context::plain_http_warning(&session.base_url) {
                 checks.push(Check::warn("transport", warning));
             }
-            if let Some(ws_url) = ctx.workspace().ok().and_then(|ws| ws.base_url().ok().flatten()) {
+            if let Some(ws_url) = ctx
+                .workspace()
+                .ok()
+                .and_then(|ws| ws.base_url().ok().flatten())
+            {
                 if !crate::context::same_origin(&ws_url, &session.base_url) {
                     checks.push(Check::fail(
                         "session server",
@@ -145,10 +182,17 @@ pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
 
     // --- working tree -----------------------------------------------------
     let scan = worktree::scan(ctx.workspace()?)?;
-    let tampered: Vec<&str> =
-        scan.pages.iter().filter(|p| !p.tampering.is_empty()).map(|p| p.path.as_str()).collect();
+    let tampered: Vec<&str> = scan
+        .pages
+        .iter()
+        .filter(|p| !p.tampering.is_empty())
+        .map(|p| p.path.as_str())
+        .collect();
     if tampered.is_empty() {
-        checks.push(Check::pass("frontmatter", "no tool-managed blocks were edited"));
+        checks.push(Check::pass(
+            "frontmatter",
+            "no tool-managed blocks were edited",
+        ));
     } else {
         checks.push(Check::fail(
             "frontmatter",
@@ -160,14 +204,21 @@ pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
     }
 
     if scan.unreadable.is_empty() {
-        checks.push(Check::pass("page files", format!("{} readable", scan.pages.len())));
+        checks.push(Check::pass(
+            "page files",
+            format!("{} readable", scan.pages.len()),
+        ));
     } else {
         checks.push(Check::fail(
             "page files",
             format!(
                 "{} file(s) could not be parsed: {}",
                 scan.unreadable.len(),
-                scan.unreadable.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>().join(", ")
+                scan.unreadable
+                    .iter()
+                    .map(|(p, _)| p.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ),
         ));
     }
@@ -187,7 +238,10 @@ pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
                 Check::pass("last fetch", ts)
             });
         }
-        None => checks.push(Check::warn("last fetch", "never fetched; run `confed fetch`")),
+        None => checks.push(Check::warn(
+            "last fetch",
+            "never fetched; run `confed fetch`",
+        )),
     }
 
     // --- agent docs -------------------------------------------------------
@@ -196,7 +250,10 @@ pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
     if missing_docs.is_empty() && stale_docs.is_empty() {
         checks.push(Check::pass(
             "agent docs",
-            format!("CLAUDE.md and AGENTS.md, written by confed {}", agent_docs::VERSION),
+            format!(
+                "CLAUDE.md and AGENTS.md, written by confed {}",
+                agent_docs::VERSION
+            ),
         ));
     } else {
         let mut problems = Vec::new();
@@ -216,13 +273,19 @@ pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
 
         if args.fix {
             let base_url = ctx.workspace()?.base_url()?.unwrap_or_default();
-            let flavor = ctx.workspace()?.flavor()?.unwrap_or(confed_api::Flavor::Cloud);
+            let flavor = ctx
+                .workspace()?
+                .flavor()?
+                .unwrap_or(confed_api::Flavor::Cloud);
             let space = ctx.workspace()?.space_key().unwrap_or_default();
             let rules = agent_docs::current_rules(ctx.workspace()?).unwrap_or(None);
             agent_docs::write(&root, &base_url, flavor, &space, rules.as_ref())?;
             checks.push(Check::warn("agent docs", detail).fixed());
         } else {
-            checks.push(Check::warn("agent docs", format!("{detail} (run with --fix)")));
+            checks.push(Check::warn(
+                "agent docs",
+                format!("{detail} (run with --fix)"),
+            ));
         }
     }
     if let Some(check) = agent_rules_check(ctx.workspace()?, args.fix) {
@@ -240,7 +303,10 @@ pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
         }
     }
     if orphaned.is_empty() {
-        checks.push(Check::pass("inline markers", "every marker belongs to a comment"));
+        checks.push(Check::pass(
+            "inline markers",
+            "every marker belongs to a comment",
+        ));
     } else {
         checks.push(Check::warn(
             "inline markers",
@@ -296,9 +362,11 @@ pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
     let mut output = report(ctx, checks);
     // When the server is all that failed, say why the way every other command
     // does: 5 when it cannot be reached, 3 when it refuses the credential.
-    let only_the_server = output.result["checks"]
-        .as_array()
-        .is_some_and(|c| c.iter().filter(|c| c["status"] == "fail").all(|c| c["name"] == "server"));
+    let only_the_server = output.result["checks"].as_array().is_some_and(|c| {
+        c.iter()
+            .filter(|c| c["status"] == "fail")
+            .all(|c| c["name"] == "server")
+    });
     if let (Some(code), true) = (server_failure, only_the_server) {
         output.exit = code;
     }
@@ -309,7 +377,12 @@ pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
 /// or the server's answer would not tell anything apart.
 pub(crate) fn probe_page(ctx: &Context) -> Option<confed_api::PageId> {
     let ws = ctx.workspace().ok()?;
-    ws.state().all_pages().ok()?.into_iter().next().map(|p| confed_api::PageId::new(p.page_id))
+    ws.state()
+        .all_pages()
+        .ok()?
+        .into_iter()
+        .next()
+        .map(|p| confed_api::PageId::new(p.page_id))
 }
 
 /// Whether the server can move pages between spaces, which
@@ -364,16 +437,29 @@ fn agent_rules_check(ws: &Workspace, fix: bool) -> Option<Check> {
     };
     let rules = match agent_docs::current_rules(ws) {
         Ok(rules) => rules,
-        Err(e) => return Some(Check::fail(NAME, format!("could not read the rules page: {e}"))),
+        Err(e) => {
+            return Some(Check::fail(
+                NAME,
+                format!("could not read the rules page: {e}"),
+            ))
+        }
     };
     let drift = agent_docs::rules_drift(ws.root(), rules.as_ref());
 
     let detail = match (&page_id, &rules) {
         (None, _) if drift.is_empty() => return None,
-        (None, _) => format!("rules are still in {}, and no rules page is set", drift.join(", ")),
+        (None, _) => format!(
+            "rules are still in {}, and no rules page is set",
+            drift.join(", ")
+        ),
         (Some(id), None) => {
             // Nothing to copy yet, so nothing `--fix` could do about it.
-            let fetched = ws.state().get_remote(id).ok().flatten().is_some_and(|r| !r.deleted);
+            let fetched = ws
+                .state()
+                .get_remote(id)
+                .ok()
+                .flatten()
+                .is_some_and(|r| !r.deleted);
             return Some(Check::warn(
                 NAME,
                 if fetched {
@@ -455,14 +541,33 @@ pub(crate) fn report(ctx: &Context, checks: Vec<Check>) -> Output {
             CheckStatus::Warn => style.yellow("warn"),
             CheckStatus::Fail => style.red("FAIL"),
         };
-        let fixed = if check.fix_applied { style.dim(" (fixed)") } else { String::new() };
-        let _ = writeln!(human, "{marker} {:<26} {}{}", check.name, check.detail, fixed);
+        let fixed = if check.fix_applied {
+            style.dim(" (fixed)")
+        } else {
+            String::new()
+        };
+        let _ = writeln!(
+            human,
+            "{marker} {:<26} {}{}",
+            check.name, check.detail, fixed
+        );
     }
 
-    let failures = checks.iter().filter(|c| c.status == CheckStatus::Fail).count();
-    let warnings = checks.iter().filter(|c| c.status == CheckStatus::Warn).count();
-    let _ =
-        writeln!(human, "\n{} checks, {} failed, {} warnings", checks.len(), failures, warnings);
+    let failures = checks
+        .iter()
+        .filter(|c| c.status == CheckStatus::Fail)
+        .count();
+    let warnings = checks
+        .iter()
+        .filter(|c| c.status == CheckStatus::Warn)
+        .count();
+    let _ = writeln!(
+        human,
+        "\n{} checks, {} failed, {} warnings",
+        checks.len(),
+        failures,
+        warnings
+    );
 
     let mut output = Output::new(
         json!({

@@ -87,7 +87,11 @@ fn no_edit_patch_reproduces_the_base_byte_for_byte() {
             &corpus::options(),
         )
         .unwrap_or_else(|e| panic!("{}: {e}", f.name));
-        assert_eq!(out, f.storage, "{}: identity patch changed the body", f.name);
+        assert_eq!(
+            out, f.storage,
+            "{}: identity patch changed the body",
+            f.name
+        );
     }
 }
 
@@ -106,7 +110,11 @@ fn editing_one_block_leaves_every_other_block_untouched() {
                 &corpus::options(),
             )
             .unwrap_or_else(|e| panic!("{} block {i}: {e}", f.name));
-            assert!(out.contains(MARK), "{}: the edit did not reach the output", f.name);
+            assert!(
+                out.contains(MARK),
+                "{}: the edit did not reach the output",
+                f.name
+            );
             assert_eq!(out.matches(MARK).count(), 1, "{}: edit leaked", f.name);
             assert_untouched_blocks_are_byte_identical(
                 &f.name,
@@ -118,7 +126,10 @@ fn editing_one_block_leaves_every_other_block_untouched() {
             checked += 1;
         }
     }
-    assert!(checked >= 40, "expected a broad sweep; only checked {checked}");
+    assert!(
+        checked >= 40,
+        "expected a broad sweep; only checked {checked}"
+    );
 }
 
 #[test]
@@ -126,7 +137,9 @@ fn editing_a_random_subset_leaves_the_rest_untouched() {
     // A deterministic LCG: reproducible failures beat a wider search.
     let mut seed = 0x2545_F491_4F6C_DD1Du64;
     let mut next = move || {
-        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         seed >> 33
     };
     for f in corpus::load() {
@@ -136,8 +149,11 @@ fn editing_a_random_subset_leaves_the_rest_untouched() {
             continue;
         }
         for _ in 0..16 {
-            let chosen: Vec<usize> =
-                candidates.iter().copied().filter(|_| next() % 2 == 0).collect();
+            let chosen: Vec<usize> = candidates
+                .iter()
+                .copied()
+                .filter(|_| next() % 2 == 0)
+                .collect();
             if chosen.is_empty() {
                 continue;
             }
@@ -314,7 +330,12 @@ fn a_stale_block_map_is_reported_rather_than_guessed_at() {
 fn a_corrupted_preserved_fence_fails_the_push() {
     for f in corpus::load() {
         let c = storage_to_markdown(&f.storage, &corpus::options()).unwrap();
-        let Some(i) = c.block_map.blocks.iter().position(|b| b.kind == BlockKind::Preserved) else {
+        let Some(i) = c
+            .block_map
+            .blocks
+            .iter()
+            .position(|b| b.kind == BlockKind::Preserved)
+        else {
             continue;
         };
         // Chop the closing tag off the preserved storage.

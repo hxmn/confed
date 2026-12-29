@@ -30,7 +30,9 @@ use std::path::Path;
 pub fn run(ctx: &mut Context, args: &MkdocsArgs) -> Result<Output> {
     let ws = ctx.workspace()?;
     let root = ws.root().to_path_buf();
-    let space = ws.space_key().unwrap_or_else(|_| "Documentation".to_string());
+    let space = ws
+        .space_key()
+        .unwrap_or_else(|_| "Documentation".to_string());
     let site_name = args
         .site_name
         .clone()
@@ -66,7 +68,10 @@ pub fn run(ctx: &mut Context, args: &MkdocsArgs) -> Result<Output> {
     let style = &ctx.style;
     let mut human = String::new();
     if written.is_empty() {
-        let _ = writeln!(human, "Everything is already generated. Use --force to overwrite.");
+        let _ = writeln!(
+            human,
+            "Everything is already generated. Use --force to overwrite."
+        );
     } else {
         let _ = writeln!(human, "Generated {}", written.join(", "));
     }
@@ -74,7 +79,10 @@ pub fn run(ctx: &mut Context, args: &MkdocsArgs) -> Result<Output> {
         let _ = writeln!(
             human,
             "{}",
-            style.dim(&format!("Left alone (already present): {})", skipped.join(", ")))
+            style.dim(&format!(
+                "Left alone (already present): {})",
+                skipped.join(", ")
+            ))
         );
     }
     let _ = writeln!(human, "\n{}", style.bold("  make serve"));
@@ -119,10 +127,17 @@ struct NavEntry {
 fn build_nav(pages: &[PageRecord]) -> Vec<NavEntry> {
     let mut children: HashMap<Option<String>, Vec<&PageRecord>> = HashMap::new();
     for page in pages {
-        children.entry(page.parent_id.clone()).or_default().push(page);
+        children
+            .entry(page.parent_id.clone())
+            .or_default()
+            .push(page);
     }
     for siblings in children.values_mut() {
-        siblings.sort_by(|a, b| a.position.cmp(&b.position).then_with(|| a.title.cmp(&b.title)));
+        siblings.sort_by(|a, b| {
+            a.position
+                .cmp(&b.position)
+                .then_with(|| a.title.cmp(&b.title))
+        });
     }
 
     // A page whose parent is not in the workspace is shown at the top level,
@@ -130,12 +145,23 @@ fn build_nav(pages: &[PageRecord]) -> Vec<NavEntry> {
     let known: Vec<&str> = pages.iter().map(|p| p.page_id.as_str()).collect();
     let mut roots: Vec<&PageRecord> = children
         .iter()
-        .filter(|(parent, _)| parent.as_ref().is_none_or(|id| !known.contains(&id.as_str())))
+        .filter(|(parent, _)| {
+            parent
+                .as_ref()
+                .is_none_or(|id| !known.contains(&id.as_str()))
+        })
         .flat_map(|(_, siblings)| siblings.iter().copied())
         .collect();
-    roots.sort_by(|a, b| a.position.cmp(&b.position).then_with(|| a.title.cmp(&b.title)));
+    roots.sort_by(|a, b| {
+        a.position
+            .cmp(&b.position)
+            .then_with(|| a.title.cmp(&b.title))
+    });
 
-    let mut nav: Vec<NavEntry> = roots.iter().map(|page| entry_for(page, &children, 0)).collect();
+    let mut nav: Vec<NavEntry> = roots
+        .iter()
+        .map(|page| entry_for(page, &children, 0))
+        .collect();
 
     // A cycle in the hierarchy leaves pages with no root to hang from. Showing
     // them at the top level is better than dropping them from the site.
@@ -165,11 +191,18 @@ fn entry_for(
         children
             .get(&Some(page.page_id.clone()))
             .map(|siblings| {
-                siblings.iter().map(|child| entry_for(child, children, depth + 1)).collect()
+                siblings
+                    .iter()
+                    .map(|child| entry_for(child, children, depth + 1))
+                    .collect()
             })
             .unwrap_or_default()
     };
-    NavEntry { title: page.title.clone(), path: page.local_path.clone(), children: kids }
+    NavEntry {
+        title: page.title.clone(),
+        path: page.local_path.clone(),
+        children: kids,
+    }
 }
 
 fn collect_paths(entries: &[NavEntry], out: &mut Vec<String>) {
@@ -184,8 +217,12 @@ fn render_nav(entries: &[NavEntry], indent: usize) -> String {
     let mut out = String::new();
     for entry in entries {
         if entry.children.is_empty() {
-            let _ =
-                writeln!(out, "{pad}- {}: {}", yaml_scalar(&entry.title), yaml_scalar(&entry.path));
+            let _ = writeln!(
+                out,
+                "{pad}- {}: {}",
+                yaml_scalar(&entry.title),
+                yaml_scalar(&entry.path)
+            );
         } else {
             // The parent page becomes the section's own landing page, which is
             // what `navigation.indexes` renders.
@@ -295,7 +332,9 @@ dependencies = [
     "mkdocs-material>=9.5",
 ]
 "#,
-        name = space.to_lowercase().replace(|c: char| !c.is_ascii_alphanumeric(), "-"),
+        name = space
+            .to_lowercase()
+            .replace(|c: char| !c.is_ascii_alphanumeric(), "-"),
         space = space,
     )
 }
@@ -408,10 +447,12 @@ fn foreign_entry(docs: &Path) -> Option<String> {
         return Some("a file".to_string());
     }
     let entries = std::fs::read_dir(docs).ok()?;
-    entries.filter_map(std::result::Result::ok).find_map(|entry| {
-        let is_link = entry.file_type().is_ok_and(|t| t.is_symlink());
-        (!is_link).then(|| entry.file_name().to_string_lossy().into_owned())
-    })
+    entries
+        .filter_map(std::result::Result::ok)
+        .find_map(|entry| {
+            let is_link = entry.file_type().is_ok_and(|t| t.is_symlink());
+            (!is_link).then(|| entry.file_name().to_string_lossy().into_owned())
+        })
 }
 
 /// Everything that belongs in the site: pages, their child directories, and
@@ -512,7 +553,13 @@ mod tests {
     fn a_parent_page_becomes_its_own_section_landing_page() {
         let pages = vec![
             page("1", "Team Handbook", "Team Handbook.md", None, 1),
-            page("2", "Onboarding", "Team Handbook/Onboarding.md", Some("1"), 1),
+            page(
+                "2",
+                "Onboarding",
+                "Team Handbook/Onboarding.md",
+                Some("1"),
+                1,
+            ),
         ];
         let nav = render_nav(&build_nav(&pages), 0);
 
@@ -525,8 +572,10 @@ mod tests {
 
     #[test]
     fn navigation_follows_the_order_the_space_uses() {
-        let pages =
-            vec![page("1", "Zebra", "Zebra.md", None, 1), page("2", "Alpha", "Alpha.md", None, 2)];
+        let pages = vec![
+            page("1", "Zebra", "Zebra.md", None, 1),
+            page("2", "Alpha", "Alpha.md", None, 2),
+        ];
         let nav = render_nav(&build_nav(&pages), 0);
         assert!(
             nav.find("Zebra").unwrap() < nav.find("Alpha").unwrap(),
@@ -543,8 +592,10 @@ mod tests {
 
     #[test]
     fn a_hierarchy_cycle_does_not_hang() {
-        let pages =
-            vec![page("1", "A", "A.md", Some("2"), 1), page("2", "B", "B.md", Some("1"), 1)];
+        let pages = vec![
+            page("1", "A", "A.md", Some("2"), 1),
+            page("2", "B", "B.md", Some("1"), 1),
+        ];
         let nav = render_nav(&build_nav(&pages), 0);
         assert!(!nav.is_empty(), "both pages still reachable");
     }
@@ -559,10 +610,19 @@ mod tests {
     #[test]
     fn the_config_names_the_things_the_workspace_needs() {
         let yml = mkdocs_yml("Docs", "https://wiki.corp", &[]);
-        assert!(yml.contains("docs_dir: docs"), "MkDocs needs a child directory");
-        assert!(yml.contains("navigation.indexes"), "parents are section landing pages");
+        assert!(
+            yml.contains("docs_dir: docs"),
+            "MkDocs needs a child directory"
+        );
+        assert!(
+            yml.contains("navigation.indexes"),
+            "parents are section landing pages"
+        );
         assert!(yml.contains("!.*/**"), "attachments must be un-excluded");
-        assert!(yml.contains(".*/storage.xml"), "but confed's own sidecar files stay out");
+        assert!(
+            yml.contains(".*/storage.xml"),
+            "but confed's own sidecar files stay out"
+        );
         assert!(yml.contains("admonition"), "confed renders GitHub alerts");
         assert!(yml.contains("pymdownx.details"), "confed renders <details>");
         assert!(yml.contains("CLAUDE.md"), "agent docs are not pages");
@@ -589,6 +649,9 @@ mod tests {
 
         let content = std::fs::read_to_string(dir.path().join(".gitignore")).unwrap();
         assert!(content.contains(".state.db"), "existing entries survive");
-        assert!(ensure_gitignore(dir.path()).unwrap().is_empty(), "running again adds nothing");
+        assert!(
+            ensure_gitignore(dir.path()).unwrap().is_empty(),
+            "running again adds nothing"
+        );
     }
 }

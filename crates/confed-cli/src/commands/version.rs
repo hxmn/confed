@@ -22,7 +22,11 @@ pub fn run(args: &VersionArgs) -> Result<Output> {
 
     let mut human = format!("confed {}\n", changelog::VERSION);
     let _ = writeln!(human, "json envelope schema {JSON_SCHEMA_VERSION}");
-    let _ = writeln!(human, ".state.db schema {}", confed_core::state::SCHEMA_VERSION);
+    let _ = writeln!(
+        human,
+        ".state.db schema {}",
+        confed_core::state::SCHEMA_VERSION
+    );
 
     if args.changelog {
         for release in &releases {
@@ -37,7 +41,10 @@ pub fn run(args: &VersionArgs) -> Result<Output> {
     if args.changelog && releases.is_empty() {
         output = output.warn(match &args.since {
             Some(since) => format!("nothing newer than {since} is recorded in this build"),
-            None => format!("this build's changelog has no entry for {}", changelog::VERSION),
+            None => format!(
+                "this build's changelog has no entry for {}",
+                changelog::VERSION
+            ),
         });
     }
     Ok(output)
@@ -57,7 +64,9 @@ fn selected_releases(args: &VersionArgs) -> Result<Vec<Release>> {
             }
             Ok(changelog::since(since))
         }
-        None => Ok(changelog::for_version(changelog::VERSION).into_iter().collect()),
+        None => Ok(changelog::for_version(changelog::VERSION)
+            .into_iter()
+            .collect()),
     }
 }
 
@@ -73,7 +82,10 @@ mod tests {
     use super::*;
 
     fn args(changelog: bool, since: Option<&str>) -> VersionArgs {
-        VersionArgs { changelog, since: since.map(str::to_string) }
+        VersionArgs {
+            changelog,
+            since: since.map(str::to_string),
+        }
     }
 
     #[test]
@@ -81,8 +93,13 @@ mod tests {
         let out = run(&args(false, None)).unwrap();
         assert_eq!(out.result["version"], json!(changelog::VERSION));
         assert_eq!(out.result["json_schema"], json!(JSON_SCHEMA_VERSION));
-        assert_eq!(out.result["state_schema"], json!(confed_core::state::SCHEMA_VERSION));
-        assert!(out.human.starts_with(&format!("confed {}", changelog::VERSION)));
+        assert_eq!(
+            out.result["state_schema"],
+            json!(confed_core::state::SCHEMA_VERSION)
+        );
+        assert!(out
+            .human
+            .starts_with(&format!("confed {}", changelog::VERSION)));
         assert!(out.result["changelog"].as_array().unwrap().is_empty());
     }
 

@@ -7,7 +7,9 @@ use super::*;
 /// claims, as `(ref, text)` — usually left by deleted comments, which Data
 /// Center does not unwrap.
 pub fn orphan_markers(ws: &Workspace, page_id: &str) -> Result<Vec<(String, String)>> {
-    let Some(page) = ws.state().get_page(page_id)? else { return Ok(Vec::new()) };
+    let Some(page) = ws.state().get_page(page_id)? else {
+        return Ok(Vec::new());
+    };
     let known: Vec<String> = ws
         .state()
         .page_comments(page_id)?
@@ -16,10 +18,12 @@ pub fn orphan_markers(ws: &Workspace, page_id: &str) -> Result<Vec<(String, Stri
         .filter_map(|a| serde_json::from_str::<confed_api::InlineAnchor>(a).ok())
         .filter_map(|a| a.marker_ref)
         .collect();
-    Ok(confed_converter::selection::marker_refs(&page.storage_body)?
-        .into_iter()
-        .filter(|(r, _)| !known.contains(r))
-        .collect())
+    Ok(
+        confed_converter::selection::marker_refs(&page.storage_body)?
+            .into_iter()
+            .filter(|(r, _)| !known.contains(r))
+            .collect(),
+    )
 }
 
 /// The root of the thread `comment` is in.
@@ -31,7 +35,10 @@ pub(super) fn thread_root(
     let all = ws.state().page_comments(page_id)?;
     let mut current = comment.0.clone();
     for _ in 0..all.len() {
-        match all.iter().find(|c| c.comment_id == current).and_then(|c| c.parent_comment_id.clone())
+        match all
+            .iter()
+            .find(|c| c.comment_id == current)
+            .and_then(|c| c.parent_comment_id.clone())
         {
             Some(parent) => current = parent,
             None => break,
@@ -48,8 +55,10 @@ pub(super) fn find_comment(
     let state = ws.state();
     if let Some(page_id) = state.comment_page(comment_id)? {
         let page = state.get_page(&page_id)?;
-        let comment =
-            state.page_comments(&page_id)?.into_iter().find(|c| c.comment_id == comment_id);
+        let comment = state
+            .page_comments(&page_id)?
+            .into_iter()
+            .find(|c| c.comment_id == comment_id);
         if let (Some(page), Some(comment)) = (page, comment) {
             return Ok((page, comment));
         }
@@ -75,7 +84,8 @@ pub fn pending_comment_work(ws: &Workspace, page_path: &str) -> usize {
         .and_then(|c| crate::frontmatter::parse(&c, page_path).ok())
         .map_or(0, |f| f.drafts().count());
     let sidecar = std::fs::read_to_string(
-        ws.absolute(&paths::sidecar_for(page_path)).join(comments::COMMENTS_FILENAME),
+        ws.absolute(&paths::sidecar_for(page_path))
+            .join(comments::COMMENTS_FILENAME),
     )
     .ok()
     .and_then(|t| comments::parse(&t).ok())
@@ -89,7 +99,8 @@ pub fn pending_comment_work(ws: &Workspace, page_path: &str) -> usize {
 pub(super) fn sidecar_is_current(ws: &Workspace, page_id: &str, page_path: &str) -> Result<bool> {
     let records = ws.state().page_comments(page_id)?;
     let existing = std::fs::read_to_string(
-        ws.absolute(&paths::sidecar_for(page_path)).join(comments::COMMENTS_FILENAME),
+        ws.absolute(&paths::sidecar_for(page_path))
+            .join(comments::COMMENTS_FILENAME),
     )
     .ok()
     .and_then(|text| comments::parse(&text).ok())
@@ -100,7 +111,9 @@ pub(super) fn sidecar_is_current(ws: &Workspace, page_id: &str, page_path: &str)
 /// The page file's stripped body, if it can be read.
 pub(super) fn local_body(ws: &Workspace, path: &str) -> Option<String> {
     let content = std::fs::read_to_string(ws.absolute(path)).ok()?;
-    crate::frontmatter::parse(&content, path).ok().map(|f| f.body)
+    crate::frontmatter::parse(&content, path)
+        .ok()
+        .map(|f| f.body)
 }
 
 /// How many times `text` occurs in the server's page text — counted with
@@ -215,8 +228,12 @@ impl SyncEngine {
         text: &str,
         storage: &str,
     ) -> Result<Option<Comment>> {
-        let known: Vec<String> =
-            ws.state().page_comments(page_id)?.into_iter().map(|c| c.comment_id).collect();
+        let known: Vec<String> = ws
+            .state()
+            .page_comments(page_id)?
+            .into_iter()
+            .map(|c| c.comment_id)
+            .collect();
         let fold = |t: &str| t.trim().replace('\u{a0}', " ");
         let listed = self.client.list_comments(&PageId::new(page_id)).await?;
         Ok(listed.into_iter().find(|c| {
@@ -224,7 +241,9 @@ impl SyncEngine {
                 && c.kind == CommentKind::Inline
                 && c.parent_comment_id.is_none()
                 && c.body_storage.trim() == storage.trim()
-                && c.anchor.as_ref().is_some_and(|a| fold(&a.text) == fold(text))
+                && c.anchor
+                    .as_ref()
+                    .is_some_and(|a| fold(&a.text) == fold(text))
         }))
     }
 
@@ -258,8 +277,12 @@ impl SyncEngine {
         draft: &comments::SidecarComment,
         storage: &str,
     ) -> Result<Option<Comment>> {
-        let known: Vec<String> =
-            ws.state().page_comments(page_id.as_str())?.into_iter().map(|c| c.comment_id).collect();
+        let known: Vec<String> = ws
+            .state()
+            .page_comments(page_id.as_str())?
+            .into_iter()
+            .map(|c| c.comment_id)
+            .collect();
         let listed = self.client.list_comments(page_id).await?;
         Ok(listed.into_iter().find(|c| {
             !known.contains(&c.id.0)
@@ -292,10 +315,16 @@ impl SyncEngine {
             let journal = format!(
                 "pending_comment:{}:{}",
                 record.page_id,
-                hash_str(&format!("{}\u{0}{storage}", draft.reply_to.as_deref().unwrap_or("")))
+                hash_str(&format!(
+                    "{}\u{0}{storage}",
+                    draft.reply_to.as_deref().unwrap_or("")
+                ))
             );
             if ws.state().get_meta(&journal)?.is_some() {
-                if let Some(found) = self.find_lost_comment(ws, page_id, &draft, &storage).await? {
+                if let Some(found) = self
+                    .find_lost_comment(ws, page_id, &draft, &storage)
+                    .await?
+                {
                     ws.state()
                         .upsert_comment(&self.named_record(ws, &record.page_id, &found).await?)?;
                     if found.parent_comment_id.is_some() {
@@ -324,18 +353,22 @@ impl SyncEngine {
                         &record.local_path,
                         self.client.flavor() == confed_api::Flavor::Cloud,
                     )?;
-                    let posted =
-                        self.client.add_inline_comment(page_id, &selection, &storage).await?;
+                    let posted = self
+                        .client
+                        .add_inline_comment(page_id, &selection, &storage)
+                        .await?;
                     ws.state()
                         .upsert_comment(&self.named_record(ws, &record.page_id, &posted).await?)?;
-                    self.adopt_comment_version(ws, &record.page_id, &posted).await?;
+                    self.adopt_comment_version(ws, &record.page_id, &posted)
+                        .await?;
                     posted
                 }
                 _ => {
                     let parent = draft.reply_to.as_deref().map(confed_api::CommentId::new);
                     let parent_is_inline = parent.as_ref().is_some_and(|p| {
                         ws.state().page_comments(&record.page_id).is_ok_and(|all| {
-                            all.iter().any(|c| c.comment_id == p.0 && c.kind == "inline")
+                            all.iter()
+                                .any(|c| c.comment_id == p.0 && c.kind == "inline")
                         })
                     });
                     let posted = match &parent {
@@ -343,7 +376,9 @@ impl SyncEngine {
                         // reply goes to the thread, as the web UI does it.
                         Some(parent) if parent_is_inline => {
                             let root = thread_root(ws, &record.page_id, parent)?;
-                            self.client.add_inline_reply(page_id, &root, &storage).await?
+                            self.client
+                                .add_inline_reply(page_id, &root, &storage)
+                                .await?
                         }
                         _ => {
                             self.client
@@ -375,9 +410,14 @@ impl SyncEngine {
                     self.client.flavor()
                 )));
             }
-            self.client.resolve_comment(&confed_api::CommentId::new(&id)).await?;
-            if let Some(mut c) =
-                ws.state().page_comments(&record.page_id)?.into_iter().find(|c| c.comment_id == id)
+            self.client
+                .resolve_comment(&confed_api::CommentId::new(&id))
+                .await?;
+            if let Some(mut c) = ws
+                .state()
+                .page_comments(&record.page_id)?
+                .into_iter()
+                .find(|c| c.comment_id == id)
             {
                 c.resolved = true;
                 ws.state().upsert_comment(&c)?;
@@ -404,7 +444,9 @@ impl SyncEngine {
             let path = ws
                 .absolute(&paths::sidecar_for(&record.local_path))
                 .join(comments::COMMENTS_FILENAME);
-            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
             let mut sidecar = comments::parse(&text)?;
             if sidecar.drafts().next().is_none() && sidecar.resolve_requests.is_empty() {
                 continue;
@@ -417,8 +459,9 @@ impl SyncEngine {
 
             // One page's failure is reported with the others', not raised:
             // what this push already sent must still reach the caller.
-            if let Err(e) =
-                self.push_page_comments(ws, &record, &page_id, &path, &mut sidecar, &mut work).await
+            if let Err(e) = self
+                .push_page_comments(ws, &record, &page_id, &path, &mut sidecar, &mut work)
+                .await
             {
                 work.failed.push(FailedPage {
                     page_id: record.page_id.clone(),
@@ -434,12 +477,15 @@ impl SyncEngine {
         // work is reported, not dropped: the dry run lists it too.
         let (files, _) = worktree::read_working_files(ws)?;
         for local in &files {
-            let Some(page_id) = local.file.frontmatter.page_id() else { continue };
+            let Some(page_id) = local.file.frontmatter.page_id() else {
+                continue;
+            };
             if ws.state().get_page(page_id)?.is_some() || !opts.covers(page_id, &local.path) {
                 continue;
             }
             let sidecar = std::fs::read_to_string(
-                ws.absolute(&paths::sidecar_for(&local.path)).join(comments::COMMENTS_FILENAME),
+                ws.absolute(&paths::sidecar_for(&local.path))
+                    .join(comments::COMMENTS_FILENAME),
             )
             .ok()
             .and_then(|t| comments::parse(&t).ok());
@@ -449,12 +495,15 @@ impl SyncEngine {
             if !has_work {
                 continue;
             }
-            let exists =
-                match self.client.get_page(&PageId::new(page_id), BodyFormat::Storage).await {
-                    Ok(_) => true,
-                    Err(confed_api::ApiError::NotFound(_)) => false,
-                    Err(e) => return Err(e.into()),
-                };
+            let exists = match self
+                .client
+                .get_page(&PageId::new(page_id), BodyFormat::Storage)
+                .await
+            {
+                Ok(_) => true,
+                Err(confed_api::ApiError::NotFound(_)) => false,
+                Err(e) => return Err(e.into()),
+            };
             work.failed.push(FailedPage {
                 page_id: page_id.to_string(),
                 title: local.file.frontmatter.title.clone(),
@@ -517,8 +566,12 @@ impl SyncEngine {
                 .map_err(|e| ConfedError::io(format!("reading {}", op.path), e))?;
             let file = crate::frontmatter::parse(&content, &op.path)?;
             let convert_opts = page_convert_options(ws, &op.path)?;
-            let base =
-                op.page_id.as_deref().map(|id| ws.state().get_page(id)).transpose()?.flatten();
+            let base = op
+                .page_id
+                .as_deref()
+                .map(|id| ws.state().get_page(id))
+                .transpose()?
+                .flatten();
             let storage = match base {
                 Some(base) => self.build_storage(&base, &file.marked_body(), &convert_opts)?,
                 None => confed_converter::markdown_to_storage(&file.body, &convert_opts)?,
@@ -535,7 +588,10 @@ impl SyncEngine {
         }
         for record in ws.state().all_pages()? {
             if !opts.covers(&record.page_id, &record.local_path)
-                || plan.comment_failures.iter().any(|f| f.page_id == record.page_id)
+                || plan
+                    .comment_failures
+                    .iter()
+                    .any(|f| f.page_id == record.page_id)
             {
                 continue;
             }
@@ -566,7 +622,9 @@ impl SyncEngine {
             if let Ok(content) = std::fs::read_to_string(ws.absolute(&record.local_path)) {
                 if let Ok(file) = crate::frontmatter::parse(&content, &record.local_path) {
                     for draft in file.drafts() {
-                        let Some((start, end)) = draft_span(&file.body, draft) else { continue };
+                        let Some((start, end)) = draft_span(&file.body, draft) else {
+                            continue;
+                        };
                         let what = format!(
                             "inline comment on \"{}\"",
                             marks::plain_text(&file.body[start..end]).trim()
@@ -582,7 +640,11 @@ impl SyncEngine {
     /// A page that has comment work but no longer exists on the server: a
     /// failure that says so, rather than whatever the comment endpoint answers.
     pub(super) async fn page_gone(&self, record: &PageRecord) -> Result<Option<FailedPage>> {
-        match self.client.get_page(&PageId::new(&record.page_id), BodyFormat::Storage).await {
+        match self
+            .client
+            .get_page(&PageId::new(&record.page_id), BodyFormat::Storage)
+            .await
+        {
             Ok(_) => Ok(None),
             Err(confed_api::ApiError::NotFound(_)) => Ok(Some(FailedPage {
                 page_id: record.page_id.clone(),
@@ -630,14 +692,19 @@ impl SyncEngine {
     ) -> Result<Vec<String>> {
         let (page, record) = find_comment(ws, comment_id)?;
         self.client
-            .delete_comment(&confed_api::CommentId::new(comment_id), comment_kind(&record))
+            .delete_comment(
+                &confed_api::CommentId::new(comment_id),
+                comment_kind(&record),
+            )
             .await?;
         // The whole thread below it, replies to replies included.
         let all = ws.state().page_comments(&page.page_id)?;
         let mut gone = vec![comment_id.to_string()];
         let mut replies = Vec::new();
         while let Some(reply) = all.iter().find(|c| {
-            c.parent_comment_id.as_ref().is_some_and(|p| gone.contains(p))
+            c.parent_comment_id
+                .as_ref()
+                .is_some_and(|p| gone.contains(p))
                 && !gone.contains(&c.comment_id)
         }) {
             gone.push(reply.comment_id.clone());
@@ -657,8 +724,9 @@ impl SyncEngine {
         ws: &mut Workspace,
         page: &PageRecord,
     ) -> Result<()> {
-        let path =
-            ws.absolute(&paths::sidecar_for(&page.local_path)).join(comments::COMMENTS_FILENAME);
+        let path = ws
+            .absolute(&paths::sidecar_for(&page.local_path))
+            .join(comments::COMMENTS_FILENAME);
         let sidecar = std::fs::read_to_string(&path)
             .ok()
             .and_then(|t| comments::parse(&t).ok())
@@ -709,7 +777,9 @@ impl SyncEngine {
     ) -> Result<Vec<String>> {
         let path = record.local_path.clone();
         let abs = ws.absolute(&path);
-        let Ok(content) = std::fs::read_to_string(&abs) else { return Ok(Vec::new()) };
+        let Ok(content) = std::fs::read_to_string(&abs) else {
+            return Ok(Vec::new());
+        };
         let Ok(file) = crate::frontmatter::parse(&content, &path) else {
             return Ok(Vec::new());
         };
@@ -726,9 +796,16 @@ impl SyncEngine {
             let content = std::fs::read_to_string(&abs)
                 .map_err(|e| ConfedError::io(format!("reading {path}"), e))?;
             let mut file = crate::frontmatter::parse(&content, &path)?;
-            let Some(draft) = file.drafts().find(|d| d.end.is_some()).cloned() else { break };
-            let Some((start, end)) = draft_span(&file.body, &draft) else { break };
-            let base = ws.state().get_page(&record.page_id)?.unwrap_or_else(|| record.clone());
+            let Some(draft) = file.drafts().find(|d| d.end.is_some()).cloned() else {
+                break;
+            };
+            let Some((start, end)) = draft_span(&file.body, &draft) else {
+                break;
+            };
+            let base = ws
+                .state()
+                .get_page(&record.page_id)?
+                .unwrap_or_else(|| record.clone());
             refuse_unpushed_block(ws, &base, &file.body, start, end, &path)?;
 
             let local = draft_anchor(&file.body, start, end);
@@ -749,7 +826,8 @@ impl SyncEngine {
             );
             let lost = match ws.state().get_meta(&journal)? {
                 Some(_) => {
-                    self.find_lost_inline(ws, &record.page_id, &local.text, &storage).await?
+                    self.find_lost_inline(ws, &record.page_id, &local.text, &storage)
+                        .await?
                 }
                 None => None,
             };
@@ -759,11 +837,14 @@ impl SyncEngine {
                 self.name_draft(ws, &abs, &content, &mut file, &draft, &new_record)?;
                 ws.state().delete_meta(&journal)?;
                 added.push(found.id.0.clone());
-                self.adopt_comment_version(ws, &record.page_id, &found).await?;
+                self.adopt_comment_version(ws, &record.page_id, &found)
+                    .await?;
                 continue;
             }
-            let page =
-                self.client.get_page(&PageId::new(&record.page_id), BodyFormat::Storage).await?;
+            let page = self
+                .client
+                .get_page(&PageId::new(&record.page_id), BodyFormat::Storage)
+                .await?;
             let fold = self.client.flavor() == confed_api::Flavor::Cloud;
             let anchor = selection_on(
                 &page.body_storage,
@@ -821,7 +902,8 @@ impl SyncEngine {
             self.name_draft(ws, &abs, &content, &mut file, &draft, &new_record)?;
             ws.state().delete_meta(&journal)?;
             added.push(posted.id.0.clone());
-            self.adopt_comment_version(ws, &record.page_id, &posted).await?;
+            self.adopt_comment_version(ws, &record.page_id, &posted)
+                .await?;
         }
         Ok(added)
     }
@@ -843,7 +925,10 @@ impl SyncEngine {
             .state()
             .get_page(page_id)?
             .ok_or_else(|| ConfedError::NotFound(format!("page {page_id} is not tracked here")))?;
-        let page = self.client.get_page(&PageId::new(page_id), BodyFormat::Storage).await?;
+        let page = self
+            .client
+            .get_page(&PageId::new(page_id), BodyFormat::Storage)
+            .await?;
         if page.summary.version != base.version {
             return Err(ConfedError::state_with_hint(
                 format!(
@@ -907,8 +992,13 @@ impl SyncEngine {
         page_id: &str,
         posted: &Comment,
     ) -> Result<()> {
-        let page = self.client.get_page(&PageId::new(page_id), BodyFormat::Storage).await?;
-        let Some(base) = ws.state().get_page(page_id)? else { return Ok(()) };
+        let page = self
+            .client
+            .get_page(&PageId::new(page_id), BodyFormat::Storage)
+            .await?;
+        let Some(base) = ws.state().get_page(page_id)? else {
+            return Ok(());
+        };
         if page.body_storage == base.storage_body && page.summary.version == base.version {
             return Ok(());
         }
@@ -950,8 +1040,13 @@ impl SyncEngine {
         ws: &mut Workspace,
         page_id: &str,
     ) -> Result<bool> {
-        let Some(base) = ws.state().get_page(page_id)? else { return Ok(false) };
-        let page = self.client.get_page(&PageId::new(page_id), BodyFormat::Storage).await?;
+        let Some(base) = ws.state().get_page(page_id)? else {
+            return Ok(false);
+        };
+        let page = self
+            .client
+            .get_page(&PageId::new(page_id), BodyFormat::Storage)
+            .await?;
         if page.summary.version != base.version || page.body_storage == base.storage_body {
             return Ok(false);
         }

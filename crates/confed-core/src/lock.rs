@@ -26,8 +26,12 @@ impl WorkspaceLock {
     /// Take the lock, or explain who holds it.
     pub fn acquire(dir: &Path) -> Result<Self> {
         let path = dir.join(LOCK_FILENAME);
-        let opened =
-            OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path);
+        let opened = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path);
         let mut file =
             opened.map_err(|e| ConfedError::io(format!("opening {}", path.display()), e))?;
         // A process another thread is spawning holds a copy of the descriptor
@@ -111,7 +115,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         for leftover in ["0\n", "999999\n", "garbage", ""] {
             std::fs::write(dir.path().join(LOCK_FILENAME), leftover).unwrap();
-            assert!(WorkspaceLock::acquire(dir.path()).is_ok(), "left over: {leftover:?}");
+            assert!(
+                WorkspaceLock::acquire(dir.path()).is_ok(),
+                "left over: {leftover:?}"
+            );
         }
     }
 
@@ -140,7 +147,10 @@ mod tests {
         };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while WorkspaceLock::acquire(dir.path()).is_ok() {
-            assert!(std::time::Instant::now() < deadline, "the other process never took the lock");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the other process never took the lock"
+            );
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         let err = WorkspaceLock::acquire(dir.path()).unwrap_err();
@@ -152,7 +162,10 @@ mod tests {
         // to exec; killed before then, the lock lives a moment longer.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while WorkspaceLock::acquire(dir.path()).is_err() {
-            assert!(std::time::Instant::now() < deadline, "released when the holder died");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "released when the holder died"
+            );
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }

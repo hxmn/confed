@@ -70,7 +70,10 @@ impl Auth {
             }
             Auth::Bearer(secret) => rb.header(
                 reqwest::header::AUTHORIZATION,
-                sensitive(zeroize::Zeroizing::new(format!("Bearer {}", secret.expose()))),
+                sensitive(zeroize::Zeroizing::new(format!(
+                    "Bearer {}",
+                    secret.expose()
+                ))),
             ),
             Auth::None => rb,
         }
@@ -159,7 +162,12 @@ struct Pacer {
 
 impl Pacer {
     fn new(min_interval: Duration) -> Self {
-        Self { min_interval, floor: min_interval, last: None, hold_until: None }
+        Self {
+            min_interval,
+            floor: min_interval,
+            last: None,
+            hold_until: None,
+        }
     }
 
     fn take(&mut self) -> Option<Duration> {
@@ -186,16 +194,18 @@ impl Pacer {
     /// unpaced client — a gap of zero — at zero, so a first 429 sets a gap of
     /// its own.
     fn on_rate_limit(&mut self) {
-        self.min_interval =
-            (self.min_interval * 2).max(FIRST_RATE_LIMIT_GAP).min(Duration::from_secs(2));
+        self.min_interval = (self.min_interval * 2)
+            .max(FIRST_RATE_LIMIT_GAP)
+            .min(Duration::from_secs(2));
     }
 
     fn on_success(&mut self) {
         if self.min_interval > self.floor {
             // Recover slowly: 10% back toward the floor per successful call.
             let delta = self.min_interval.saturating_sub(self.floor) / 10;
-            self.min_interval =
-                self.min_interval.saturating_sub(delta.max(Duration::from_millis(1)));
+            self.min_interval = self
+                .min_interval
+                .saturating_sub(delta.max(Duration::from_millis(1)));
         }
     }
 }
@@ -249,7 +259,12 @@ struct UploadProgress {
 
 impl UploadProgress {
     fn new(len: u64) -> Self {
-        Self { started: Instant::now(), last: AtomicU64::new(0), sent: AtomicU64::new(0), len }
+        Self {
+            started: Instant::now(),
+            last: AtomicU64::new(0),
+            sent: AtomicU64::new(0),
+            len,
+        }
     }
 
     fn restart(&self) {
@@ -258,7 +273,8 @@ impl UploadProgress {
     }
 
     fn touch(&self) {
-        self.last.store(self.started.elapsed().as_millis() as u64, Ordering::Relaxed);
+        self.last
+            .store(self.started.elapsed().as_millis() as u64, Ordering::Relaxed);
     }
 
     fn advance(&self, bytes: usize) {
@@ -325,8 +341,11 @@ pub struct Http {
 
 impl Http {
     pub fn new(base_url: &str, auth: Auth, concurrency: usize) -> ApiResult<Self> {
-        let normalized =
-            if base_url.ends_with('/') { base_url.to_string() } else { format!("{base_url}/") };
+        let normalized = if base_url.ends_with('/') {
+            base_url.to_string()
+        } else {
+            format!("{base_url}/")
+        };
         let base = Url::parse(&normalized)?;
         // Cloud redirects http to https, and the redirect drops the
         // credential: every request would then fail as if it had no
@@ -433,7 +452,9 @@ impl Http {
             let segment = segment.to_ascii_lowercase().replace("%2e", ".");
             segment == "." || segment == ".."
         }) {
-            return Err(ApiError::Url(format!("{path}: a path with `.` or `..` segments")));
+            return Err(ApiError::Url(format!(
+                "{path}: a path with `.` or `..` segments"
+            )));
         }
         let trimmed = path.trim_start_matches('/');
         let url = self.base.join(trimmed)?;
@@ -489,7 +510,8 @@ impl Http {
     where
         F: Fn() -> reqwest::RequestBuilder,
     {
-        self.send_waiting(context, idempotent, Wait::Request, build).await
+        self.send_waiting(context, idempotent, Wait::Request, build)
+            .await
     }
 
     async fn send_waiting<F>(
@@ -627,9 +649,11 @@ impl Http {
         rb: reqwest::RequestBuilder,
     ) -> Result<reqwest::Response, Unanswered> {
         match wait {
-            Wait::Request => {
-                rb.timeout(self.timeouts.request).send().await.map_err(Unanswered::Http)
-            }
+            Wait::Request => rb
+                .timeout(self.timeouts.request)
+                .send()
+                .await
+                .map_err(Unanswered::Http),
             Wait::Download => match tokio::time::timeout(self.timeouts.stall, rb.send()).await {
                 Ok(result) => result.map_err(Unanswered::Http),
                 Err(_) => Err(Unanswered::Stalled(format!(
@@ -710,7 +734,8 @@ impl Http {
         path: &str,
         body: &B,
     ) -> ApiResult<T> {
-        self.send_json(reqwest::Method::POST, path, body, false).await
+        self.send_json(reqwest::Method::POST, path, body, false)
+            .await
     }
 
     /// POST JSON once and keep whatever came back, success or not: for a
@@ -724,8 +749,10 @@ impl Http {
     ) -> ApiResult<WebAnswer> {
         let url = self.url(path)?;
         let ctx = format!("POST {path}");
-        let payload = serde_json::to_vec(body)
-            .map_err(|e| ApiError::Decode { context: ctx.clone(), source: e })?;
+        let payload = serde_json::to_vec(body).map_err(|e| ApiError::Decode {
+            context: ctx.clone(),
+            source: e,
+        })?;
         tracing::trace!(target: "confed::http", context = %ctx,
             body = %String::from_utf8_lossy(&payload), "request");
         self.send_web(|| {
@@ -744,7 +771,8 @@ impl Http {
         let url = self.url(path)?;
         let ctx = format!("PUT {path}");
         self.send_with_retry(&ctx, true, || {
-            self.request(reqwest::Method::PUT, url.clone()).header("X-Atlassian-Token", "no-check")
+            self.request(reqwest::Method::PUT, url.clone())
+                .header("X-Atlassian-Token", "no-check")
         })
         .await?;
         Ok(())
@@ -769,10 +797,11 @@ impl Http {
         let url = self.url(path)?;
         let ctx = format!("{method} {path}");
         // A body carrying a password is wiped once sent; this copy at least.
-        let payload = zeroize::Zeroizing::new(
-            serde_json::to_vec(body)
-                .map_err(|e| ApiError::Decode { context: ctx.clone(), source: e })?,
-        );
+        let payload =
+            zeroize::Zeroizing::new(serde_json::to_vec(body).map_err(|e| ApiError::Decode {
+                context: ctx.clone(),
+                source: e,
+            })?);
         // Credentials travel in headers, so a body is safe to show when tracing
         // what was sent — except the few that carry a password themselves.
         let shown = if traced {
@@ -849,14 +878,21 @@ impl Http {
             .filter(|v| v.contains('='))
             .collect();
         debug!(target: "confed::http", status, final_url = %final_url, "web page");
-        Ok(WebAnswer { status, final_url, cookies, body: resp.text().await? })
+        Ok(WebAnswer {
+            status,
+            final_url,
+            cookies,
+            body: resp.text().await?,
+        })
     }
 
     pub async fn delete(&self, path: &str) -> ApiResult<()> {
         let url = self.url(path)?;
         let ctx = format!("DELETE {path}");
-        self.send_with_retry(&ctx, true, || self.request(reqwest::Method::DELETE, url.clone()))
-            .await?;
+        self.send_with_retry(&ctx, true, || {
+            self.request(reqwest::Method::DELETE, url.clone())
+        })
+        .await?;
         Ok(())
     }
 
@@ -865,7 +901,9 @@ impl Http {
         let url = self.url(path)?;
         let ctx = format!("DELETE {path}");
         let resp = self
-            .send_with_retry(&ctx, true, || self.request(reqwest::Method::DELETE, url.clone()))
+            .send_with_retry(&ctx, true, || {
+                self.request(reqwest::Method::DELETE, url.clone())
+            })
             .await?;
         decode(resp, &ctx).await
     }
@@ -934,8 +972,11 @@ impl Http {
         // Streamed from disk, never read into memory whole: an attachment
         // can be larger than the memory confed may use.
         let len = tokio::fs::metadata(file).await?.len();
-        let filename =
-            file.file_name().and_then(|n| n.to_str()).unwrap_or("attachment").to_string();
+        let filename = file
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("attachment")
+            .to_string();
         let progress = Arc::new(UploadProgress::new(len));
 
         let resp = self
@@ -974,7 +1015,10 @@ impl Http {
 /// extension. Confluence sniffs the content as well; this only has to be a
 /// type, and the right one for what previews care about.
 pub fn media_type_for(filename: &str) -> &'static str {
-    let ext = filename.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    let ext = filename
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
     match ext.as_str() {
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
@@ -1038,7 +1082,10 @@ fn sync_dir(dir: Option<&Path>) {
 /// page's sidecar directory alongside real attachments: whichever half of the
 /// name a scanner keys on, a partial can never be mistaken for user content.
 pub fn partial_path(dest: &Path) -> std::path::PathBuf {
-    let name = dest.file_name().and_then(|n| n.to_str()).unwrap_or("download");
+    let name = dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("download");
     dest.with_file_name(format!(".{name}{PARTIAL_SUFFIX}"))
 }
 
@@ -1058,12 +1105,14 @@ async fn stream_to_file(
     let mut written = 0u64;
     let mut stream = resp.bytes_stream();
     loop {
-        let next = tokio::time::timeout(stall, stream.next()).await.map_err(|_| {
-            ApiError::network(format!(
-                "{context}: the download stopped: no data for {}s after {written} bytes",
-                stall.as_secs()
-            ))
-        })?;
+        let next = tokio::time::timeout(stall, stream.next())
+            .await
+            .map_err(|_| {
+                ApiError::network(format!(
+                    "{context}: the download stopped: no data for {}s after {written} bytes",
+                    stall.as_secs()
+                ))
+            })?;
         let Some(chunk) = next else { break };
         let chunk = chunk?;
         written += chunk.len() as u64;
@@ -1142,8 +1191,10 @@ async fn decode<T: DeserializeOwned>(resp: reqwest::Response, context: &str) -> 
     let text = resp.text().await?;
     if text.trim().is_empty() {
         // Some endpoints answer 204; let unit-ish targets succeed.
-        return serde_json::from_str("null")
-            .map_err(|e| ApiError::Decode { context: context.to_string(), source: e });
+        return serde_json::from_str("null").map_err(|e| ApiError::Decode {
+            context: context.to_string(),
+            source: e,
+        });
     }
     serde_json::from_str(&text).map_err(|e| {
         // A web page where the API was asked: almost always a single sign-on
@@ -1154,13 +1205,20 @@ async fn decode<T: DeserializeOwned>(resp: reqwest::Response, context: &str) -> 
                  sign-in page in front of Confluence, which this credential does not get past"
             ))
         } else {
-            ApiError::Decode { context: context.to_string(), source: e }
+            ApiError::Decode {
+                context: context.to_string(),
+                source: e,
+            }
         }
     })
 }
 
 fn parse_retry_after(resp: &reqwest::Response) -> Option<Duration> {
-    let value = resp.headers().get(reqwest::header::RETRY_AFTER)?.to_str().ok()?;
+    let value = resp
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?;
     if let Ok(secs) = value.trim().parse::<u64>() {
         return Some(Duration::from_secs(secs.min(300)));
     }
@@ -1178,32 +1236,64 @@ mod tests {
     /// redirect would drop the credential.
     #[test]
     fn an_http_cloud_address_is_refused_with_the_https_one() {
-        let auth = || Auth::Basic { user: "a@b.c".into(), secret: Secret::new("tok") };
-        let err = Http::new("http://example.atlassian.net/wiki", auth(), 1).err().unwrap();
+        let auth = || Auth::Basic {
+            user: "a@b.c".into(),
+            secret: Secret::new("tok"),
+        };
+        let err = Http::new("http://example.atlassian.net/wiki", auth(), 1)
+            .err()
+            .unwrap();
         let said = err.to_string();
-        assert!(said.contains("https://example.atlassian.net/wiki"), "{said}");
+        assert!(
+            said.contains("https://example.atlassian.net/wiki"),
+            "{said}"
+        );
         assert!(Http::new("https://example.atlassian.net/wiki", auth(), 1).is_ok());
-        assert!(Http::new("http://wiki.corp", auth(), 1).is_ok(), "Data Center may use http");
+        assert!(
+            Http::new("http://wiki.corp", auth(), 1).is_ok(),
+            "Data Center may use http"
+        );
     }
 
     /// A Cloud site's address without `/wiki` is refused with the one to use:
     /// Cloud answers it with a 404 that names no cause.
     #[test]
     fn a_cloud_address_without_wiki_is_refused_with_the_right_one() {
-        let auth = || Auth::Basic { user: "a@b.c".into(), secret: Secret::new("tok") };
-        for given in ["https://example.atlassian.net", "https://example.atlassian.net/"] {
+        let auth = || Auth::Basic {
+            user: "a@b.c".into(),
+            secret: Secret::new("tok"),
+        };
+        for given in [
+            "https://example.atlassian.net",
+            "https://example.atlassian.net/",
+        ] {
             let said = Http::new(given, auth(), 1).err().unwrap().to_string();
-            assert!(said.contains("use https://example.atlassian.net/wiki"), "{said}");
+            assert!(
+                said.contains("use https://example.atlassian.net/wiki"),
+                "{said}"
+            );
         }
-        let said = Http::new("http://example.atlassian.net", auth(), 1).err().unwrap().to_string();
-        assert!(said.contains("use https://example.atlassian.net/wiki"), "both at once: {said}");
+        let said = Http::new("http://example.atlassian.net", auth(), 1)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            said.contains("use https://example.atlassian.net/wiki"),
+            "both at once: {said}"
+        );
         assert!(Http::new("https://example.atlassian.net/wiki/", auth(), 1).is_ok());
-        assert!(Http::new("https://wiki.corp", auth(), 1).is_ok(), "Data Center may be at /");
+        assert!(
+            Http::new("https://wiki.corp", auth(), 1).is_ok(),
+            "Data Center may be at /"
+        );
     }
 
     #[test]
     fn basic_auth_header_is_encoded_and_secret_stays_hidden() {
-        let auth = Auth::Basic { user: "a@b.c".into(), secret: Secret::new("tok") };
+        let auth = Auth::Basic {
+            user: "a@b.c".into(),
+            secret: Secret::new("tok"),
+        };
         assert!(format!("{auth:?}").contains("***"));
         assert!(!format!("{auth:?}").contains("tok"));
     }
@@ -1219,7 +1309,10 @@ mod tests {
 
         let name = tmp.file_name().and_then(|n| n.to_str()).unwrap();
         assert!(name.starts_with('.'), "hidden, so a dotfile rule skips it");
-        assert!(name.ends_with(PARTIAL_SUFFIX), "suffixed, so a suffix rule skips it");
+        assert!(
+            name.ends_with(PARTIAL_SUFFIX),
+            "suffixed, so a suffix rule skips it"
+        );
 
         // Extension-less names work too: the old naming produced "notes.confed-part"
         // for "notes", which collides with a real attachment of that name.
@@ -1231,11 +1324,18 @@ mod tests {
 
     #[test]
     fn backoff_grows_and_caps() {
-        let p = RetryPolicy { jitter: false, ..Default::default() };
+        let p = RetryPolicy {
+            jitter: false,
+            ..Default::default()
+        };
         assert_eq!(p.delay_for(0), Duration::from_millis(250));
         assert_eq!(p.delay_for(1), Duration::from_millis(500));
         assert_eq!(p.delay_for(2), Duration::from_secs(1));
-        assert_eq!(p.delay_for(20), Duration::from_secs(30), "capped at max_delay");
+        assert_eq!(
+            p.delay_for(20),
+            Duration::from_secs(30),
+            "capped at max_delay"
+        );
     }
 
     #[test]
@@ -1271,7 +1371,11 @@ mod tests {
         let started = Instant::now();
         let calls = (0..4).map(|_| http.get_json::<serde_json::Value>("x", &[]));
         futures::future::join_all(calls).await;
-        assert!(started.elapsed() >= Duration::from_millis(300), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() >= Duration::from_millis(300),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     /// A 429's Retry-After holds back the requests in flight beside it.
@@ -1298,7 +1402,9 @@ mod tests {
         let other = async {
             // Sent once the 429 has come back, while its pause is still on.
             tokio::time::sleep(Duration::from_millis(200)).await;
-            http.get_json::<serde_json::Value>("other", &[]).await.unwrap();
+            http.get_json::<serde_json::Value>("other", &[])
+                .await
+                .unwrap();
             started.elapsed()
         };
         let (first, other_done) = tokio::join!(limited, other);
@@ -1332,21 +1438,28 @@ mod tests {
     #[test]
     fn a_path_that_climbs_is_refused() {
         let http = Http::new("https://wiki.example.test/confluence", Auth::None, 4).unwrap();
-        for bad in
-            ["rest/api/content/1/../../admin", "rest/api/content/%2E%2E/x", "./rest", "a/./b"]
-        {
+        for bad in [
+            "rest/api/content/1/../../admin",
+            "rest/api/content/%2E%2E/x",
+            "./rest",
+            "a/./b",
+        ] {
             assert!(matches!(http.url(bad), Err(ApiError::Url(_))), "{bad}");
         }
-        assert!(http.url("rest/api/content/1001?expand=a..b").is_ok(), "dots in a query are fine");
+        assert!(
+            http.url("rest/api/content/1001?expand=a..b").is_ok(),
+            "dots in a query are fine"
+        );
         assert!(http.url("download/attachments/1001/v1.2.png").is_ok());
     }
 
     #[test]
     fn a_backslash_or_a_control_character_cannot_climb_out_of_a_route() {
         let http = Http::new("https://wiki.example.test/confluence", Auth::None, 4).unwrap();
-        for path in
-            ["rest/api/content/1001\\..\\..\\..\\admin/users", "rest/api/content/.\t./.\t./x"]
-        {
+        for path in [
+            "rest/api/content/1001\\..\\..\\..\\admin/users",
+            "rest/api/content/.\t./.\t./x",
+        ] {
             assert!(http.url(path).is_err(), "{path:?} was accepted");
         }
         assert!(http.url("rest/api/content/1001").is_ok());

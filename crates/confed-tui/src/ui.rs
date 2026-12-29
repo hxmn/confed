@@ -18,7 +18,11 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) {
     let area = frame.area();
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Min(3), Constraint::Length(1)])
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Min(3),
+            Constraint::Length(1),
+        ])
         .split(area);
 
     draw_header(frame, app, chunks[0]);
@@ -50,7 +54,10 @@ fn draw_header(frame: &mut Frame<'_>, app: &App, area: Rect) {
             Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
         ));
     }
-    spans.push(Span::styled("  ? help", Style::default().fg(Color::DarkGray)));
+    spans.push(Span::styled(
+        "  ? help",
+        Style::default().fg(Color::DarkGray),
+    ));
     frame.render_widget(
         Paragraph::new(Line::from(spans)).style(Style::default().bg(Color::Reset)),
         area,
@@ -117,7 +124,11 @@ fn draw_content(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     let title = match (app.view, app.selected_node()) {
         (View::Preview, Some(node)) => format!(" {} ", display_path(&node.path, node.label())),
         (View::Diff, Some(node)) => {
-            format!(" {} — {} ", display_path(&node.path, node.label()), app.diff_side.label())
+            format!(
+                " {} — {} ",
+                display_path(&node.path, node.label()),
+                app.diff_side.label()
+            )
         }
         (_, None) => " Nothing selected ".to_string(),
     };
@@ -137,7 +148,9 @@ fn draw_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
         let spinner = SPINNER[(app.frames as usize) % SPINNER.len()];
         spans.push(Span::styled(
             format!(" {spinner} {:.0}s ", app.job_elapsed().as_secs_f32()),
-            Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
         ));
     }
     if app.status.is_empty() {
@@ -171,7 +184,11 @@ fn draw_help(frame: &mut Frame<'_>, area: Rect) {
     frame.render_widget(Clear, popup);
     frame.render_widget(
         Paragraph::new(text)
-            .block(Block::default().borders(Borders::ALL).title(" Keys — any key closes "))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title(" Keys — any key closes "),
+            )
             .wrap(Wrap { trim: true }),
         popup,
     );
@@ -219,8 +236,10 @@ fn draw_plan(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let visible = rows[0].height as usize;
     let overflow = lines.len() > visible;
     let max_scroll = lines.len().saturating_sub(visible) as u16;
-    frame
-        .render_widget(Paragraph::new(lines).scroll((app.plan_scroll.min(max_scroll), 0)), rows[0]);
+    frame.render_widget(
+        Paragraph::new(lines).scroll((app.plan_scroll.min(max_scroll), 0)),
+        rows[0],
+    );
     let hint = if overflow {
         "Enter/y upload    Esc/n cancel    ↑/↓ scroll"
     } else {
@@ -236,7 +255,9 @@ fn draw_plan(frame: &mut Frame<'_>, app: &App, area: Rect) {
 }
 
 fn draw_resolver(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let Some(resolver) = &app.resolver else { return };
+    let Some(resolver) = &app.resolver else {
+        return;
+    };
 
     let rows = Layout::default()
         .direction(Direction::Vertical)
@@ -293,7 +314,9 @@ fn draw_resolver(frame: &mut Frame<'_>, app: &App, area: Rect) {
 pub(crate) fn pane_line(line: &PaneLine) -> Line<'static> {
     let style = match line.kind {
         LineKind::Plain => Style::default(),
-        LineKind::Heading => Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+        LineKind::Heading => Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD),
         LineKind::Meta => Style::default().fg(Color::DarkGray),
         LineKind::Hunk => Style::default().fg(Color::Magenta),
         LineKind::Add => Style::default().fg(Color::Green),
@@ -365,8 +388,9 @@ mod tests {
         let area = *buffer.area();
         (0..area.height)
             .map(|y| {
-                let row: String =
-                    (0..area.width).map(|x| buffer[(x, y)].symbol()).collect::<String>();
+                let row: String = (0..area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>();
                 row.trim_end().to_string()
             })
             .collect::<Vec<_>>()
@@ -425,12 +449,18 @@ mod tests {
                 kind: confed_core::sync::Blocked::Other,
             })
             .collect();
-        app.plan = Some(confed_core::sync::PushPlan { skipped, ..Default::default() });
+        app.plan = Some(confed_core::sync::PushPlan {
+            skipped,
+            ..Default::default()
+        });
         app.mode = crate::app::Mode::PushPlan;
         let rendered = frame(&mut app, 80, 24);
         assert!(rendered.contains("Enter/y upload"), "{rendered}");
         assert!(rendered.contains("scroll"), "{rendered}");
-        assert!(rendered.contains("Page 0.md") && !rendered.contains("Page 39.md"), "{rendered}");
+        assert!(
+            rendered.contains("Page 0.md") && !rendered.contains("Page 39.md"),
+            "{rendered}"
+        );
         app.plan_scroll = 100;
         let rendered = frame(&mut app, 80, 24);
         assert!(
@@ -445,9 +475,18 @@ mod tests {
         app.tree.set_all_expanded(false);
         app.filter = "week".into();
         let rendered = frame(&mut app, 62, 11);
-        assert!(rendered.contains("/week"), "the filter is shown in the title: {rendered}");
-        assert!(rendered.contains("Week One"), "matches stay visible: {rendered}");
-        assert!(rendered.contains("Onboarding"), "so do their ancestors: {rendered}");
+        assert!(
+            rendered.contains("/week"),
+            "the filter is shown in the title: {rendered}"
+        );
+        assert!(
+            rendered.contains("Week One"),
+            "matches stay visible: {rendered}"
+        );
+        assert!(
+            rendered.contains("Onboarding"),
+            "so do their ancestors: {rendered}"
+        );
     }
 
     #[test]

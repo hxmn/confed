@@ -169,7 +169,10 @@ pub fn parse_marker(comment: &str) -> Option<Marker> {
     if closing {
         Some(Marker::Close { id })
     } else {
-        Some(Marker::Open { id, note: note.to_string() })
+        Some(Marker::Open {
+            id,
+            note: note.to_string(),
+        })
     }
 }
 
@@ -218,7 +221,11 @@ pub(crate) fn sanitize_note(note: &str) -> String {
 /// The preview written into a mark for an existing comment: author, first line
 /// of the body, reply count.
 pub fn preview(author: Option<&str>, body_markdown: &str, replies: usize) -> String {
-    let first = body_markdown.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+    let first = body_markdown
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .trim();
     let mut text = sanitize_note(first);
     if text.chars().count() > PREVIEW_CHARS {
         let cut: String = text.chars().take(PREVIEW_CHARS - 1).collect();
@@ -270,18 +277,39 @@ pub fn strip(body: &str) -> Stripped {
             out.push_str(line);
             continue;
         }
-        strip_line(line, line_no, &mut out, &mut marks, &mut issues, &mut pending);
+        strip_line(
+            line,
+            line_no,
+            &mut out,
+            &mut marks,
+            &mut issues,
+            &mut pending,
+        );
     }
 
     for (id, opens) in pending {
         for (start, line, note) in opens {
-            issues.push(MarkIssue::Unterminated { id: id.clone(), line });
-            marks.push(Mark { id: id.clone(), start, end: None, text: String::new(), note, line });
+            issues.push(MarkIssue::Unterminated {
+                id: id.clone(),
+                line,
+            });
+            marks.push(Mark {
+                id: id.clone(),
+                start,
+                end: None,
+                text: String::new(),
+                note,
+                line,
+            });
         }
     }
     marks.sort_by_key(|m| (m.start, m.end.unwrap_or(usize::MAX)));
     issues.sort_by_key(MarkIssue::line);
-    Stripped { body: out, marks, issues }
+    Stripped {
+        body: out,
+        marks,
+        issues,
+    }
 }
 
 fn strip_line(
@@ -334,7 +362,10 @@ fn strip_line(
         let comment = &rest[..gt + 3];
         match parse_marker(comment) {
             Some(Marker::Open { id, note }) => {
-                pending.entry(id).or_default().push((out.len(), line_no, note));
+                pending
+                    .entry(id)
+                    .or_default()
+                    .push((out.len(), line_no, note));
             }
             Some(Marker::Close { id }) => match pending.get_mut(&id).and_then(Vec::pop) {
                 Some((start, line, note)) => {
@@ -444,7 +475,12 @@ pub fn apply(body: &str, marks: &[PlacedMark]) -> String {
         // Spans nest: at one offset the longest span opens first, and a span
         // that opened later closes first.
         let index = index as i64;
-        inserts.push((start, 1, (-(end as i64), index), open_marker(&m.id, &m.note)));
+        inserts.push((
+            start,
+            1,
+            (-(end as i64), index),
+            open_marker(&m.id, &m.note),
+        ));
         inserts.push((end, 0, (-(start as i64), -index), close_marker(&m.id)));
     }
     inserts.sort_by_key(|(offset, order, nesting, _)| (*offset, *order, *nesting));
@@ -496,7 +532,11 @@ fn opaque_ranges(body: &str) -> Vec<Opaque> {
         let unquoted = strip_quote_prefix(content);
         if let Some((ch, len, start)) = fence {
             if is_fence_close(unquoted, ch, len) {
-                out.push(Opaque { start, end: offset, block: true });
+                out.push(Opaque {
+                    start,
+                    end: offset,
+                    block: true,
+                });
                 fence = None;
             }
             continue;
@@ -508,7 +548,11 @@ fn opaque_ranges(body: &str) -> Vec<Opaque> {
         inline_opaque(content, line_start, &mut out);
     }
     if let Some((_, _, start)) = fence {
-        out.push(Opaque { start, end: body.len(), block: true });
+        out.push(Opaque {
+            start,
+            end: body.len(),
+            block: true,
+        });
     }
     out
 }
@@ -535,7 +579,11 @@ fn inline_opaque(line: &str, base: usize, out: &mut Vec<Opaque>) {
                 }
                 match closed {
                     Some(end) => {
-                        out.push(Opaque { start: base + i, end: base + end, block: false });
+                        out.push(Opaque {
+                            start: base + i,
+                            end: base + end,
+                            block: false,
+                        });
                         i = end;
                     }
                     None => i += ticks,
@@ -553,7 +601,11 @@ fn inline_opaque(line: &str, base: usize, out: &mut Vec<Opaque>) {
                 };
                 match close {
                     Some(end) => {
-                        out.push(Opaque { start: base + i, end: base + end, block: false });
+                        out.push(Opaque {
+                            start: base + i,
+                            end: base + end,
+                            block: false,
+                        });
                         i = end;
                     }
                     None => i += 1,
@@ -622,7 +674,11 @@ pub(crate) fn normalize_line_starts(body: &str) -> String {
             out.push(line.to_string());
             continue;
         }
-        out.push(format!("{prefix}{}{markers}{}{newline}", &rest[..skip], &rest[skip..]));
+        out.push(format!(
+            "{prefix}{}{markers}{}{newline}",
+            &rest[..skip],
+            &rest[skip..]
+        ));
     }
     out.concat()
 }
@@ -714,7 +770,9 @@ fn leading_markers(s: &str) -> (String, &str) {
 fn first_char_span(s: &str) -> usize {
     let delims = s.len() - s.trim_start_matches(['*', '_', '~']).len();
     let rest = &s[delims..];
-    let Some(first) = rest.chars().next() else { return 0 };
+    let Some(first) = rest.chars().next() else {
+        return 0;
+    };
     let unit = match first {
         '`' => {
             let ticks = rest.chars().take_while(|&c| c == '`').count();
@@ -761,7 +819,9 @@ pub(crate) fn sentinel_char(index: usize) -> char {
 
 fn sentinel_index(c: char) -> Option<usize> {
     let code = c as u32;
-    (SENTINEL_BASE..SENTINEL_BASE + 0x1000).contains(&code).then(|| (code - SENTINEL_BASE) as usize)
+    (SENTINEL_BASE..SENTINEL_BASE + 0x1000)
+        .contains(&code)
+        .then(|| (code - SENTINEL_BASE) as usize)
 }
 
 /// Place marks into `canonical`, the block rendered without marks, using
@@ -788,8 +848,10 @@ pub(crate) fn place(canonical: &str, with_sentinels: &str, table: &[Sentinel]) -
     }
 
     // 2. Map offsets in `plain` to offsets in `canonical`.
-    let mapped: Vec<(usize, usize)> =
-        found.iter().map(|&(off, i)| (map_offset(&plain, canonical, off), i)).collect();
+    let mapped: Vec<(usize, usize)> = found
+        .iter()
+        .map(|&(off, i)| (map_offset(&plain, canonical, off), i))
+        .collect();
 
     // 3. Fold sentinels into spans: first opener and last closer per id.
     let mut spans: Vec<PlacedMark> = Vec::new();
@@ -810,7 +872,11 @@ pub(crate) fn place(canonical: &str, with_sentinels: &str, table: &[Sentinel]) -
                 id: s.id.clone(),
                 start: off,
                 end: off,
-                note: if s.open { s.note.clone() } else { String::new() },
+                note: if s.open {
+                    s.note.clone()
+                } else {
+                    String::new()
+                },
             }),
         }
     }
@@ -848,11 +914,16 @@ fn map_offset(from: &str, to: &str, offset: usize) -> usize {
     if from == to {
         return offset;
     }
-    let diff = TextDiff::configure().algorithm(Algorithm::RawMyers).diff_chars(from, to);
+    let diff = TextDiff::configure()
+        .algorithm(Algorithm::RawMyers)
+        .diff_chars(from, to);
     let from_chars: Vec<&str> = diff.iter_old_slices().collect();
     let to_chars: Vec<&str> = diff.iter_new_slices().collect();
     let byte_at = |chars: &[&str], n: usize| {
-        chars[..n.min(chars.len())].iter().map(|c| c.len()).sum::<usize>()
+        chars[..n.min(chars.len())]
+            .iter()
+            .map(|c| c.len())
+            .sum::<usize>()
     };
     // The character index in `from` at `offset`.
     let mut acc = 0;
@@ -871,7 +942,11 @@ fn map_offset(from: &str, to: &str, offset: usize) -> usize {
     let mut insert_start: Option<usize> = None;
     for op in diff.ops() {
         match *op {
-            DiffOp::Equal { old_index, new_index, len } => {
+            DiffOp::Equal {
+                old_index,
+                new_index,
+                len,
+            } => {
                 if from_idx < old_index + len {
                     if from_idx == old_index {
                         if let Some(at) = insert_start {
@@ -882,7 +957,11 @@ fn map_offset(from: &str, to: &str, offset: usize) -> usize {
                 }
                 insert_start = None;
             }
-            DiffOp::Delete { old_index, old_len, new_index } => {
+            DiffOp::Delete {
+                old_index,
+                old_len,
+                new_index,
+            } => {
                 if from_idx < old_index + old_len {
                     return byte_at(&to_chars, new_index);
                 }
@@ -891,11 +970,20 @@ fn map_offset(from: &str, to: &str, offset: usize) -> usize {
             DiffOp::Insert { new_index, .. } => {
                 insert_start.get_or_insert(new_index);
             }
-            DiffOp::Replace { old_index, old_len, new_index, new_len } => {
+            DiffOp::Replace {
+                old_index,
+                old_len,
+                new_index,
+                new_len,
+            } => {
                 if from_idx < old_index + old_len {
                     // Inside a replaced stretch: land at its start if the
                     // sentinel was at its start, otherwise at its end.
-                    let at = if from_idx == old_index { new_index } else { new_index + new_len };
+                    let at = if from_idx == old_index {
+                        new_index
+                    } else {
+                        new_index + new_len
+                    };
                     return byte_at(&to_chars, at);
                 }
                 insert_start = None;
@@ -925,7 +1013,12 @@ fn nudge(text: &str, p: &PlacedMark) -> PlacedMark {
             break;
         }
     }
-    PlacedMark { id: p.id.clone(), start, end, note: p.note.clone() }
+    PlacedMark {
+        id: p.id.clone(),
+        start,
+        end,
+        note: p.note.clone(),
+    }
 }
 
 /// The text a reader sees for a stretch of inline Markdown — what Confluence
@@ -993,18 +1086,33 @@ mod tests {
     fn markers_parse_and_print() {
         assert_eq!(
             parse_marker("<!--c 77120 Alice: hi-->"),
-            Some(Marker::Open { id: c("77120"), note: "Alice: hi".into() })
+            Some(Marker::Open {
+                id: c("77120"),
+                note: "Alice: hi".into()
+            })
         );
         assert_eq!(
             parse_marker("<!-- c 1 -->"),
-            Some(Marker::Open { id: c("1"), note: String::new() })
+            Some(Marker::Open {
+                id: c("1"),
+                note: String::new()
+            })
         );
-        assert_eq!(parse_marker("<!--/c 1-->"), Some(Marker::Close { id: c("1") }));
+        assert_eq!(
+            parse_marker("<!--/c 1-->"),
+            Some(Marker::Close { id: c("1") })
+        );
         assert_eq!(
             parse_marker("<!--c new Is this right?-->"),
-            Some(Marker::Open { id: MarkId::New, note: "Is this right?".into() })
+            Some(Marker::Open {
+                id: MarkId::New,
+                note: "Is this right?".into()
+            })
         );
-        assert_eq!(parse_marker("<!--/c new-->"), Some(Marker::Close { id: MarkId::New }));
+        assert_eq!(
+            parse_marker("<!--/c new-->"),
+            Some(Marker::Close { id: MarkId::New })
+        );
         assert_eq!(parse_marker("<!--comment-->"), None);
         assert_eq!(parse_marker("<!--c is for cookie-->"), None);
         assert_eq!(parse_marker("<!-- confed:toc -->"), None);
@@ -1077,8 +1185,14 @@ mod tests {
         assert_eq!(
             s.issues,
             vec![
-                MarkIssue::Unterminated { id: c("1"), line: 1 },
-                MarkIssue::UnmatchedClose { id: c("2"), line: 3 },
+                MarkIssue::Unterminated {
+                    id: c("1"),
+                    line: 1
+                },
+                MarkIssue::UnmatchedClose {
+                    id: c("2"),
+                    line: 3
+                },
             ]
         );
         assert_eq!(s.marks.len(), 1, "an unterminated mark is still reported");
@@ -1092,7 +1206,13 @@ mod tests {
         let s = strip(body);
         assert_eq!(s.body, body);
         assert!(s.marks.is_empty());
-        assert_eq!(s.issues, vec![MarkIssue::InFence { id: c("1"), line: 2 }]);
+        assert_eq!(
+            s.issues,
+            vec![MarkIssue::InFence {
+                id: c("1"),
+                line: 2
+            }]
+        );
     }
 
     #[test]
@@ -1104,7 +1224,12 @@ mod tests {
     #[test]
     fn apply_then_strip_round_trips() {
         let clean = "Complete your first week checklist today.\n";
-        let placed = vec![PlacedMark { id: c("7"), start: 14, end: 34, note: "A: hi".into() }];
+        let placed = vec![PlacedMark {
+            id: c("7"),
+            start: 14,
+            end: 34,
+            note: "A: hi".into(),
+        }];
         let marked = apply(clean, &placed);
         assert_eq!(
             marked,
@@ -1118,7 +1243,12 @@ mod tests {
 
     #[test]
     fn apply_never_writes_into_a_fence_a_code_span_or_a_tag() {
-        let m = |start, end| PlacedMark { id: c("1"), start, end, note: String::new() };
+        let m = |start, end| PlacedMark {
+            id: c("1"),
+            start,
+            end,
+            note: String::new(),
+        };
         let raw = "x\n\n```confluence\n<p>(<code>Time</code>)</p>\n```\n";
         let inside = raw.find("Time").unwrap();
         assert_eq!(apply(raw, &[m(inside, inside + 4)]), raw, "inside a fence");
@@ -1126,11 +1256,19 @@ mod tests {
 
         let code = "a `b c` d\n";
         assert_eq!(apply(code, &[m(3, 5)]), code, "inside a code span");
-        assert_eq!(apply(code, &[m(2, 7)]), "a <!--c 1-->`b c`<!--/c 1--> d\n", "around one");
+        assert_eq!(
+            apply(code, &[m(2, 7)]),
+            "a <!--c 1-->`b c`<!--/c 1--> d\n",
+            "around one"
+        );
 
         let tag = "a <span class=\"x\">b</span> c\n";
         assert_eq!(apply(tag, &[m(5, 12)]), tag, "inside a tag");
-        assert_eq!(strip(&apply(tag, &[m(18, 19)])).body, tag, "between tags is fine");
+        assert_eq!(
+            strip(&apply(tag, &[m(18, 19)])).body,
+            tag,
+            "between tags is fine"
+        );
         assert_eq!(apply(tag, &[m(18, 19)]).matches("<!--c 1-->").count(), 1);
     }
 
@@ -1139,11 +1277,20 @@ mod tests {
         // Every offset pair on a body with each opaque construct: the layer
         // must always come back out, leaving fences byte-identical.
         let body = "Intro `co de` and <b>bold</b>.\n\n```confluence\n<p>(<code>x</code>)</p>\n```\n\n- tail\n";
-        let offsets: Vec<usize> = (0..=body.len()).filter(|&i| body.is_char_boundary(i)).collect();
+        let offsets: Vec<usize> = (0..=body.len())
+            .filter(|&i| body.is_char_boundary(i))
+            .collect();
         for &start in &offsets {
             for &end in offsets.iter().filter(|&&e| e > start) {
-                let marked =
-                    apply(body, &[PlacedMark { id: c("1"), start, end, note: "n".into() }]);
+                let marked = apply(
+                    body,
+                    &[PlacedMark {
+                        id: c("1"),
+                        start,
+                        end,
+                        note: "n".into(),
+                    }],
+                );
                 let s = strip(&marked);
                 assert_eq!(s.body, body, "{start}..{end}: {marked}");
                 assert!(s.issues.is_empty(), "{start}..{end}: {marked}");
@@ -1153,7 +1300,12 @@ mod tests {
 
     #[test]
     fn spans_on_the_same_text_nest_instead_of_crossing() {
-        let m = |id: &str, start, end| PlacedMark { id: c(id), start, end, note: String::new() };
+        let m = |id: &str, start, end| PlacedMark {
+            id: c(id),
+            start,
+            end,
+            note: String::new(),
+        };
         assert_eq!(
             apply("x text y\n", &[m("1", 2, 6), m("2", 2, 6)]),
             "x <!--c 1--><!--c 2-->text<!--/c 2--><!--/c 1--> y\n"
@@ -1177,10 +1329,23 @@ mod tests {
     fn adjacent_spans_close_before_the_next_opens() {
         let clean = "xab\n";
         let placed = vec![
-            PlacedMark { id: c("1"), start: 1, end: 2, note: String::new() },
-            PlacedMark { id: c("2"), start: 2, end: 3, note: String::new() },
+            PlacedMark {
+                id: c("1"),
+                start: 1,
+                end: 2,
+                note: String::new(),
+            },
+            PlacedMark {
+                id: c("2"),
+                start: 2,
+                end: 3,
+                note: String::new(),
+            },
         ];
-        assert_eq!(apply(clean, &placed), "x<!--c 1-->a<!--/c 1--><!--c 2-->b<!--/c 2-->\n");
+        assert_eq!(
+            apply(clean, &placed),
+            "x<!--c 1-->a<!--/c 1--><!--c 2-->b<!--/c 2-->\n"
+        );
     }
 
     #[test]
@@ -1206,8 +1371,16 @@ mod tests {
 
     fn table(id: &str, note: &str) -> Vec<Sentinel> {
         vec![
-            Sentinel { id: c(id), open: true, note: note.into() },
-            Sentinel { id: c(id), open: false, note: String::new() },
+            Sentinel {
+                id: c(id),
+                open: true,
+                note: note.into(),
+            },
+            Sentinel {
+                id: c(id),
+                open: false,
+                note: String::new(),
+            },
         ]
     }
 
@@ -1259,7 +1432,10 @@ mod tests {
         let t = table("1", "n");
         let canonical = "**a b** c";
         let with = "**\u{E000}a b\u{E001}**\u{E000} c\u{E001}";
-        assert_eq!(place(canonical, with, &t), "**<!--c 1 n-->a b** c<!--/c 1-->");
+        assert_eq!(
+            place(canonical, with, &t),
+            "**<!--c 1 n-->a b** c<!--/c 1-->"
+        );
     }
 
     #[test]
@@ -1279,7 +1455,12 @@ mod tests {
         assert_eq!(
             apply(
                 "first week\n",
-                &[PlacedMark { id: c("1"), start: 0, end: 10, note: String::new() }]
+                &[PlacedMark {
+                    id: c("1"),
+                    start: 0,
+                    end: 10,
+                    note: String::new()
+                }]
             ),
             "f<!--c 1-->irst week<!--/c 1-->\n"
         );
@@ -1287,7 +1468,12 @@ mod tests {
         assert_eq!(
             apply(
                 "**bold** x\n",
-                &[PlacedMark { id: c("1"), start: 0, end: 8, note: String::new() }]
+                &[PlacedMark {
+                    id: c("1"),
+                    start: 0,
+                    end: 8,
+                    note: String::new()
+                }]
             ),
             "**b<!--c 1-->old**<!--/c 1--> x\n"
         );
@@ -1295,20 +1481,38 @@ mod tests {
         assert_eq!(
             apply(
                 "`code` x\n",
-                &[PlacedMark { id: c("1"), start: 0, end: 6, note: String::new() }]
+                &[PlacedMark {
+                    id: c("1"),
+                    start: 0,
+                    end: 6,
+                    note: String::new()
+                }]
             ),
             "`code`<!--c 1--><!--/c 1--> x\n"
         );
         // In a list item the content starts after the bullet.
         assert_eq!(
-            apply("- item\n", &[PlacedMark { id: c("1"), start: 2, end: 6, note: String::new() }]),
+            apply(
+                "- item\n",
+                &[PlacedMark {
+                    id: c("1"),
+                    start: 2,
+                    end: 6,
+                    note: String::new()
+                }]
+            ),
             "- i<!--c 1-->tem<!--/c 1-->\n"
         );
         // At a continuation line it goes to the end of the previous line.
         assert_eq!(
             apply(
                 "one\ntwo\n",
-                &[PlacedMark { id: c("1"), start: 4, end: 7, note: String::new() }]
+                &[PlacedMark {
+                    id: c("1"),
+                    start: 4,
+                    end: 7,
+                    note: String::new()
+                }]
             ),
             "one<!--c 1-->\ntwo<!--/c 1-->\n"
         );
@@ -1316,7 +1520,12 @@ mod tests {
         assert_eq!(
             apply(
                 "one\\\ntwo\n",
-                &[PlacedMark { id: c("1"), start: 5, end: 8, note: String::new() }]
+                &[PlacedMark {
+                    id: c("1"),
+                    start: 5,
+                    end: 8,
+                    note: String::new()
+                }]
             ),
             "one<!--c 1-->\\\ntwo<!--/c 1-->\n"
         );
@@ -1324,7 +1533,12 @@ mod tests {
         assert_eq!(
             apply(
                 "one\ntwo\n",
-                &[PlacedMark { id: c("1"), start: 1, end: 4, note: String::new() }]
+                &[PlacedMark {
+                    id: c("1"),
+                    start: 1,
+                    end: 4,
+                    note: String::new()
+                }]
             ),
             "o<!--c 1-->ne<!--/c 1-->\ntwo\n"
         );
@@ -1334,23 +1548,42 @@ mod tests {
     fn the_intended_start_undoes_the_line_start_step() {
         let marked = apply(
             "Welcome to the team.\n",
-            &[PlacedMark { id: MarkId::New, start: 0, end: 7, note: "n".into() }],
+            &[PlacedMark {
+                id: MarkId::New,
+                start: 0,
+                end: 7,
+                note: "n".into(),
+            }],
         );
         let s = strip(&marked);
         let m = &s.marks[0];
         assert_eq!(m.text, "elcome", "the mark itself sits one character in");
-        assert_eq!(&s.body[intended_start(&s.body, m.start)..m.end.unwrap()], "Welcome");
+        assert_eq!(
+            &s.body[intended_start(&s.body, m.start)..m.end.unwrap()],
+            "Welcome"
+        );
 
         let body = "- **bold** item\n";
-        assert_eq!(intended_start(body, 5), 2, "past the bullet and the delimiters");
-        assert_eq!(intended_start("a Welcome\n", 3), 3, "mid-line opens stay put");
+        assert_eq!(
+            intended_start(body, 5),
+            2,
+            "past the bullet and the delimiters"
+        );
+        assert_eq!(
+            intended_start("a Welcome\n", 3),
+            3,
+            "mid-line opens stay put"
+        );
     }
 
     #[test]
     fn normalizing_a_user_written_draft_at_a_line_start() {
         let body = "<!--c new Is this right?-->The platform team<!--/c new--> owns it.\n";
         let fixed = normalize_line_starts(body);
-        assert_eq!(fixed, "T<!--c new Is this right?-->he platform team<!--/c new--> owns it.\n");
+        assert_eq!(
+            fixed,
+            "T<!--c new Is this right?-->he platform team<!--/c new--> owns it.\n"
+        );
         assert_eq!(normalize_line_starts(&fixed), fixed, "idempotent");
         assert_eq!(normalize_line_starts("plain\n"), "plain\n");
     }

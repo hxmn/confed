@@ -38,7 +38,11 @@ fn remove_locally(ctx: &mut Context, args: &RmArgs) -> Result<(Vec<Value>, Strin
                 human,
                 "  would remove {}{}",
                 record.local_path,
-                if args.push { " and delete it on the server" } else { "" }
+                if args.push {
+                    " and delete it on the server"
+                } else {
+                    ""
+                }
             )
         } else {
             writeln!(human, "  removed {}", record.local_path)
@@ -50,7 +54,11 @@ fn remove_locally(ctx: &mut Context, args: &RmArgs) -> Result<(Vec<Value>, Strin
         }));
     }
     if args.dry_run {
-        let _ = writeln!(human, "{}", ctx.style.dim("Dry run — nothing was removed or deleted."));
+        let _ = writeln!(
+            human,
+            "{}",
+            ctx.style.dim("Dry run — nothing was removed or deleted.")
+        );
     }
     Ok((removed, human))
 }
@@ -67,9 +75,13 @@ pub fn run(ctx: &mut Context, args: &RmArgs) -> Result<Output> {
     let _ = writeln!(
         human,
         "{}",
-        ctx.style.dim("Run `confed push --allow-delete` to delete them on the server.")
+        ctx.style
+            .dim("Run `confed push --allow-delete` to delete them on the server.")
     );
-    Ok(Output::new(json!({ "removed": removed, "dry_run": false }), human))
+    Ok(Output::new(
+        json!({ "removed": removed, "dry_run": false }),
+        human,
+    ))
 }
 
 /// `confed rm --push`: removed on disk, then deleted on the server.
@@ -103,15 +115,29 @@ pub async fn run_and_push(ctx: &mut Context, args: &RmArgs) -> Result<Output> {
     let _lock = ws.lock()?;
     // Only the pages named: an unscoped push would also upload every other
     // edit and delete any other page whose file is missing.
-    let scope: Vec<String> =
-        removed.iter().filter_map(|r| r["page_id"].as_str().map(str::to_string)).collect();
-    let outcome =
-        engine.push(ws, &PushOptions { scope, allow_delete: true, ..Default::default() }).await?;
+    let scope: Vec<String> = removed
+        .iter()
+        .filter_map(|r| r["page_id"].as_str().map(str::to_string))
+        .collect();
+    let outcome = engine
+        .push(
+            ws,
+            &PushOptions {
+                scope,
+                allow_delete: true,
+                ..Default::default()
+            },
+        )
+        .await?;
     for entry in &mut removed {
         let id = entry["page_id"].as_str().unwrap_or_default().to_string();
         entry["server_deleted"] = json!(outcome.deleted.iter().any(|d| d.page_id == id));
     }
-    let _ = writeln!(human, "Deleted {} page(s) on the server.", outcome.deleted.len());
+    let _ = writeln!(
+        human,
+        "Deleted {} page(s) on the server.",
+        outcome.deleted.len()
+    );
     output_json["removed"] = json!(removed);
     output_json["push"] = serde_json::to_value(&outcome)?;
     Ok(Output::new(output_json, human).with_push_outcome(&outcome))

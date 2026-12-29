@@ -55,7 +55,10 @@ fn file_of(ws: &Path, id: &str) -> PathBuf {
 
 /// The workspace-relative path of a file, as confed takes it.
 fn rel(ws: &Path, file: &Path) -> String {
-    file.strip_prefix(ws).unwrap().to_string_lossy().replace('\\', "/")
+    file.strip_prefix(ws)
+        .unwrap()
+        .to_string_lossy()
+        .replace('\\', "/")
 }
 
 /// Replace the frontmatter's `title:`.
@@ -96,7 +99,10 @@ fn set_labels(file: &Path, labels: &[&str]) {
             continue;
         }
         if fences == 1 && !done && line.starts_with("labels:") {
-            while lines.peek().is_some_and(|l| l.trim_start().starts_with("- ")) {
+            while lines
+                .peek()
+                .is_some_and(|l| l.trim_start().starts_with("- "))
+            {
                 lines.next();
             }
             out.push("labels:".to_string());
@@ -121,14 +127,19 @@ fn read(file: &Path) -> String {
 
 /// The titles of a page's children, in the server's order.
 async fn children(raw: &Raw, id: &str) -> Vec<String> {
-    let found = raw.ok(&format!("api/v2/pages/{id}/children?limit=250")).await;
+    let found = raw
+        .ok(&format!("api/v2/pages/{id}/children?limit=250"))
+        .await;
     let mut kids: Vec<(i64, String)> = found["results"]
         .as_array()
         .cloned()
         .unwrap_or_default()
         .iter()
         .map(|c| {
-            (c["childPosition"].as_i64().unwrap_or(0), c["title"].as_str().unwrap_or("").into())
+            (
+                c["childPosition"].as_i64().unwrap_or(0),
+                c["title"].as_str().unwrap_or("").into(),
+            )
         })
         .collect();
     kids.sort();
@@ -156,7 +167,11 @@ async fn labels(raw: &Raw, id: &str) -> Vec<String> {
 
 fn clean(site: &Site, ws: &Path) {
     let status = ok(site, ws, &["status", "--fetch", "--json"]);
-    assert_eq!(status["clean"], json!(true), "the workspace is in step: {status}");
+    assert_eq!(
+        status["clean"],
+        json!(true),
+        "the workspace is in step: {status}"
+    );
 }
 
 /// `new` at the top and under a page, a rename, `mv --before/--after` and a
@@ -173,10 +188,17 @@ async fn pages_are_created_renamed_moved_and_deleted() {
     ok(&site, &ws, &["new", "Top Page", "--push", "--json"]);
     let top = page_id(&ws.join("Top Page.md"));
     let page = raw.page(&top).await;
-    assert!(page["parentId"].is_null(), "a top-level file is a page at the top: {page}");
+    assert!(
+        page["parentId"].is_null(),
+        "a top-level file is a page at the top: {page}"
+    );
 
     for name in ["Child", "A", "B", "C"] {
-        ok(&site, &ws, &["new", &format!("Top Page/{name}"), "--push", "--json"]);
+        ok(
+            &site,
+            &ws,
+            &["new", &format!("Top Page/{name}"), "--push", "--json"],
+        );
     }
     let id = |name: &str| page_id(&ws.join(format!("Top Page/{name}.md")));
     let (child, a, b) = (id("Child"), id("A"), id("B"));
@@ -185,29 +207,87 @@ async fn pages_are_created_renamed_moved_and_deleted() {
         json!(top),
         "a child under its directory's page"
     );
-    assert_eq!(children(&raw, &top).await, ["Child", "A", "B", "C"], "created in order");
+    assert_eq!(
+        children(&raw, &top).await,
+        ["Child", "A", "B", "C"],
+        "created in order"
+    );
 
     set_title(&file_of(&ws, &child), "Child Renamed");
     ok(&site, &ws, &["push", "--json"]);
     assert_eq!(raw.page(&child).await["title"], json!("Child Renamed"));
 
-    ok(&site, &ws, &["mv", "Top Page/C.md", "--before", "Top Page/A.md", "--push", "--json"]);
-    assert_eq!(children(&raw, &top).await, ["Child Renamed", "C", "A", "B"], "--before");
-    ok(&site, &ws, &["mv", "Top Page/C.md", "--after", "Top Page/B.md", "--push", "--json"]);
-    assert_eq!(children(&raw, &top).await, ["Child Renamed", "A", "B", "C"], "--after");
+    ok(
+        &site,
+        &ws,
+        &[
+            "mv",
+            "Top Page/C.md",
+            "--before",
+            "Top Page/A.md",
+            "--push",
+            "--json",
+        ],
+    );
+    assert_eq!(
+        children(&raw, &top).await,
+        ["Child Renamed", "C", "A", "B"],
+        "--before"
+    );
+    ok(
+        &site,
+        &ws,
+        &[
+            "mv",
+            "Top Page/C.md",
+            "--after",
+            "Top Page/B.md",
+            "--push",
+            "--json",
+        ],
+    );
+    assert_eq!(
+        children(&raw, &top).await,
+        ["Child Renamed", "A", "B", "C"],
+        "--after"
+    );
 
-    let into = format!("{}/B.md", rel(&ws, &file_of(&ws, &child)).trim_end_matches(".md"));
-    ok(&site, &ws, &["mv", "Top Page/B.md", &into, "--push", "--json"]);
-    assert_eq!(raw.page(&b).await["parentId"], json!(child), "moved under another page");
+    let into = format!(
+        "{}/B.md",
+        rel(&ws, &file_of(&ws, &child)).trim_end_matches(".md")
+    );
+    ok(
+        &site,
+        &ws,
+        &["mv", "Top Page/B.md", &into, "--push", "--json"],
+    );
+    assert_eq!(
+        raw.page(&b).await["parentId"],
+        json!(child),
+        "moved under another page"
+    );
     assert_eq!(children(&raw, &top).await, ["Child Renamed", "A", "C"]);
 
     ok(&site, &ws, &["rm", "Top Page/A.md", "--json"]);
     ok(&site, &ws, &["push", "--json"]);
-    assert!(!gone(&raw, &a).await, "a push without --allow-delete deletes nothing");
+    assert!(
+        !gone(&raw, &a).await,
+        "a push without --allow-delete deletes nothing"
+    );
     ok(&site, &ws, &["push", "--allow-delete", "--json"]);
     assert!(gone(&raw, &a).await, "push --allow-delete deletes it");
 
-    ok(&site, &ws, &["rm", &rel(&ws, &file_of(&ws, &b)), "--push", "--yes", "--json"]);
+    ok(
+        &site,
+        &ws,
+        &[
+            "rm",
+            &rel(&ws, &file_of(&ws, &b)),
+            "--push",
+            "--yes",
+            "--json",
+        ],
+    );
     assert!(gone(&raw, &b).await, "rm --push deletes it at once");
 
     clean(&site, &ws);
@@ -226,10 +306,26 @@ async fn labels_round_trip() {
     let ws = space.clone_into(dir.path(), "ws");
     let raw = Raw::new(&site);
 
-    ok(&site, &ws, &["new", "Labelled", "--label", "Runbook", "--label", "Документ", "--push"]);
+    ok(
+        &site,
+        &ws,
+        &[
+            "new",
+            "Labelled",
+            "--label",
+            "Runbook",
+            "--label",
+            "Документ",
+            "--push",
+        ],
+    );
     let file = ws.join("Labelled.md");
     let id = page_id(&file);
-    assert_eq!(labels(&raw, &id).await, ["runbook", "документ"], "stored lowercase");
+    assert_eq!(
+        labels(&raw, &id).await,
+        ["runbook", "документ"],
+        "stored lowercase"
+    );
     clean(&site, &ws);
 
     set_labels(&file, &["runbook"]);
@@ -244,15 +340,33 @@ async fn labels_round_trip() {
         .await;
     assert!(status < 300, "adding a label: {status} {body}");
     ok(&site, &ws, &["pull", "Labelled.md", "--json"]);
-    assert!(read(&file).contains("from-server"), "pulled: {}", read(&file));
+    assert!(
+        read(&file).contains("from-server"),
+        "pulled: {}",
+        read(&file)
+    );
     clean(&site, &ws);
     ok(&site, &ws, &["fetch", "--json"]);
-    assert_eq!(labels(&raw, &id).await, ["from-server", "runbook"], "nothing wiped them");
+    assert_eq!(
+        labels(&raw, &id).await,
+        ["from-server", "runbook"],
+        "nothing wiped them"
+    );
 
     set_labels(&file, &["runbook", "from-server", "two words"]);
     let out = confed(&site, &ws, &["push", "--json"]);
-    assert_eq!(code(&out), 2, "a label with a space: {}{}", stdout(&out), stderr(&out));
-    assert_eq!(labels(&raw, &id).await, ["from-server", "runbook"], "nothing was sent");
+    assert_eq!(
+        code(&out),
+        2,
+        "a label with a space: {}{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    assert_eq!(
+        labels(&raw, &id).await,
+        ["from-server", "runbook"],
+        "nothing was sent"
+    );
     report();
 }
 
@@ -284,7 +398,12 @@ fn sidecar(dir: &Path) -> Vec<(String, Vec<u8>)> {
         .unwrap()
         .flatten()
         .filter(|e| e.path().is_file())
-        .map(|e| (e.file_name().to_string_lossy().into_owned(), std::fs::read(e.path()).unwrap()))
+        .map(|e| {
+            (
+                e.file_name().to_string_lossy().into_owned(),
+                std::fs::read(e.path()).unwrap(),
+            )
+        })
         .collect();
     files.sort();
     files
@@ -318,8 +437,10 @@ async fn attachments_round_trip() {
         };
         std::fs::write(src.join(name), bytes).unwrap();
     }
-    let paths: Vec<String> =
-        names.iter().map(|n| src.join(n).to_string_lossy().into_owned()).collect();
+    let paths: Vec<String> = names
+        .iter()
+        .map(|n| src.join(n).to_string_lossy().into_owned())
+        .collect();
     let mut args = vec!["attach", "Files.md"];
     args.extend(paths.iter().map(String::as_str));
     args.push("--json");
@@ -327,31 +448,51 @@ async fn attachments_round_trip() {
     append(&ws.join("Files.md"), "![](.Files/pic.png)");
     ok(&site, &ws, &["push", "--json"]);
 
-    let listed = raw.ok(&format!("api/v2/pages/{id}/attachments?limit=50")).await;
+    let listed = raw
+        .ok(&format!("api/v2/pages/{id}/attachments?limit=50"))
+        .await;
     let on_server: Vec<&Value> = listed["results"].as_array().unwrap().iter().collect();
-    let mut titles: Vec<&str> = on_server.iter().filter_map(|a| a["title"].as_str()).collect();
+    let mut titles: Vec<&str> = on_server
+        .iter()
+        .filter_map(|a| a["title"].as_str())
+        .collect();
     titles.sort();
     let mut want = names.clone();
     want.sort();
     assert_eq!(titles, want, "every file uploaded under its own name");
     let size = |name: &str| {
-        on_server.iter().find(|a| a["title"] == json!(name)).and_then(|a| a["fileSize"].as_u64())
+        on_server
+            .iter()
+            .find(|a| a["title"] == json!(name))
+            .and_then(|a| a["fileSize"].as_u64())
     };
     assert_eq!(size("big.bin"), Some(20 * 1024 * 1024));
-    let body = raw.page(&id).await["body"]["storage"]["value"].as_str().unwrap_or("").to_string();
-    assert!(body.contains("ri:filename=\"pic.png\""), "the body shows the image: {body}");
+    let body = raw.page(&id).await["body"]["storage"]["value"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    assert!(
+        body.contains("ri:filename=\"pic.png\""),
+        "the body shows the image: {body}"
+    );
     clean(&site, &ws);
 
     std::fs::write(ws.join(".Files/plan v1.txt"), "plan, second version\n").unwrap();
     ok(&site, &ws, &["push", "--json"]);
-    let listed = raw.ok(&format!("api/v2/pages/{id}/attachments?limit=50")).await;
+    let listed = raw
+        .ok(&format!("api/v2/pages/{id}/attachments?limit=50"))
+        .await;
     let plan = listed["results"]
         .as_array()
         .unwrap()
         .iter()
         .find(|a| a["title"] == json!("plan v1.txt"))
         .cloned();
-    assert_eq!(plan.unwrap()["version"]["number"], json!(2), "a new version, not a new file");
+    assert_eq!(
+        plan.unwrap()["version"]["number"],
+        json!(2),
+        "a new version, not a new file"
+    );
 
     let ws2 = space.clone_into(dir.path(), "ws2");
     assert_eq!(
@@ -360,10 +501,27 @@ async fn attachments_round_trip() {
         "the same bytes come back"
     );
 
-    ok(&site, &ws, &["attach", "Files.md", "--rm", "plan v1.txt", "--push", "--json"]);
-    let listed = raw.ok(&format!("api/v2/pages/{id}/attachments?limit=50")).await;
+    ok(
+        &site,
+        &ws,
+        &[
+            "attach",
+            "Files.md",
+            "--rm",
+            "plan v1.txt",
+            "--push",
+            "--json",
+        ],
+    );
+    let listed = raw
+        .ok(&format!("api/v2/pages/{id}/attachments?limit=50"))
+        .await;
     assert!(
-        !listed["results"].as_array().unwrap().iter().any(|a| a["title"] == json!("plan v1.txt")),
+        !listed["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["title"] == json!("plan v1.txt")),
         "deleted on the server"
     );
     clean(&site, &ws);
@@ -390,36 +548,70 @@ async fn someone_else_renames_moves_and_deletes_pages_with_local_edits() {
     let (renamed, moved, deleted, target) =
         (id("Renamed"), id("Moved"), id("Deleted"), id("Target"));
     for name in ["Renamed", "Moved", "Deleted"] {
-        append(&ws.join(format!("{name}.md")), &format!("A local line in {name}."));
+        append(
+            &ws.join(format!("{name}.md")),
+            &format!("A local line in {name}."),
+        );
     }
 
-    let storage =
-        raw.page(&renamed).await["body"]["storage"]["value"].as_str().unwrap_or("").to_string();
-    raw.update_page(&renamed, "Renamed Elsewhere", "storage", &storage).await;
-    let (status, body) =
-        raw.put(&format!("rest/api/content/{moved}/move/append/{target}"), json!({})).await;
+    let storage = raw.page(&renamed).await["body"]["storage"]["value"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    raw.update_page(&renamed, "Renamed Elsewhere", "storage", &storage)
+        .await;
+    let (status, body) = raw
+        .put(
+            &format!("rest/api/content/{moved}/move/append/{target}"),
+            json!({}),
+        )
+        .await;
     assert!(status < 300, "moving: {status} {body}");
     let (status, body) = raw.delete(&format!("api/v2/pages/{deleted}")).await;
     assert!(status < 300, "deleting: {status} {body}");
 
     let out = confed(&site, &ws, &["pull", "--json"]);
-    assert_eq!(code(&out), 7, "a deleted page with local edits blocks it: {}", stdout(&out));
+    assert_eq!(
+        code(&out),
+        7,
+        "a deleted page with local edits blocks it: {}",
+        stdout(&out)
+    );
     let pulled = result(&out);
-    let blocked: Vec<_> = pulled["skipped_dirty"].as_array().cloned().unwrap_or_default();
-    assert!(blocked.iter().any(|s| s["page_id"] == json!(deleted)), "named: {pulled}");
+    let blocked: Vec<_> = pulled["skipped_dirty"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        blocked.iter().any(|s| s["page_id"] == json!(deleted)),
+        "named: {pulled}"
+    );
     let kept = file_of(&ws, &deleted);
-    assert!(read(&kept).contains("A local line in Deleted."), "the edit is kept");
+    assert!(
+        read(&kept).contains("A local line in Deleted."),
+        "the edit is kept"
+    );
 
     let renamed_file = file_of(&ws, &renamed);
-    assert!(read(&renamed_file).contains("Renamed Elsewhere"), "{}", read(&renamed_file));
-    assert!(read(&renamed_file).contains("A local line in Renamed."), "merged");
+    assert!(
+        read(&renamed_file).contains("Renamed Elsewhere"),
+        "{}",
+        read(&renamed_file)
+    );
+    assert!(
+        read(&renamed_file).contains("A local line in Renamed."),
+        "merged"
+    );
     let moved_file = file_of(&ws, &moved);
     assert!(
         rel(&ws, &moved_file).starts_with("Target/"),
         "the file follows: {}",
         moved_file.display()
     );
-    assert!(read(&moved_file).contains("A local line in Moved."), "merged");
+    assert!(
+        read(&moved_file).contains("A local line in Moved."),
+        "merged"
+    );
 
     let paths = [rel(&ws, &renamed_file), rel(&ws, &moved_file)];
     ok(&site, &ws, &["push", &paths[0], &paths[1], "--json"]);
@@ -448,10 +640,12 @@ async fn drafts_trashed_and_archived_pages_are_not_live() {
     let space = TestSpace::create(&site, dir.path());
     let raw = Raw::new(&site);
     let space_id = raw.space_id(&space.key).await;
-    let trashed =
-        raw.create_page(&space_id, None, "To Be Trashed", "storage", "<p>Trash.</p>").await;
-    let archived =
-        raw.create_page(&space_id, None, "To Be Archived", "storage", "<p>Old.</p>").await;
+    let trashed = raw
+        .create_page(&space_id, None, "To Be Trashed", "storage", "<p>Trash.</p>")
+        .await;
+    let archived = raw
+        .create_page(&space_id, None, "To Be Archived", "storage", "<p>Old.</p>")
+        .await;
     let ws = space.clone_into(dir.path(), "ws");
     assert!(find_file(&ws, &trashed).is_some() && find_file(&ws, &archived).is_some());
 
@@ -468,8 +662,12 @@ async fn drafts_trashed_and_archived_pages_are_not_live() {
     let draft = made["id"].as_str().unwrap().to_string();
     let (status, body) = raw.delete(&format!("api/v2/pages/{trashed}")).await;
     assert!(status < 300, "trashing: {status} {body}");
-    let (status, body) =
-        raw.post("rest/api/content/archive", json!({"pages": [{"id": archived}]})).await;
+    let (status, body) = raw
+        .post(
+            "rest/api/content/archive",
+            json!({"pages": [{"id": archived}]}),
+        )
+        .await;
     assert!(status < 300, "archiving: {status} {body}");
     let mut done = false;
     for _ in 0..30 {
@@ -483,10 +681,18 @@ async fn drafts_trashed_and_archived_pages_are_not_live() {
     assert!(done, "Cloud archived the page within a minute");
 
     ok(&site, &ws, &["pull", "--json"]);
-    assert!(find_file(&ws, &draft).is_none(), "a draft is not a live page");
+    assert!(
+        find_file(&ws, &draft).is_none(),
+        "a draft is not a live page"
+    );
     assert!(find_file(&ws, &trashed).is_none(), "a trashed page leaves");
-    assert!(find_file(&ws, &archived).is_none(), "an archived page leaves");
-    let _ = raw.delete(&format!("api/v2/pages/{draft}?draft=true")).await;
+    assert!(
+        find_file(&ws, &archived).is_none(),
+        "an archived page leaves"
+    );
+    let _ = raw
+        .delete(&format!("api/v2/pages/{draft}?draft=true"))
+        .await;
     clean(&site, &ws);
     report();
 }
@@ -536,14 +742,21 @@ async fn ensure_scale_space(site: &Site, raw: &Raw, dir: &Path) {
         return;
     }
     let ws = dir.join("seed");
-    ok(site, dir, &["clone", SCALE_KEY, "seed", "--credential-store", "sqlite"]);
+    ok(
+        site,
+        dir,
+        &["clone", SCALE_KEY, "seed", "--credential-store", "sqlite"],
+    );
     let mut files = 0;
     for s in 1..=SECTIONS {
         let section = format!("Section {s:02}");
         let file = ws.join(format!("{section}.md"));
         if !file.exists() {
-            std::fs::write(&file, format!("---\ntitle: {section}\n---\n\nPages of {section}.\n"))
-                .unwrap();
+            std::fs::write(
+                &file,
+                format!("---\ntitle: {section}\n---\n\nPages of {section}.\n"),
+            )
+            .unwrap();
         }
         std::fs::create_dir_all(ws.join(&section)).unwrap();
         for p in 1..=PER_SECTION {
@@ -556,8 +769,11 @@ async fn ensure_scale_space(site: &Site, raw: &Raw, dir: &Path) {
             if files < SCALE_FILES {
                 let sidecar = ws.join(&section).join(format!(".{title}"));
                 std::fs::create_dir_all(&sidecar).unwrap();
-                std::fs::write(sidecar.join(format!("note-{s:02}-{p:02}.txt")), title.as_bytes())
-                    .unwrap();
+                std::fs::write(
+                    sidecar.join(format!("note-{s:02}-{p:02}.txt")),
+                    title.as_bytes(),
+                )
+                .unwrap();
                 files += 1;
             }
         }
@@ -600,19 +816,31 @@ async fn a_large_space_clones_through_the_rate_limit() {
     let took = started.elapsed();
     assert_eq!(code(&out), 0, "clone: {}", stdout(&out));
     let log = stderr(&out);
-    let responses: Vec<&str> = log.lines().filter(|l| l.contains(" response status=")).collect();
+    let responses: Vec<&str> = log
+        .lines()
+        .filter(|l| l.contains(" response status="))
+        .collect();
     let requests = responses.len();
     // Where they went, by route with the ids taken out.
     let mut routes: std::collections::BTreeMap<String, usize> = Default::default();
     for line in &responses {
-        let route =
-            line.split("context=\"").nth(1).and_then(|c| c.split('"').next()).unwrap_or("?");
+        let route = line
+            .split("context=\"")
+            .nth(1)
+            .and_then(|c| c.split('"').next())
+            .unwrap_or("?");
         let route: String = route
             .split('?')
             .next()
             .unwrap_or(route)
             .split('/')
-            .map(|seg| if seg.chars().any(|c| c.is_ascii_digit()) { "N" } else { seg })
+            .map(|seg| {
+                if seg.chars().any(|c| c.is_ascii_digit()) {
+                    "N"
+                } else {
+                    seg
+                }
+            })
             .collect::<Vec<_>>()
             .join("/");
         *routes.entry(route).or_default() += 1;
@@ -622,7 +850,10 @@ async fn a_large_space_clones_through_the_rate_limit() {
     for (route, n) in busiest.iter().take(12) {
         eprintln!("scale: {n:>5}  {route}");
     }
-    let limited = log.lines().filter(|l| l.contains("retrying") && l.contains("429")).count();
+    let limited = log
+        .lines()
+        .filter(|l| l.contains("retrying") && l.contains("429"))
+        .count();
     eprintln!(
         "scale: cloned {SCALE_PAGES} pages and {SCALE_FILES} attachments in {:.1} s with {requests} \
          requests, {limited} answered 429",
@@ -672,10 +903,22 @@ async fn a_large_space_clones_through_the_rate_limit() {
     assert_eq!(attachments, SCALE_FILES, "every attachment");
 
     let edited = page_id(&ws.join("Section 01/Page 01-01.md"));
-    let stamp =
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
-    raw.update_page(&edited, "Page 01-01", "storage", &format!("<p>Edited at {stamp}.</p>")).await;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    raw.update_page(
+        &edited,
+        "Page 01-01",
+        "storage",
+        &format!("<p>Edited at {stamp}.</p>"),
+    )
+    .await;
     let fetched = ok(&site, &ws, &["fetch"]);
-    assert_eq!(fetched["fetched"], json!(1), "only the edited page's body: {fetched}");
+    assert_eq!(
+        fetched["fetched"],
+        json!(1),
+        "only the edited page's body: {fetched}"
+    );
     report();
 }

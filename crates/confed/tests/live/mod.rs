@@ -37,9 +37,11 @@ pub fn site() -> Option<Site> {
         var("CONFED_LIVE_CLOUD_USER"),
         var("CONFED_LIVE_CLOUD_TOKEN"),
     ) {
-        (Some(base_url), Some(user), Some(token)) => {
-            Some(Site { base_url: base_url.trim_end_matches('/').to_string(), user, token })
-        }
+        (Some(base_url), Some(user), Some(token)) => Some(Site {
+            base_url: base_url.trim_end_matches('/').to_string(),
+            user,
+            token,
+        }),
         _ => {
             eprintln!(
                 "skipped: set CONFED_LIVE_CLOUD_URL, CONFED_LIVE_CLOUD_USER and \
@@ -69,7 +71,10 @@ impl Raw {
             .tls_backend_preconfigured(confed_api::http::tls_config())
             .build()
             .expect("an HTTP client");
-        Self { site: site.clone(), http }
+        Self {
+            site: site.clone(),
+            http,
+        }
     }
 
     pub async fn send(
@@ -88,7 +93,10 @@ impl Raw {
         if let Some(body) = body {
             request = request.json(&body);
         }
-        let response = request.send().await.unwrap_or_else(|e| panic!("{method} {path}: {e}"));
+        let response = request
+            .send()
+            .await
+            .unwrap_or_else(|e| panic!("{method} {path}: {e}"));
         *REQUESTS.lock().unwrap() += 1;
         let route = path.split('?').next().unwrap_or(path).to_string();
         for header in ["deprecation", "sunset", "warning"] {
@@ -102,7 +110,10 @@ impl Raw {
         }
         let status = response.status().as_u16();
         let text = response.text().await.unwrap_or_default();
-        (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
+        (
+            status,
+            serde_json::from_str(&text).unwrap_or(Value::String(text)),
+        )
     }
 
     pub async fn get(&self, path: &str) -> (u16, Value) {
@@ -132,18 +143,25 @@ impl Raw {
     pub async fn space_id(&self, key: &str) -> String {
         let found = self.ok(&format!("api/v2/spaces?keys={key}")).await;
         let id = &found["results"][0]["id"];
-        id.as_str().map(str::to_string).unwrap_or_else(|| id.to_string())
+        id.as_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| id.to_string())
     }
 
     /// A page as the server has it: its version, title, parent and storage body.
     pub async fn page(&self, id: &str) -> Value {
-        self.ok(&format!("api/v2/pages/{id}?body-format=storage")).await
+        self.ok(&format!("api/v2/pages/{id}?body-format=storage"))
+            .await
     }
 
     /// A page's body in the editor's format, as a JSON value.
     pub async fn page_adf(&self, id: &str) -> Value {
-        let page = self.ok(&format!("api/v2/pages/{id}?body-format=atlas_doc_format")).await;
-        let text = page["body"]["atlas_doc_format"]["value"].as_str().unwrap_or("null");
+        let page = self
+            .ok(&format!("api/v2/pages/{id}?body-format=atlas_doc_format"))
+            .await;
+        let text = page["body"]["atlas_doc_format"]["value"]
+            .as_str()
+            .unwrap_or("null");
         serde_json::from_str(text).unwrap_or(Value::Null)
     }
 
@@ -198,7 +216,9 @@ impl Raw {
 
     /// A page's version number.
     pub async fn version(&self, id: &str) -> u64 {
-        self.ok(&format!("api/v2/pages/{id}")).await["version"]["number"].as_u64().unwrap_or(0)
+        self.ok(&format!("api/v2/pages/{id}")).await["version"]["number"]
+            .as_u64()
+            .unwrap_or(0)
     }
 
     /// Whether a space is deleted, waiting up to a minute for it: Cloud
@@ -227,7 +247,10 @@ pub struct TestSpace {
 impl TestSpace {
     /// A fresh `CFT…` space, made through confed itself.
     pub fn create(site: &Site, dir: &Path) -> Self {
-        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
         let key = format!("{PREFIX}{}", stamp % 100_000_000);
         let out = confed(
             site,
@@ -245,7 +268,10 @@ impl TestSpace {
             ],
         );
         assert_eq!(code(&out), 0, "space create {key}: {}", stderr(&out));
-        Self { key, site: site.clone() }
+        Self {
+            key,
+            site: site.clone(),
+        }
     }
 }
 
@@ -254,15 +280,23 @@ impl Drop for TestSpace {
         let (site, key) = (self.site.clone(), self.key.clone());
         // Drop cannot await: the deletion runs on a runtime of its own.
         let done = std::thread::spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
             Ok::<_, std::io::Error>(runtime.block_on(async move {
-                Raw::new(&site).delete(&format!("rest/api/space/{key}")).await.0
+                Raw::new(&site)
+                    .delete(&format!("rest/api/space/{key}"))
+                    .await
+                    .0
             }))
         })
         .join();
         match done {
             Ok(Ok(status)) if status < 300 || status == 404 => {}
-            other => eprintln!("could not delete space {}: {other:?}; `make live-sweep`", self.key),
+            other => eprintln!(
+                "could not delete space {}: {other:?}; `make live-sweep`",
+                self.key
+            ),
         }
     }
 }
@@ -282,7 +316,10 @@ pub fn confed(site: &Site, dir: &Path, args: &[&str]) -> Output {
 /// confed with only the environment given: no credentials unless passed.
 pub fn confed_bare(dir: &Path, env: &[(&str, &str)], args: &[&str]) -> Output {
     let mut cmd: Command = crate::env::confed_command();
-    cmd.envs(env.iter().copied()).current_dir(dir).args(args).stdin(Stdio::null());
+    cmd.envs(env.iter().copied())
+        .current_dir(dir)
+        .args(args)
+        .stdin(Stdio::null());
     cmd.output().expect("running the confed binary")
 }
 
@@ -337,7 +374,14 @@ pub fn ok(site: &Site, dir: &Path, args: &[&str]) -> Value {
         args.push("--json");
     }
     let out = confed(site, dir, &args);
-    assert_eq!(code(&out), 0, "confed {}: {}{}", args.join(" "), stdout(&out), stderr(&out));
+    assert_eq!(
+        code(&out),
+        0,
+        "confed {}: {}{}",
+        args.join(" "),
+        stdout(&out),
+        stderr(&out)
+    );
     result(&out)
 }
 
@@ -348,7 +392,18 @@ pub fn stdout(output: &Output) -> String {
 impl TestSpace {
     /// Clone the space into `dir/name`, credential in `.session.db`.
     pub fn clone_into(&self, dir: &Path, name: &str) -> std::path::PathBuf {
-        ok(&self.site, dir, &["clone", &self.key, name, "--credential-store", "sqlite", "--json"]);
+        ok(
+            &self.site,
+            dir,
+            &[
+                "clone",
+                &self.key,
+                name,
+                "--credential-store",
+                "sqlite",
+                "--json",
+            ],
+        );
         dir.join(name)
     }
 }
@@ -372,8 +427,10 @@ pub fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
 
 /// The one file named so in a workspace, wherever the page sits.
 pub fn find_named(ws: &Path, name: &str) -> std::path::PathBuf {
-    let found: Vec<_> =
-        walk(ws).into_iter().filter(|p| p.file_name().is_some_and(|n| n == name)).collect();
+    let found: Vec<_> = walk(ws)
+        .into_iter()
+        .filter(|p| p.file_name().is_some_and(|n| n == name))
+        .collect();
     assert_eq!(found.len(), 1, "one {name} in {}: {found:?}", ws.display());
     found.into_iter().next().unwrap()
 }

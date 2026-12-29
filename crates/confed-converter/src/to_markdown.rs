@@ -19,8 +19,10 @@ use crate::{ConvertOptions, Converted, InlineMark};
 
 pub fn render(doc: &StorageDoc, storage: &str, opts: &ConvertOptions) -> ConvertResult<Converted> {
     let nodes = dom::parse_fragment(storage)?;
-    let by_start: HashMap<usize, &Node> =
-        crate::storage_parse::block_nodes(&nodes).into_iter().map(|n| (n.span().0, n)).collect();
+    let by_start: HashMap<usize, &Node> = crate::storage_parse::block_nodes(&nodes)
+        .into_iter()
+        .map(|n| (n.span().0, n))
+        .collect();
 
     let mut r = Renderer {
         opts,
@@ -108,7 +110,10 @@ pub fn render(doc: &StorageDoc, storage: &str, opts: &ConvertOptions) -> Convert
         });
     }
 
-    Ok(Converted { markdown, block_map: BlockMap { blocks } })
+    Ok(Converted {
+        markdown,
+        block_map: BlockMap { blocks },
+    })
 }
 
 struct Renderer<'a> {
@@ -171,12 +176,20 @@ impl Renderer<'_> {
                 // Ordered lists alternate their delimiter instead: `1.` after
                 // `1)`, `1)` after `1.`. Remembered as the delimiter itself, so a
                 // third list does not repeat the second's and fuse with it.
-                let delim = if ordered && self.last_bullet == Some('.') { ')' } else { '.' };
+                let delim = if ordered && self.last_bullet == Some('.') {
+                    ')'
+                } else {
+                    '.'
+                };
                 self.last_bullet = Some(if ordered { delim } else { bullet });
                 self.render_list(el, bullet, delim)
             }
             BlockKind::TaskList => {
-                let bullet = if self.last_bullet == Some('-') { '*' } else { '-' };
+                let bullet = if self.last_bullet == Some('-') {
+                    '*'
+                } else {
+                    '-'
+                };
                 self.last_bullet = Some(bullet);
                 self.render_task_list(el, bullet)
             }
@@ -242,7 +255,9 @@ impl Renderer<'_> {
         match name {
             "code" | "noformat" => {
                 let params = macros::macro_params(el);
-                let lang = macros::macro_param(&params, "language").unwrap_or("").trim();
+                let lang = macros::macro_param(&params, "language")
+                    .unwrap_or("")
+                    .trim();
                 // A ```confluence fence is a preserved block, whose text goes
                 // up as markup: a code sample in that language is kept whole,
                 // so its fence holds the macro and not the sample.
@@ -258,7 +273,10 @@ impl Renderer<'_> {
             n if macros::is_admonition(n) => {
                 let alert = macros::admonition_to_alert(n).unwrap_or("NOTE");
                 let params = macros::macro_params(el);
-                let title = macros::macro_param(&params, "title").unwrap_or("").trim().to_string();
+                let title = macros::macro_param(&params, "title")
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
                 let body = macros::rich_text_body(el)
                     .map(|b| self.render_children_blocks(&b.children))
                     .unwrap_or_default();
@@ -278,8 +296,15 @@ impl Renderer<'_> {
             }
             "expand" => {
                 let params = macros::macro_params(el);
-                let title = macros::macro_param(&params, "title").unwrap_or("").trim().to_string();
-                let title = if title.is_empty() { "Details".to_string() } else { title };
+                let title = macros::macro_param(&params, "title")
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let title = if title.is_empty() {
+                    "Details".to_string()
+                } else {
+                    title
+                };
                 let body = macros::rich_text_body(el)
                     .map(|b| self.render_children_blocks(&b.children))
                     .unwrap_or_default();
@@ -288,7 +313,10 @@ impl Renderer<'_> {
                 // whatever blank lines it holds (see `mdblock::groups`).
                 let body = body.trim();
                 if body.is_empty() {
-                    format!("<details><summary>{}</summary>\n</details>", dom::escape_text(&title))
+                    format!(
+                        "<details><summary>{}</summary>\n</details>",
+                        dom::escape_text(&title)
+                    )
                 } else {
                     format!(
                         "<details><summary>{}</summary>\n\n{}\n\n</details>",
@@ -300,7 +328,10 @@ impl Renderer<'_> {
             "toc" => TOC_MARKER.to_string(),
             "status" => {
                 let params = macros::macro_params(el);
-                let title = macros::macro_param(&params, "title").unwrap_or("").trim().to_string();
+                let title = macros::macro_param(&params, "title")
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
                 // No Markdown spelling carries a lozenge and its colour back,
                 // so its block is kept as it is: an edit beside it — another
                 // cell of the same table — must not turn it into bold text.
@@ -321,9 +352,16 @@ impl Renderer<'_> {
     fn render_list(&mut self, el: &Element, bullet: char, delim: char) -> String {
         let ordered = el.local() == "ol";
         let mut out = String::new();
-        let start = el.attr("start").and_then(|s| s.parse::<usize>().ok()).unwrap_or(1);
+        let start = el
+            .attr("start")
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(1);
         for (index, li) in (start..).zip(el.child_elements().filter(|c| c.local() == "li")) {
-            let marker = if ordered { format!("{index}{delim} ") } else { format!("{bullet} ") };
+            let marker = if ordered {
+                format!("{index}{delim} ")
+            } else {
+                format!("{bullet} ")
+            };
             let content = self.render_item_content(&li.children);
             if content.trim().is_empty() {
                 out.push_str(marker.trim_end());
@@ -373,7 +411,11 @@ impl Renderer<'_> {
     }
 
     fn render_children_blocks(&mut self, nodes: &[Node]) -> String {
-        self.blocks_in(nodes).into_iter().map(|(_, t)| t).collect::<Vec<_>>().join("\n\n")
+        self.blocks_in(nodes)
+            .into_iter()
+            .map(|(_, t)| t)
+            .collect::<Vec<_>>()
+            .join("\n\n")
     }
 
     /// Split a run of children into block-level chunks, gathering loose inline
@@ -505,10 +547,17 @@ impl Renderer<'_> {
                 // Right after another code span, backticks would join the two
                 // into one run: written as HTML there instead.
                 if out.ends_with('`') {
-                    out.push_str(&format!("<code>{}</code>", escape_md(&dom::escape_text(&text))));
+                    out.push_str(&format!(
+                        "<code>{}</code>",
+                        escape_md(&dom::escape_text(&text))
+                    ));
                 } else {
                     let ticks = "`".repeat(longest_run(&text, '`') + 1);
-                    let pad = if text.starts_with('`') || text.ends_with('`') { " " } else { "" };
+                    let pad = if text.starts_with('`') || text.ends_with('`') {
+                        " "
+                    } else {
+                        ""
+                    };
                     out.push_str(&format!("{ticks}{pad}{text}{pad}{ticks}"));
                 }
                 for mark in wrapping.iter().rev() {
@@ -517,7 +566,9 @@ impl Renderer<'_> {
             }
             "inline-comment-marker" => {
                 let known = if self.mark_mode {
-                    el.attr_local("ref").and_then(|r| self.opts.inline_marks.get(r)).cloned()
+                    el.attr_local("ref")
+                        .and_then(|r| self.opts.inline_marks.get(r))
+                        .cloned()
                 } else {
                     None
                 };
@@ -539,7 +590,11 @@ impl Renderer<'_> {
             "a" => {
                 let label = self.inline(&el.children);
                 let href = el.attr("href").unwrap_or_default().to_string();
-                let label = if label.trim().is_empty() { escape_md(&href) } else { label };
+                let label = if label.trim().is_empty() {
+                    escape_md(&href)
+                } else {
+                    label
+                };
                 let title = el.attr("title").map(dom::unescape).unwrap_or_default();
                 out.push_str(&with_title(md_link(label.trim(), &href), &title));
             }
@@ -584,7 +639,11 @@ impl Renderer<'_> {
         } else {
             String::new()
         };
-        self.sentinels.push(Sentinel { id: MarkId::Comment(mark.id.clone()), open, note });
+        self.sentinels.push(Sentinel {
+            id: MarkId::Comment(mark.id.clone()),
+            open,
+            note,
+        });
         out.push(marks::sentinel_char(self.sentinels.len() - 1));
     }
 
@@ -607,7 +666,10 @@ impl Renderer<'_> {
             }
         }
         collect(&el.children, &mut refs);
-        refs.iter().filter_map(|r| self.opts.inline_marks.get(r)).cloned().collect()
+        refs.iter()
+            .filter_map(|r| self.opts.inline_marks.get(r))
+            .cloned()
+            .collect()
     }
 
     fn wrap(&mut self, el: &Element, open: &str, close: &str, out: &mut String) {
@@ -657,8 +719,15 @@ impl Renderer<'_> {
     }
 
     fn render_image(&mut self, el: &Element) -> String {
-        let alt = el.attr_local("alt").or_else(|| el.attr_local("title")).unwrap_or("").to_string();
-        let title = el.attr_local("title").map(dom::unescape).unwrap_or_default();
+        let alt = el
+            .attr_local("alt")
+            .or_else(|| el.attr_local("title"))
+            .unwrap_or("")
+            .to_string();
+        let title = el
+            .attr_local("title")
+            .map(dom::unescape)
+            .unwrap_or_default();
         self.keep_if_elsewhere(el);
         let src = el
             .child_elements()
@@ -693,14 +762,19 @@ impl Renderer<'_> {
         if self.opts.attachment_dir.is_empty() {
             filename
         } else {
-            format!("{}/{}", self.opts.attachment_dir.trim_end_matches('/'), filename)
+            format!(
+                "{}/{}",
+                self.opts.attachment_dir.trim_end_matches('/'),
+                filename
+            )
         }
     }
 
     fn render_link(&mut self, el: &Element, out: &mut String) {
         let anchor = el.attr_local("anchor").unwrap_or("").to_string();
-        let body =
-            el.child_elements().find(|c| matches!(c.local(), "plain-text-link-body" | "link-body"));
+        let body = el
+            .child_elements()
+            .find(|c| matches!(c.local(), "plain-text-link-body" | "link-body"));
         let mut label = match body {
             Some(b) if b.local() == "plain-text-link-body" => escape_md(&b.text()),
             Some(b) => self.inline(&b.children),
@@ -709,13 +783,18 @@ impl Renderer<'_> {
         let label_from_body = !label.trim().is_empty();
 
         let target = el.child_elements().find(|c| {
-            matches!(c.local(), "page" | "user" | "attachment" | "url" | "blog-post" | "space")
+            matches!(
+                c.local(),
+                "page" | "user" | "attachment" | "url" | "blog-post" | "space"
+            )
         });
         let mut href = match target {
             Some(t) if matches!(t.local(), "page" | "blog-post") => {
                 let title = t.attr_local("content-title").unwrap_or("").to_string();
-                let space =
-                    t.attr_local("space-key").unwrap_or(self.opts.space_key.as_str()).to_string();
+                let space = t
+                    .attr_local("space-key")
+                    .unwrap_or(self.opts.space_key.as_str())
+                    .to_string();
                 let id = t.attr_local("content-id").unwrap_or("").to_string();
                 // A link by id alone to a page confed has no file or title for
                 // has nowhere to point: rendered, it would lead to the space,
@@ -771,7 +850,11 @@ impl Renderer<'_> {
                 if !label_from_body {
                     label = escape_md(&key);
                 }
-                format!("{}/spaces/{}", self.opts.base_url.trim_end_matches('/'), key)
+                format!(
+                    "{}/spaces/{}",
+                    self.opts.base_url.trim_end_matches('/'),
+                    key
+                )
             }
             _ => String::new(),
         };
@@ -795,7 +878,11 @@ impl Renderer<'_> {
         // title: the file link would hide a link that leads elsewhere — or
         // nowhere.
         let own = space.is_empty() || space == self.opts.space_key;
-        let space = if space.is_empty() { self.opts.space_key.as_str() } else { space };
+        let space = if space.is_empty() {
+            self.opts.space_key.as_str()
+        } else {
+            space
+        };
         if let Some(path) = self.opts.page_links.find(id, title, space, own) {
             return path.clone();
         }
@@ -868,7 +955,8 @@ fn is_block_element(el: &Element) -> bool {
 
 /// The cell a Cloud table with numbered rows starts each row with.
 pub(crate) fn is_numbering_cell(cell: &Element) -> bool {
-    cell.attr("class").is_some_and(|c| c.split_whitespace().any(|c| c == "numberingColumn"))
+    cell.attr("class")
+        .is_some_and(|c| c.split_whitespace().any(|c| c == "numberingColumn"))
 }
 
 fn collect_rows(table: &Element) -> Vec<Vec<Element>> {
@@ -998,15 +1086,13 @@ fn escape_line_starts(text: &str) -> String {
 
 fn prefix_lines(text: &str, prefix: &str, blank_prefix: &str) -> String {
     text.split('\n')
-        .map(
-            |l| {
-                if l.trim().is_empty() {
-                    blank_prefix.to_string()
-                } else {
-                    format!("{prefix}{l}")
-                }
-            },
-        )
+        .map(|l| {
+            if l.trim().is_empty() {
+                blank_prefix.to_string()
+            } else {
+                format!("{prefix}{l}")
+            }
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -1164,14 +1250,20 @@ mod tests {
     use super::*;
 
     fn md(storage: &str) -> String {
-        let opts = ConvertOptions { attachment_dir: ".page".into(), ..Default::default() };
+        let opts = ConvertOptions {
+            attachment_dir: ".page".into(),
+            ..Default::default()
+        };
         crate::storage_to_markdown(storage, &opts).unwrap().markdown
     }
 
     #[test]
     fn headings_and_emphasis() {
         assert_eq!(md("<h2>Title</h2>"), "## Title\n");
-        assert_eq!(md("<p><strong>a</strong> <em>b</em> <del>c</del></p>"), "**a** *b* ~~c~~\n");
+        assert_eq!(
+            md("<p><strong>a</strong> <em>b</em> <del>c</del></p>"),
+            "**a** *b* ~~c~~\n"
+        );
         assert_eq!(
             md("<p><u>u</u><sub>s</sub><sup>p</sup></p>"),
             "<u>u</u><sub>s</sub><sup>p</sup>\n"
@@ -1182,15 +1274,24 @@ mod tests {
     /// `C:\tmp` into `C:tmp` and an escaped `<T>` into a live tag.
     #[test]
     fn headings_keep_their_escapes_and_lose_only_their_breaks() {
-        assert_eq!(md("<h2>C:\\tmp and Vec&lt;T&gt;</h2>"), "## C:\\\\tmp and Vec\\<T>\n");
+        assert_eq!(
+            md("<h2>C:\\tmp and Vec&lt;T&gt;</h2>"),
+            "## C:\\\\tmp and Vec\\<T>\n"
+        );
         assert_eq!(md("<h3>one<br/>two</h3>"), "### one two\n");
         assert_eq!(md("<h3>trailing<br/></h3>"), "### trailing\n");
         assert_eq!(md("<h1>path\\<br/>next</h1>"), "# path\\\\ next\n");
 
-        let opts = ConvertOptions { attachment_dir: ".page".into(), ..Default::default() };
+        let opts = ConvertOptions {
+            attachment_dir: ".page".into(),
+            ..Default::default()
+        };
         let storage =
             crate::markdown_to_storage(&md("<h2>C:\\tmp and Vec&lt;T&gt;</h2>"), &opts).unwrap();
-        assert_eq!(storage, "<h2>C:\\tmp and Vec&lt;T&gt;</h2>", "the round trip is exact");
+        assert_eq!(
+            storage, "<h2>C:\\tmp and Vec&lt;T&gt;</h2>",
+            "the round trip is exact"
+        );
     }
 
     #[test]
@@ -1211,20 +1312,30 @@ mod tests {
             md("<ol><li>a</li></ol><ol><li>b</li></ol><ol><li>c</li></ol>"),
             "1. a\n\n1) b\n\n1. c\n"
         );
-        assert_eq!(md("<ol><li>a</li></ol><p></p><ol><li>b</li></ol>"), "1. a\n\n1) b\n");
+        assert_eq!(
+            md("<ol><li>a</li></ol><p></p><ol><li>b</li></ol>"),
+            "1. a\n\n1) b\n"
+        );
     }
 
     #[test]
     fn a_run_of_tildes_in_struck_text_stays_text() {
         assert_eq!(md("<p><del>a~~~~b</del></p>"), "~~a\\~\\~\\~\\~b~~\n");
-        assert_eq!(md("<p>about ~5 min</p>"), "about ~5 min\n", "a lone tilde is left alone");
+        assert_eq!(
+            md("<p>about ~5 min</p>"),
+            "about ~5 min\n",
+            "a lone tilde is left alone"
+        );
     }
 
     /// Trailing breaks go, however many; an escaped backslash before them
     /// stays.
     #[test]
     fn adjacent_emphasis_of_one_kind_is_written_as_one() {
-        assert_eq!(md("<p><strong>a</strong><strong>b</strong></p>"), "**ab**\n");
+        assert_eq!(
+            md("<p><strong>a</strong><strong>b</strong></p>"),
+            "**ab**\n"
+        );
         assert_eq!(md("<p><em>a</em><em>b</em> <em>c</em></p>"), "*ab* *c*\n");
         assert_eq!(md("<p><strong>a</strong><em>b</em></p>"), "**a***b*\n");
     }
@@ -1246,7 +1357,10 @@ mod tests {
 
     #[test]
     fn nested_lists() {
-        assert_eq!(md("<ul><li>a<ul><li>b</li></ul></li><li>c</li></ul>"), "- a\n  - b\n- c\n");
+        assert_eq!(
+            md("<ul><li>a<ul><li>b</li></ul></li><li>c</li></ul>"),
+            "- a\n  - b\n- c\n"
+        );
     }
 
     #[test]
@@ -1344,7 +1458,10 @@ mod tests {
 
     #[test]
     fn emoticons_render_as_emoji() {
-        assert_eq!(md(r#"<p>ok <ac:emoticon ac:name="thumbs-up"/></p>"#), "ok \u{1f44d}\n");
+        assert_eq!(
+            md(r#"<p>ok <ac:emoticon ac:name="thumbs-up"/></p>"#),
+            "ok \u{1f44d}\n"
+        );
     }
 
     #[test]
@@ -1388,7 +1505,10 @@ mod tests {
         let out = md(
             r#"<ac:structured-macro ac:name="expand"><ac:parameter ac:name="title">More</ac:parameter><ac:rich-text-body><p>hidden</p></ac:rich-text-body></ac:structured-macro>"#,
         );
-        assert_eq!(out, "<details><summary>More</summary>\n\nhidden\n\n</details>\n");
+        assert_eq!(
+            out,
+            "<details><summary>More</summary>\n\nhidden\n\n</details>\n"
+        );
     }
 
     #[test]
@@ -1415,7 +1535,9 @@ mod tests {
     #[test]
     fn page_links_resolve_to_relative_paths_when_known() {
         let mut opts = ConvertOptions::default();
-        opts.page_links.by_title.insert("Runbook".into(), "runbook.md".into());
+        opts.page_links
+            .by_title
+            .insert("Runbook".into(), "runbook.md".into());
         let src = r#"<p><ac:link><ri:page ri:content-title="Runbook"/><ac:plain-text-link-body><![CDATA[the runbook]]></ac:plain-text-link-body></ac:link></p>"#;
         let out = crate::storage_to_markdown(src, &opts).unwrap().markdown;
         assert_eq!(out, "[the runbook](runbook.md)\n");
@@ -1428,14 +1550,19 @@ mod tests {
             space_key: "DOCS".into(),
             ..Default::default()
         };
-        opts.page_links.by_title.insert("Runbook".into(), "runbook.md".into());
+        opts.page_links
+            .by_title
+            .insert("Runbook".into(), "runbook.md".into());
         opts.page_links
             .by_space_title
             .insert(("DOCS".into(), "Runbook".into()), "runbook.md".into());
         let other =
             r#"<p><ac:link><ri:page ri:space-key="ENG" ri:content-title="Runbook"/></ac:link></p>"#;
         let out = crate::storage_to_markdown(other, &opts).unwrap().markdown;
-        assert_eq!(out, "[Runbook](https://wiki.example.com/display/ENG/Runbook)\n");
+        assert_eq!(
+            out,
+            "[Runbook](https://wiki.example.com/display/ENG/Runbook)\n"
+        );
         let own = r#"<p><ac:link><ri:page ri:space-key="DOCS" ri:content-title="Runbook"/></ac:link></p>"#;
         assert_eq!(
             crate::storage_to_markdown(own, &opts).unwrap().markdown,
@@ -1445,11 +1572,16 @@ mod tests {
 
     #[test]
     fn unresolvable_page_links_fall_back_to_an_absolute_url() {
-        let opts =
-            ConvertOptions { base_url: "https://wiki.example.com".into(), ..Default::default() };
+        let opts = ConvertOptions {
+            base_url: "https://wiki.example.com".into(),
+            ..Default::default()
+        };
         let src = r#"<p><ac:link><ri:page ri:space-key="DEV" ri:content-title="Other Page"/></ac:link></p>"#;
         let out = crate::storage_to_markdown(src, &opts).unwrap().markdown;
-        assert_eq!(out, "[Other Page](https://wiki.example.com/display/DEV/Other%20Page)\n");
+        assert_eq!(
+            out,
+            "[Other Page](https://wiki.example.com/display/DEV/Other%20Page)\n"
+        );
     }
 }
 
@@ -1462,7 +1594,10 @@ mod inline_mark_tests {
         for (r, id, preview) in pairs {
             o.inline_marks.insert(
                 r.to_string(),
-                InlineMark { id: id.to_string(), preview: preview.to_string() },
+                InlineMark {
+                    id: id.to_string(),
+                    preview: preview.to_string(),
+                },
             );
         }
         o
@@ -1483,7 +1618,10 @@ mod inline_mark_tests {
     #[test]
     fn an_unknown_marker_is_dropped_as_before() {
         let c = crate::storage_to_markdown(MARKED, &opts(&[("other", "1", "")])).unwrap();
-        assert_eq!(c.markdown, "This sentence has a commented span in the middle.\n");
+        assert_eq!(
+            c.markdown,
+            "This sentence has a commented span in the middle.\n"
+        );
     }
 
     #[test]
@@ -1510,7 +1648,10 @@ mod inline_mark_tests {
     fn a_marker_across_emphasis_still_parses_as_emphasis() {
         let storage = "<p>see <strong>bold <ac:inline-comment-marker ac:ref=\"m\">text</ac:inline-comment-marker></strong><ac:inline-comment-marker ac:ref=\"m\"> after</ac:inline-comment-marker> it</p>";
         let c = crate::storage_to_markdown(storage, &opts(&[("m", "5", "n")])).unwrap();
-        assert_eq!(c.markdown, "see **bold <!--c 5 n-->text** after<!--/c 5--> it\n");
+        assert_eq!(
+            c.markdown,
+            "see **bold <!--c 5 n-->text** after<!--/c 5--> it\n"
+        );
         let back = crate::markdown_to_storage(
             &crate::marks::strip(&c.markdown).body,
             &ConvertOptions::default(),
@@ -1542,7 +1683,10 @@ mod inline_mark_tests {
         let storage = "<p>see <ac:inline-comment-marker ac:ref=\"a\"><ac:inline-comment-marker ac:ref=\"b\">this</ac:inline-comment-marker></ac:inline-comment-marker> now</p>";
         let c =
             crate::storage_to_markdown(storage, &opts(&[("a", "1", ""), ("b", "2", "")])).unwrap();
-        assert_eq!(c.markdown, "see <!--c 1--><!--c 2-->this<!--/c 2--><!--/c 1--> now\n");
+        assert_eq!(
+            c.markdown,
+            "see <!--c 1--><!--c 2-->this<!--/c 2--><!--/c 1--> now\n"
+        );
     }
 
     #[test]
@@ -1569,8 +1713,16 @@ mod inline_mark_tests {
         let storage = "<h2>Big <ac:inline-comment-marker ac:ref=\"m\">title</ac:inline-comment-marker></h2><table><tbody><tr><th>A</th></tr><tr><td><ac:inline-comment-marker ac:ref=\"n\">cell</ac:inline-comment-marker></td></tr></tbody></table>";
         let c =
             crate::storage_to_markdown(storage, &opts(&[("m", "1", ""), ("n", "2", "")])).unwrap();
-        assert!(c.markdown.contains("## Big <!--c 1-->title<!--/c 1-->"), "{}", c.markdown);
-        assert!(c.markdown.contains("| <!--c 2-->cell<!--/c 2-->"), "{}", c.markdown);
+        assert!(
+            c.markdown.contains("## Big <!--c 1-->title<!--/c 1-->"),
+            "{}",
+            c.markdown
+        );
+        assert!(
+            c.markdown.contains("| <!--c 2-->cell<!--/c 2-->"),
+            "{}",
+            c.markdown
+        );
     }
 }
 
@@ -1590,7 +1742,11 @@ mod user_mention_tests {
                 id_value: "6cb6d404f61e0043d34f805b8eca16d6".into(),
             },
         );
-        ConvertOptions { base_url: "https://wiki.corp".into(), users, ..Default::default() }
+        ConvertOptions {
+            base_url: "https://wiki.corp".into(),
+            users,
+            ..Default::default()
+        }
     }
 
     const MENTION: &str = "<p>Ask <ac:link>\
@@ -1599,18 +1755,35 @@ mod user_mention_tests {
 
     #[test]
     fn a_resolved_mention_becomes_a_named_profile_link() {
-        let md = crate::storage_to_markdown(MENTION, &opts_with_user()).unwrap().markdown;
-        assert_eq!(md.trim(), "Ask [@Alice Ng](https://wiki.corp/display/~alice.ng) about it.");
-        assert!(!md.contains("6cb6d404"), "the opaque key is not shown to the reader");
+        let md = crate::storage_to_markdown(MENTION, &opts_with_user())
+            .unwrap()
+            .markdown;
+        assert_eq!(
+            md.trim(),
+            "Ask [@Alice Ng](https://wiki.corp/display/~alice.ng) about it."
+        );
+        assert!(
+            !md.contains("6cb6d404"),
+            "the opaque key is not shown to the reader"
+        );
     }
 
     #[test]
     fn emphasis_that_touches_punctuation_round_trips() {
         let opts = ConvertOptions::default();
         for (storage, edit) in [
-            ("<p><strong>Note:</strong>text follows</p>", ("follows", "follows here")),
-            ("<p><strong>注意：</strong>请阅读本页</p>", ("本页", "本页。")),
-            ("<p>call foo<strong>(bar)</strong> twice</p>", ("twice", "once")),
+            (
+                "<p><strong>Note:</strong>text follows</p>",
+                ("follows", "follows here"),
+            ),
+            (
+                "<p><strong>注意：</strong>请阅读本页</p>",
+                ("本页", "本页。"),
+            ),
+            (
+                "<p>call foo<strong>(bar)</strong> twice</p>",
+                ("twice", "once"),
+            ),
             ("<p>a<em>(b)</em>c</p>", ("c", "cd")),
         ] {
             let md = crate::storage_to_markdown(storage, &opts).unwrap().markdown;
@@ -1632,7 +1805,10 @@ mod user_mention_tests {
     /// as a fragment, `%` not as an escape.
     #[test]
     fn attachment_names_round_trip_whatever_they_hold() {
-        let opts = ConvertOptions { attachment_dir: ".Page".into(), ..Default::default() };
+        let opts = ConvertOptions {
+            attachment_dir: ".Page".into(),
+            ..Default::default()
+        };
         for name in [
             "report #1.txt",
             "50% done.txt",
@@ -1647,7 +1823,8 @@ mod user_mention_tests {
             let md = crate::storage_to_markdown(&link, &opts).unwrap().markdown;
             let back = crate::markdown_to_storage(&md.replace("See", "Read"), &opts).unwrap();
             assert_eq!(
-                back.matches(&format!(r#"<ri:attachment ri:filename="{name}" />"#)).count(),
+                back.matches(&format!(r#"<ri:attachment ri:filename="{name}" />"#))
+                    .count(),
                 2,
                 "{name}: {md} → {back}"
             );
@@ -1656,12 +1833,18 @@ mod user_mention_tests {
         // Written by hand, or by an older confed: a sidecar path is a file
         // name, `#` and all.
         let back = crate::markdown_to_storage("[r](<.Page/report #1.txt>)\n", &opts).unwrap();
-        assert!(back.contains(r#"<ri:attachment ri:filename="report #1.txt" />"#), "{back}");
+        assert!(
+            back.contains(r#"<ri:attachment ri:filename="report #1.txt" />"#),
+            "{back}"
+        );
     }
 
     #[test]
     fn a_file_attached_to_another_page_keeps_its_block() {
-        let opts = ConvertOptions { attachment_dir: ".Page".into(), ..Default::default() };
+        let opts = ConvertOptions {
+            attachment_dir: ".Page".into(),
+            ..Default::default()
+        };
         for storage in [
             r#"<p><ac:image><ri:attachment ri:filename="chart.png"><ri:page ri:content-title="Team Handbook"/></ri:attachment></ac:image> caption</p>"#,
             r#"<p><ac:link><ri:attachment ri:filename="plan.pdf"><ri:page ri:content-title="Team Handbook"/></ri:attachment></ac:link> here</p>"#,
@@ -1669,7 +1852,10 @@ mod user_mention_tests {
             let md = crate::storage_to_markdown(storage, &opts).unwrap().markdown;
             assert!(md.contains("```confluence"), "{md}");
             let back = crate::markdown_to_storage(&md, &opts).unwrap();
-            assert!(back.contains(r#"<ri:page ri:content-title="Team Handbook""#), "{back}");
+            assert!(
+                back.contains(r#"<ri:page ri:content-title="Team Handbook""#),
+                "{back}"
+            );
         }
         // This page's own file is a sidecar path, as before.
         let md = crate::storage_to_markdown(
@@ -1686,7 +1872,11 @@ mod user_mention_tests {
         let storage = r#"<ac:structured-macro ac:name="code"><ac:parameter ac:name="language">confluence</ac:parameter><ac:plain-text-body><![CDATA[<p>hi</p><script>x</script>]]></ac:plain-text-body></ac:structured-macro>"#;
         let opts = ConvertOptions::default();
         let base = crate::storage_to_markdown(storage, &opts).unwrap();
-        assert!(base.markdown.contains("ac:name=\"code\""), "{}", base.markdown);
+        assert!(
+            base.markdown.contains("ac:name=\"code\""),
+            "{}",
+            base.markdown
+        );
         let edited = base.markdown.replace("<p>hi</p>", "<p>hi there</p>");
         assert_ne!(edited, base.markdown);
         let out = crate::markdown_to_storage_patched(
@@ -1697,18 +1887,29 @@ mod user_mention_tests {
             &opts,
         )
         .unwrap();
-        assert!(out.starts_with(r#"<ac:structured-macro ac:name="code">"#), "{out}");
-        assert!(out.contains("<![CDATA[<p>hi there</p><script>x</script>]]>"), "{out}");
+        assert!(
+            out.starts_with(r#"<ac:structured-macro ac:name="code">"#),
+            "{out}"
+        );
+        assert!(
+            out.contains("<![CDATA[<p>hi there</p><script>x</script>]]>"),
+            "{out}"
+        );
     }
 
     #[test]
     fn emphasis_right_after_emphasis_keeps_both() {
         let opts = ConvertOptions::default();
-        for storage in
-            ["<p><strong>a</strong><em>(bar)</em></p>", "<p><em>a</em><strong>b</strong></p>"]
-        {
+        for storage in [
+            "<p><strong>a</strong><em>(bar)</em></p>",
+            "<p><em>a</em><strong>b</strong></p>",
+        ] {
             let md = crate::storage_to_markdown(storage, &opts).unwrap().markdown;
-            assert_eq!(crate::markdown_to_storage(&md, &opts).unwrap().trim_end(), storage, "{md}");
+            assert_eq!(
+                crate::markdown_to_storage(&md, &opts).unwrap().trim_end(),
+                storage,
+                "{md}"
+            );
         }
     }
 
@@ -1717,7 +1918,11 @@ mod user_mention_tests {
         let opts = ConvertOptions::default();
         let storage = "<p><code>a</code><code>b*c</code></p>";
         let md = crate::storage_to_markdown(storage, &opts).unwrap().markdown;
-        assert_eq!(crate::markdown_to_storage(&md, &opts).unwrap().trim_end(), storage, "{md}");
+        assert_eq!(
+            crate::markdown_to_storage(&md, &opts).unwrap().trim_end(),
+            storage,
+            "{md}"
+        );
     }
 
     #[test]
@@ -1734,7 +1939,10 @@ mod user_mention_tests {
             &opts,
         )
         .unwrap();
-        assert_eq!(out.trim_end(), "<p>Mail bob@example.com or see www.example.com soon</p>");
+        assert_eq!(
+            out.trim_end(),
+            "<p>Mail bob@example.com or see www.example.com soon</p>"
+        );
         // A link written as one is still a link.
         let out = crate::markdown_to_storage("<https://example.com>\n", &opts).unwrap();
         assert!(out.contains("<a href=\"https://example.com\">"), "{out}");
@@ -1754,8 +1962,14 @@ mod user_mention_tests {
             &opts,
         )
         .unwrap();
-        assert_eq!(out.trim_end(), r#"<ol start="5"><li>five</li><li>six!</li></ol>"#);
-        assert_eq!(crate::markdown_to_storage("1. one\n", &opts).unwrap(), "<ol><li>one</li></ol>");
+        assert_eq!(
+            out.trim_end(),
+            r#"<ol start="5"><li>five</li><li>six!</li></ol>"#
+        );
+        assert_eq!(
+            crate::markdown_to_storage("1. one\n", &opts).unwrap(),
+            "<ol><li>one</li></ol>"
+        );
     }
 
     #[test]
@@ -1767,7 +1981,9 @@ mod user_mention_tests {
             assert_eq!(back, storage, "{md}");
         }
         // A hash inside a word is plain text already.
-        let md = crate::storage_to_markdown("<h2>Use C#</h2>", &opts).unwrap().markdown;
+        let md = crate::storage_to_markdown("<h2>Use C#</h2>", &opts)
+            .unwrap()
+            .markdown;
         assert_eq!(md.trim(), "## Use C#");
     }
 
@@ -1798,7 +2014,11 @@ mod user_mention_tests {
         let opts = ConvertOptions::default();
         let base = crate::storage_to_markdown(storage, &opts).unwrap();
         let edited = base.markdown.replace("Ship it", "Ship it now");
-        assert_ne!(edited, base.markdown, "the cell is editable: {}", base.markdown);
+        assert_ne!(
+            edited, base.markdown,
+            "the cell is editable: {}",
+            base.markdown
+        );
         let out = crate::markdown_to_storage_patched(
             storage,
             &base.block_map,
@@ -1808,8 +2028,14 @@ mod user_mention_tests {
         )
         .unwrap();
         assert!(out.contains("Ship it now"), "{out}");
-        assert!(out.contains(r#"<ac:parameter ac:name="colour">Green</ac:parameter>"#), "{out}");
-        assert!(out.contains(r#"ac:name="status""#) && !out.contains("<strong>[DONE]"), "{out}");
+        assert!(
+            out.contains(r#"<ac:parameter ac:name="colour">Green</ac:parameter>"#),
+            "{out}"
+        );
+        assert!(
+            out.contains(r#"ac:name="status""#) && !out.contains("<strong>[DONE]"),
+            "{out}"
+        );
     }
 
     #[test]
@@ -1831,10 +2057,15 @@ mod user_mention_tests {
 
     #[test]
     fn an_unresolved_mention_preserves_its_block_instead_of_guessing() {
-        let md = crate::storage_to_markdown(MENTION, &ConvertOptions::default()).unwrap().markdown;
+        let md = crate::storage_to_markdown(MENTION, &ConvertOptions::default())
+            .unwrap()
+            .markdown;
         assert!(md.contains("```confluence"), "got: {md}");
         assert!(md.contains("ri:userkey=\"6cb6d404f61e0043d34f805b8eca16d6\""));
-        assert!(!md.contains("display/~6cb6d404"), "no link to a profile that does not exist");
+        assert!(
+            !md.contains("display/~6cb6d404"),
+            "no link to a profile that does not exist"
+        );
     }
 
     #[test]
@@ -1863,22 +2094,33 @@ mod user_mention_tests {
                 id_value: "557058:abc".into(),
             },
         );
-        let opts = ConvertOptions { users, ..Default::default() };
+        let opts = ConvertOptions {
+            users,
+            ..Default::default()
+        };
 
         let storage = "<p>cc <ac:link><ri:user ri:account-id=\"557058:abc\"/></ac:link></p>";
         let md = crate::storage_to_markdown(storage, &opts).unwrap().markdown;
         assert!(md.contains("[@Bob Kaur](https://acme.atlassian.net/wiki/people/557058:abc)"));
 
         let back = crate::markdown_to_storage(&md, &opts).unwrap();
-        assert!(back.contains(r#"ri:account-id="557058:abc""#), "got: {back}");
+        assert!(
+            back.contains(r#"ri:account-id="557058:abc""#),
+            "got: {back}"
+        );
     }
 
     #[test]
     fn an_explicit_link_body_still_wins_over_the_display_name() {
         let storage = "<p><ac:link><ri:user ri:userkey=\"6cb6d404f61e0043d34f805b8eca16d6\"/>\
             <ac:plain-text-link-body><![CDATA[our reviewer]]></ac:plain-text-link-body></ac:link></p>";
-        let md = crate::storage_to_markdown(storage, &opts_with_user()).unwrap().markdown;
-        assert!(md.contains("[our reviewer](https://wiki.corp/display/~alice.ng)"), "got: {md}");
+        let md = crate::storage_to_markdown(storage, &opts_with_user())
+            .unwrap()
+            .markdown;
+        assert!(
+            md.contains("[our reviewer](https://wiki.corp/display/~alice.ng)"),
+            "got: {md}"
+        );
     }
 }
 
@@ -1923,7 +2165,11 @@ fn format_table(cells: &[Vec<String>], width: usize) -> String {
 fn write_row(out: &mut String, row: &[String], widths: &[usize]) {
     out.push('|');
     for (column, target) in widths.iter().enumerate() {
-        let cell = row.get(column).map(String::as_str).unwrap_or(" ").trim_end();
+        let cell = row
+            .get(column)
+            .map(String::as_str)
+            .unwrap_or(" ")
+            .trim_end();
         let padding = target.saturating_sub(display_width(cell));
         out.push_str(&format!(" {cell}{} |", " ".repeat(padding)));
     }
@@ -1942,7 +2188,9 @@ mod table_layout_tests {
     use crate::ConvertOptions;
 
     fn render(storage: &str) -> String {
-        crate::storage_to_markdown(storage, &ConvertOptions::default()).unwrap().markdown
+        crate::storage_to_markdown(storage, &ConvertOptions::default())
+            .unwrap()
+            .markdown
     }
 
     #[test]
@@ -1974,7 +2222,10 @@ mod table_layout_tests {
 
         // The short row is padded to the cap, not out to 200 columns.
         let shortest = md.lines().map(|l| l.chars().count()).min().unwrap();
-        assert!(shortest <= MAX_PADDED_WIDTH + 4, "rows blew out to {shortest} columns:\n{md}");
+        assert!(
+            shortest <= MAX_PADDED_WIDTH + 4,
+            "rows blew out to {shortest} columns:\n{md}"
+        );
         assert!(md.contains(&long), "the long cell is still intact");
     }
 
@@ -2023,6 +2274,9 @@ mod table_layout_tests {
         assert!(back.contains("<table>"), "got {back}");
         assert!(back.contains("Onboarding"));
         // Padding is layout, not content: it must not survive into the cells.
-        assert!(!back.contains("Onboarding "), "padding leaked into the cell: {back}");
+        assert!(
+            !back.contains("Onboarding "),
+            "padding leaked into the cell: {back}"
+        );
     }
 }

@@ -18,12 +18,17 @@ fn client(server: &MockServer) -> CloudClient {
     let base = format!("{}/wiki", server.uri());
     let http = Http::new(
         &base,
-        Auth::Basic { user: "tester@example.com".into(), secret: confed_api::Secret::new("token") },
+        Auth::Basic {
+            user: "tester@example.com".into(),
+            secret: confed_api::Secret::new("token"),
+        },
         4,
     )
     .unwrap()
     .with_policy(RetryPolicy::immediate());
-    CloudClient::new(&base, Auth::None, 4).unwrap().with_http(http)
+    CloudClient::new(&base, Auth::None, 4)
+        .unwrap()
+        .with_http(http)
 }
 
 fn space_body() -> serde_json::Value {
@@ -114,7 +119,11 @@ async fn get_space_captures_the_numeric_id_alongside_the_key() {
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "results": [] })))
         .mount(&server)
         .await;
-    assert!(client.list_pages(&SpaceId::from_key("DOCS")).await.unwrap().is_empty());
+    assert!(client
+        .list_pages(&SpaceId::from_key("DOCS"))
+        .await
+        .unwrap()
+        .is_empty());
 }
 
 #[tokio::test]
@@ -149,7 +158,10 @@ async fn list_pages_follows_the_cursor_and_returns_every_item_once() {
         .mount(&server)
         .await;
 
-    let space = SpaceId { key: "DOCS".into(), numeric: Some("500".into()) };
+    let space = SpaceId {
+        key: "DOCS".into(),
+        numeric: Some("500".into()),
+    };
     let pages = client(&server).list_pages(&space).await.unwrap();
 
     let ids: Vec<&str> = pages.iter().map(|p| p.id.as_str()).collect();
@@ -200,14 +212,23 @@ async fn get_page_parses_body_version_parent_and_labels() {
         .mount(&server)
         .await;
 
-    let page = client(&server).get_page(&PageId::new("1001"), BodyFormat::Storage).await.unwrap();
+    let page = client(&server)
+        .get_page(&PageId::new("1001"), BodyFormat::Storage)
+        .await
+        .unwrap();
     assert_eq!(page.body_storage, "<p>Welcome</p>");
     assert_eq!(page.summary.version, 7);
     assert_eq!(page.summary.parent_id, Some(PageId::new("900")));
     assert_eq!(page.summary.labels.unwrap_or_default(), vec!["guide", "hr"]);
-    assert_eq!(page.summary.space_key, "DOCS", "spaceId resolved back to the key");
+    assert_eq!(
+        page.summary.space_key, "DOCS",
+        "spaceId resolved back to the key"
+    );
     assert_eq!(page.summary.title, "Onboarding");
-    assert_eq!(page.summary.updated_at.as_deref(), Some("2026-02-02T00:00:00Z"));
+    assert_eq!(
+        page.summary.updated_at.as_deref(),
+        Some("2026-02-02T00:00:00Z")
+    );
 }
 
 #[tokio::test]
@@ -240,7 +261,10 @@ async fn update_page_sends_the_version_number_verbatim() {
         status: None,
         message: Some("confed push".into()),
     };
-    let page = client(&server).update_page(&PageId::new("1001"), &update).await.unwrap();
+    let page = client(&server)
+        .update_page(&PageId::new("1001"), &update)
+        .await
+        .unwrap();
     assert_eq!(page.summary.version, 8);
     assert_eq!(page.body_storage, "<p>New</p>");
 }
@@ -264,7 +288,10 @@ async fn a_stale_update_maps_409_to_conflict() {
         status: None,
         message: None,
     };
-    let err = client(&server).update_page(&PageId::new("1001"), &update).await.unwrap_err();
+    let err = client(&server)
+        .update_page(&PageId::new("1001"), &update)
+        .await
+        .unwrap_err();
     assert!(matches!(err, ApiError::Conflict(_)), "got {err:?}");
 }
 
@@ -287,7 +314,10 @@ async fn a_400_that_complains_about_the_version_is_also_a_conflict() {
         status: None,
         message: None,
     };
-    let err = client(&server).update_page(&PageId::new("1001"), &update).await.unwrap_err();
+    let err = client(&server)
+        .update_page(&PageId::new("1001"), &update)
+        .await
+        .unwrap_err();
     assert!(matches!(err, ApiError::Conflict(_)), "got {err:?}");
 }
 
@@ -320,7 +350,10 @@ async fn create_page_posts_the_v2_shape_and_applies_labels_through_v1() {
     mount_space_lookup(&server).await;
 
     let new = NewPage {
-        space: SpaceId { key: "DOCS".into(), numeric: Some("500".into()) },
+        space: SpaceId {
+            key: "DOCS".into(),
+            numeric: Some("500".into()),
+        },
         title: "New Page".into(),
         parent_id: Some(PageId::new("900")),
         body_storage: "<p>Body</p>".into(),
@@ -328,7 +361,10 @@ async fn create_page_posts_the_v2_shape_and_applies_labels_through_v1() {
     };
     let page = client(&server).create_page(&new).await.unwrap();
     assert_eq!(page.summary.id, PageId::new("2002"));
-    assert_eq!(page.body_storage, "<p>Body</p>", "echoed back when v2 omits the body");
+    assert_eq!(
+        page.body_storage, "<p>Body</p>",
+        "echoed back when v2 omits the body"
+    );
     assert_eq!(page.summary.labels.unwrap_or_default(), vec!["draft"]);
 }
 
@@ -341,9 +377,16 @@ async fn a_page_without_a_parent_is_created_at_the_root_level() {
     Mock::given(method("POST"))
         .and(path("/wiki/api/v2/pages"))
         .respond_with(|req: &Request| {
-            let root = req.url.query_pairs().any(|(k, v)| k == "root-level" && v == "true");
+            let root = req
+                .url
+                .query_pairs()
+                .any(|(k, v)| k == "root-level" && v == "true");
             // Without it, the home page (100) becomes the parent.
-            let parent = if root { serde_json::Value::Null } else { json!("100") };
+            let parent = if root {
+                serde_json::Value::Null
+            } else {
+                json!("100")
+            };
             ResponseTemplate::new(200).set_body_json(json!({
                 "id": "2003", "title": "Top", "status": "current", "spaceId": "500",
                 "parentId": parent, "version": { "number": 1 }
@@ -354,7 +397,10 @@ async fn a_page_without_a_parent_is_created_at_the_root_level() {
         .await;
     mount_space_lookup(&server).await;
     let new = NewPage {
-        space: SpaceId { key: "DOCS".into(), numeric: Some("500".into()) },
+        space: SpaceId {
+            key: "DOCS".into(),
+            numeric: Some("500".into()),
+        },
         title: "Top".into(),
         parent_id: None,
         body_storage: "<p>Body</p>".into(),
@@ -409,7 +455,9 @@ async fn delete_and_move_hit_the_expected_endpoints() {
 
     let c = client(&server);
     c.delete_page(&PageId::new("1001")).await.unwrap();
-    c.move_page(&PageId::new("1001"), &PageId::new("900"), Position::Append).await.unwrap();
+    c.move_page(&PageId::new("1001"), &PageId::new("900"), Position::Append)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -431,14 +479,21 @@ async fn labels_read_from_v2_and_write_through_v1() {
         .await;
 
     let c = client(&server);
-    assert_eq!(c.get_labels(&PageId::new("1001")).await.unwrap(), vec!["guide", "hr"]);
-    c.remove_label(&PageId::new("1001"), "needs review").await.unwrap();
+    assert_eq!(
+        c.get_labels(&PageId::new("1001")).await.unwrap(),
+        vec!["guide", "hr"]
+    );
+    c.remove_label(&PageId::new("1001"), "needs review")
+        .await
+        .unwrap();
 }
 
 /// As Cloud answers a comment that has no replies.
 async fn mount_no_replies(server: &MockServer) {
     Mock::given(method("GET"))
-        .and(path_regex(r"^/wiki/api/v2/(footer|inline)-comments/[^/]+/children$"))
+        .and(path_regex(
+            r"^/wiki/api/v2/(footer|inline)-comments/[^/]+/children$",
+        ))
         .respond_with(
             ResponseTemplate::new(200).set_body_json(json!({ "results": [], "_links": {} })),
         )
@@ -477,14 +532,20 @@ async fn comments_merge_footer_and_inline_lists() {
         .mount(&server)
         .await;
 
-    let comments = client(&server).list_comments(&PageId::new("1001")).await.unwrap();
+    let comments = client(&server)
+        .list_comments(&PageId::new("1001"))
+        .await
+        .unwrap();
     assert_eq!(comments.len(), 2);
     assert_eq!(comments[0].kind, CommentKind::Footer);
     assert_eq!(comments[0].body_storage, "<p>Nice page</p>");
     assert!(comments[0].anchor.is_none());
     assert_eq!(comments[1].kind, CommentKind::Inline);
     assert!(comments[1].resolved);
-    assert_eq!(comments[1].anchor.as_ref().unwrap().text, "first week checklist");
+    assert_eq!(
+        comments[1].anchor.as_ref().unwrap().text,
+        "first week checklist"
+    );
 }
 
 /// Cloud lists only the top of each thread under the page; replies are read
@@ -498,11 +559,26 @@ async fn comment_listings_read_the_replies_of_each_thread() {
         ResponseTemplate::new(200).set_body_json(json!({ "results": items, "_links": {} }))
     };
     for (route, items) in [
-        ("/wiki/api/v2/pages/1001/footer-comments", vec![comment("10", "<p>Root</p>")]),
-        ("/wiki/api/v2/pages/1001/inline-comments", vec![comment("11", "<p>Inline</p>")]),
-        ("/wiki/api/v2/footer-comments/10/children", vec![comment("20", "<p>Reply</p>")]),
-        ("/wiki/api/v2/footer-comments/20/children", vec![comment("30", "<p>Deeper</p>")]),
-        ("/wiki/api/v2/inline-comments/11/children", vec![comment("21", "<p>Inline reply</p>")]),
+        (
+            "/wiki/api/v2/pages/1001/footer-comments",
+            vec![comment("10", "<p>Root</p>")],
+        ),
+        (
+            "/wiki/api/v2/pages/1001/inline-comments",
+            vec![comment("11", "<p>Inline</p>")],
+        ),
+        (
+            "/wiki/api/v2/footer-comments/10/children",
+            vec![comment("20", "<p>Reply</p>")],
+        ),
+        (
+            "/wiki/api/v2/footer-comments/20/children",
+            vec![comment("30", "<p>Deeper</p>")],
+        ),
+        (
+            "/wiki/api/v2/inline-comments/11/children",
+            vec![comment("21", "<p>Inline reply</p>")],
+        ),
     ] {
         Mock::given(method("GET"))
             .and(path(route))
@@ -511,10 +587,19 @@ async fn comment_listings_read_the_replies_of_each_thread() {
             .await;
     }
 
-    let comments = client(&server).list_comments(&PageId::new("1001")).await.unwrap();
+    let comments = client(&server)
+        .list_comments(&PageId::new("1001"))
+        .await
+        .unwrap();
     let parent = |id: &str| {
-        let c = comments.iter().find(|c| c.id.as_str() == id).unwrap_or_else(|| panic!("{id}"));
-        (c.kind, c.parent_comment_id.as_ref().map(|p| p.as_str().to_string()))
+        let c = comments
+            .iter()
+            .find(|c| c.id.as_str() == id)
+            .unwrap_or_else(|| panic!("{id}"));
+        (
+            c.kind,
+            c.parent_comment_id.as_ref().map(|p| p.as_str().to_string()),
+        )
     };
     assert_eq!(comments.len(), 5, "{comments:?}");
     assert_eq!(parent("20"), (CommentKind::Footer, Some("10".into())));
@@ -555,7 +640,13 @@ async fn deleting_a_comment_deletes_its_replies_first() {
         .filter(|r| r.method.as_str() == "DELETE")
         .map(|r| r.url.path().to_string())
         .collect();
-    assert_eq!(deleted, ["/wiki/api/v2/footer-comments/20", "/wiki/api/v2/footer-comments/10"]);
+    assert_eq!(
+        deleted,
+        [
+            "/wiki/api/v2/footer-comments/20",
+            "/wiki/api/v2/footer-comments/10"
+        ]
+    );
 }
 
 /// A reply names its parent and nothing else — Cloud refuses `pageId` beside
@@ -572,7 +663,10 @@ async fn replies_name_only_their_parent() {
                           blogPostId, attachmentId, customContentId, or parentCommentId"
             }]}));
         }
-        let parent = body["parentCommentId"].as_str().unwrap_or_default().to_string();
+        let parent = body["parentCommentId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
         ResponseTemplate::new(200).set_body_json(json!({
             "id": "99", "parentCommentId": parent,
             "body": { "storage": { "value": "<p>Agreed.</p>" } }
@@ -594,7 +688,11 @@ async fn replies_name_only_their_parent() {
     let c = client(&server);
     let page = PageId::new("1001");
     let reply = c
-        .add_footer_comment(&page, "<p>Agreed.</p>", Some(&confed_api::CommentId::new("10")))
+        .add_footer_comment(
+            &page,
+            "<p>Agreed.</p>",
+            Some(&confed_api::CommentId::new("10")),
+        )
         .await
         .unwrap();
     assert_eq!(reply.parent_comment_id.unwrap().as_str(), "10");
@@ -616,7 +714,9 @@ async fn an_inline_selection_goes_with_plain_spaces() {
         .and(path("/wiki/api/v2/inline-comments"))
         .respond_with(|req: &Request| {
             let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap_or_default();
-            let text = body["inlineCommentProperties"]["textSelection"].as_str().unwrap_or("");
+            let text = body["inlineCommentProperties"]["textSelection"]
+                .as_str()
+                .unwrap_or("");
             if text.contains('\u{a0}') || text == "missing" {
                 return ResponseTemplate::new(400).set_body_json(json!({ "errors": [{
                     "status": 400, "code": "INVALID_REQUEST_PARAMETER",
@@ -638,7 +738,11 @@ async fn an_inline_selection_goes_with_plain_spaces() {
         ..Default::default()
     };
     let posted = c
-        .add_inline_comment(&PageId::new("1001"), &anchor("Team\u{a0}Handbook"), "<p>ok</p>")
+        .add_inline_comment(
+            &PageId::new("1001"),
+            &anchor("Team\u{a0}Handbook"),
+            "<p>ok</p>",
+        )
         .await
         .unwrap();
     assert_eq!(posted.anchor.unwrap().text, "Team Handbook");
@@ -648,7 +752,10 @@ async fn an_inline_selection_goes_with_plain_spaces() {
         .await
         .unwrap_err();
     let said = err.to_string();
-    assert!(said.contains("\"missing\"") && said.contains("page 1001"), "{said}");
+    assert!(
+        said.contains("\"missing\"") && said.contains("page 1001"),
+        "{said}"
+    );
 }
 
 #[tokio::test]
@@ -674,7 +781,10 @@ async fn inline_comment_creation_sends_the_anchor_selection() {
         .mount(&server)
         .await;
 
-    let anchor = InlineAnchor { text: "first week checklist".into(), ..Default::default() };
+    let anchor = InlineAnchor {
+        text: "first week checklist".into(),
+        ..Default::default()
+    };
     let comment = client(&server)
         .add_inline_comment(&PageId::new("1001"), &anchor, "<p>typo?</p>")
         .await
@@ -705,7 +815,10 @@ async fn resolving_a_footer_comment_uses_the_footer_route() {
         .expect(1)
         .mount(&server)
         .await;
-    client(&server).resolve_comment(&confed_api::CommentId::new("30")).await.unwrap();
+    client(&server)
+        .resolve_comment(&confed_api::CommentId::new("30"))
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -719,7 +832,10 @@ async fn resolving_an_inline_comment_puts_resolved_true() {
         .mount(&server)
         .await;
 
-    client(&server).resolve_comment(&confed_api::CommentId::new("12")).await.unwrap();
+    client(&server)
+        .resolve_comment(&confed_api::CommentId::new("12"))
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -741,13 +857,19 @@ async fn search_passes_cql_through_to_v1_and_builds_browser_urls() {
         .mount(&server)
         .await;
 
-    let hits = client(&server).search_cql("text ~ \"onboarding\"", 25).await.unwrap();
+    let hits = client(&server)
+        .search_cql("text ~ \"onboarding\"", 25)
+        .await
+        .unwrap();
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].page_id, PageId::new("1001"));
     assert_eq!(hits[0].title, "Onboarding");
     assert_eq!(hits[0].space_key.as_deref(), Some("DOCS"));
     assert_eq!(hits[0].excerpt.as_deref(), Some("your first week"));
-    assert_eq!(hits[0].url, format!("{}/wiki/spaces/DOCS/pages/1001/Onboarding", server.uri()));
+    assert_eq!(
+        hits[0].url,
+        format!("{}/wiki/spaces/DOCS/pages/1001/Onboarding", server.uri())
+    );
 }
 
 #[tokio::test]
@@ -784,9 +906,15 @@ async fn version_history_comes_from_v2_and_historical_bodies_from_v1() {
     assert_eq!(versions.len(), 2);
     assert_eq!(versions[0].number, 3);
     assert_eq!(versions[0].message.as_deref(), Some("third"));
-    assert_eq!(versions[1].message, None, "empty messages normalize to None");
+    assert_eq!(
+        versions[1].message, None,
+        "empty messages normalize to None"
+    );
 
-    let old = c.get_page_at_version(&PageId::new("1001"), 2).await.unwrap();
+    let old = c
+        .get_page_at_version(&PageId::new("1001"), 2)
+        .await
+        .unwrap();
     assert_eq!(old.body_storage, "<p>Old</p>");
     assert_eq!(old.summary.version, 2);
     assert_eq!(old.summary.space_key, "DOCS");
@@ -822,16 +950,21 @@ async fn a_bad_token_is_an_auth_error_on_cloud() {
         .await;
     Mock::given(method("GET"))
         .and(path("/wiki/api/v2/spaces/1001/pages"))
-        .respond_with(ResponseTemplate::new(404).set_body_json(json!({ "errors": [{
-            "status": 404, "code": "NOT_FOUND", "title": "Not Found"
-        }]})))
+        .respond_with(
+            ResponseTemplate::new(404).set_body_json(json!({ "errors": [{
+                "status": 404, "code": "NOT_FOUND", "title": "Not Found"
+            }]})),
+        )
         .mount(&server)
         .await;
 
     let c = client(&server);
     let err = c.whoami().await.unwrap_err();
     assert!(matches!(err, ApiError::Auth(_)), "got {err:?}");
-    let space = SpaceId { key: "DOCS".into(), numeric: Some("1001".into()) };
+    let space = SpaceId {
+        key: "DOCS".into(),
+        numeric: Some("1001".into()),
+    };
     let err = c.list_pages(&space).await.unwrap_err();
     assert!(matches!(err, ApiError::Auth(_)), "got {err:?}");
 }
@@ -845,8 +978,10 @@ async fn a_permission_403_stays_forbidden() {
         .respond_with(ResponseTemplate::new(403).set_body_string("not permitted to view"))
         .mount(&server)
         .await;
-    let err =
-        client(&server).get_page(&PageId::new("1001"), BodyFormat::Storage).await.unwrap_err();
+    let err = client(&server)
+        .get_page(&PageId::new("1001"), BodyFormat::Storage)
+        .await
+        .unwrap_err();
     assert!(matches!(err, ApiError::Forbidden(_)), "got {err:?}");
 }
 
@@ -859,7 +994,10 @@ async fn a_404_maps_to_not_found() {
         .mount(&server)
         .await;
 
-    let err = client(&server).get_page(&PageId::new("404"), BodyFormat::Storage).await.unwrap_err();
+    let err = client(&server)
+        .get_page(&PageId::new("404"), BodyFormat::Storage)
+        .await
+        .unwrap_err();
     assert!(matches!(err, ApiError::NotFound(_)), "got {err:?}");
 }
 
@@ -981,7 +1119,10 @@ async fn attachments_list_upload_and_download() {
     assert_eq!(written, bytes.len() as u64);
     assert_eq!(tokio::fs::read(&dest).await.unwrap(), bytes);
 
-    let uploaded = c.upload_attachment(&PageId::new("1001"), &source, None).await.unwrap();
+    let uploaded = c
+        .upload_attachment(&PageId::new("1001"), &source, None)
+        .await
+        .unwrap();
     assert_eq!(uploaded.id, AttachmentId::new("att-1"));
     assert_eq!(uploaded.version, 3);
     assert_eq!(uploaded.page_id, PageId::new("1001"));
@@ -994,7 +1135,10 @@ fn file_part_type(req: &Request) -> Option<String> {
     let headers = part.split("\r\n\r\n").next()?;
     headers
         .lines()
-        .find_map(|l| l.strip_prefix("Content-Type: ").or_else(|| l.strip_prefix("content-type: ")))
+        .find_map(|l| {
+            l.strip_prefix("Content-Type: ")
+                .or_else(|| l.strip_prefix("content-type: "))
+        })
         .map(|t| t.trim().to_string())
 }
 
@@ -1005,7 +1149,9 @@ fn file_part_type(req: &Request) -> Option<String> {
 async fn replacing_an_attachment_posts_to_the_data_endpoint() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
-        .and(path("/wiki/rest/api/content/1001/child/attachment/att-1/data"))
+        .and(path(
+            "/wiki/rest/api/content/1001/child/attachment/att-1/data",
+        ))
         .respond_with(|req: &Request| match file_part_type(req) {
             Some(t) if t == "image/png" => ResponseTemplate::new(200).set_body_json(json!({
                 "id": "att-1", "title": "diagram.png", "type": "attachment",
@@ -1025,7 +1171,11 @@ async fn replacing_an_attachment_posts_to_the_data_endpoint() {
     tokio::fs::write(&source, b"abc").await.unwrap();
 
     let uploaded = client(&server)
-        .upload_attachment(&PageId::new("1001"), &source, Some(&AttachmentId::new("att-1")))
+        .upload_attachment(
+            &PageId::new("1001"),
+            &source,
+            Some(&AttachmentId::new("att-1")),
+        )
         .await
         .unwrap();
     assert_eq!(uploaded.version, 4);
@@ -1096,9 +1246,13 @@ async fn recent_comment_activity_searches_the_space_by_key() {
         .await;
 
     let c = client(&server);
-    for space in
-        [SpaceId::from_key("DOCS"), SpaceId { key: String::new(), numeric: Some("500".into()) }]
-    {
+    for space in [
+        SpaceId::from_key("DOCS"),
+        SpaceId {
+            key: String::new(),
+            numeric: Some("500".into()),
+        },
+    ] {
         let activity = c.recent_comment_activity(&space, 20).await.unwrap();
         assert_eq!(activity, CommentActivity::Pages(vec![PageId::new("1001")]));
     }
@@ -1135,9 +1289,13 @@ async fn recent_attachment_activity_searches_the_space_by_key() {
         .await;
 
     let c = client(&server);
-    for space in
-        [SpaceId::from_key("DOCS"), SpaceId { key: String::new(), numeric: Some("500".into()) }]
-    {
+    for space in [
+        SpaceId::from_key("DOCS"),
+        SpaceId {
+            key: String::new(),
+            numeric: Some("500".into()),
+        },
+    ] {
         let activity = c.recent_attachment_activity(&space, 20).await.unwrap();
         assert_eq!(activity, ContentActivity::Pages(vec![PageId::new("1001")]));
     }
@@ -1192,14 +1350,20 @@ async fn groups_are_changed_by_the_id_their_name_resolves_to() {
 async fn a_site_without_roles_grants_permissions() {
     let server = MockServer::start().await;
     let c = client(&server);
-    assert_eq!(c.space_role_mode().await.unwrap(), confed_api::RoleMode::Permissions);
+    assert_eq!(
+        c.space_role_mode().await.unwrap(),
+        confed_api::RoleMode::Permissions
+    );
 
     Mock::given(method("GET"))
         .and(path("/wiki/api/v2/space-role-mode"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "mode": "ROLES" })))
         .mount(&server)
         .await;
-    assert_eq!(c.space_role_mode().await.unwrap(), confed_api::RoleMode::Roles);
+    assert_eq!(
+        c.space_role_mode().await.unwrap(),
+        confed_api::RoleMode::Roles
+    );
 }
 
 #[tokio::test]
@@ -1314,7 +1478,9 @@ async fn a_role_is_assigned_with_an_array_and_taken_away_without_a_role() {
 
     let c = client(&server);
     let alice = confed_api::Subject::User("5b10ac".into());
-    c.set_space_role("DOCS", &alice, Some("r-viewer")).await.unwrap();
+    c.set_space_role("DOCS", &alice, Some("r-viewer"))
+        .await
+        .unwrap();
     c.set_space_role("DOCS", &alice, None).await.unwrap();
 }
 
@@ -1393,7 +1559,13 @@ async fn a_space_is_created_through_v2_and_a_404_is_a_missing_permission() {
         .await
         .unwrap_err();
     assert!(
-        matches!(e, ApiError::SpaceRefused { reason: SpaceRefusal::NoPermission, .. }),
+        matches!(
+            e,
+            ApiError::SpaceRefused {
+                reason: SpaceRefusal::NoPermission,
+                ..
+            }
+        ),
         "{e:?}"
     );
     assert_eq!(cloud.probe_create_space().await.unwrap(), Probe::Available);
@@ -1405,9 +1577,11 @@ async fn an_archived_space_is_found_by_its_key() {
     Mock::given(method("GET"))
         .and(path("/wiki/api/v2/spaces"))
         .and(query_param("status", "archived"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "results": [
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({ "results": [
             { "id": "504", "key": "OLD", "name": "Old Notes", "status": "archived" }
-        ] })))
+        ] })),
+        )
         .mount(&server)
         .await;
     Mock::given(method("GET"))

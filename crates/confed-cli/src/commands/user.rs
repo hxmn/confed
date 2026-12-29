@@ -40,5 +40,8 @@ pub async fn run(ctx: &mut Context, command: &UserCommand) -> Result<Output> {
     if entries.is_empty() {
         let _ = writeln!(human, "Nobody matches \"{query}\".");
     }
-    Ok(Output::new(json!({ "query": query, "users": entries }), human))
+    Ok(Output::new(
+        json!({ "query": query, "users": entries }),
+        human,
+    ))
 }

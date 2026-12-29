@@ -102,8 +102,9 @@ impl DcClient {
         position: MovePosition,
         target: &PageId,
     ) -> ApiResult<()> {
-        let target_page =
-            self.fetch_content(target.as_str(), &[("expand", "space".to_string())]).await?;
+        let target_page = self
+            .fetch_content(target.as_str(), &[("expand", "space".to_string())])
+            .await?;
         let mut form = vec![
             ("pageId", id.0.clone()),
             ("spaceKey", target_page.space_key().unwrap_or_default()),
@@ -151,8 +152,10 @@ impl DcClient {
         let started = std::time::Instant::now();
         let mut polls = 0u32;
         loop {
-            let status: serde_json::Value =
-                self.http.get_json(&format!("rest/api/longtask/{task}"), &[]).await?;
+            let status: serde_json::Value = self
+                .http
+                .get_json(&format!("rest/api/longtask/{task}"), &[])
+                .await?;
             tracing::debug!(
                 target: "confed::http",
                 task,
@@ -169,7 +172,11 @@ impl DcClient {
                         status: 500,
                         body: format!(
                             "the {purpose} task {task} finished unsuccessfully: {}",
-                            if messages.is_empty() { "no reason given".into() } else { messages }
+                            if messages.is_empty() {
+                                "no reason given".into()
+                            } else {
+                                messages
+                            }
                         ),
                     })
                 }
@@ -188,13 +195,17 @@ impl DcClient {
     /// cookie, and the `atl_token` the page carries for its forms. `None`
     /// when the server keeps no session for this credential.
     async fn web_session(&self, page: &PageId) -> ApiResult<Option<WebSession>> {
-        let answer =
-            self.http.get_web("pages/viewpage.action", &[("pageId", page.0.clone())], None).await?;
+        let answer = self
+            .http
+            .get_web("pages/viewpage.action", &[("pageId", page.0.clone())], None)
+            .await?;
         if answer.status != 200 || answer.is_login_page() || answer.cookies.is_empty() {
             return Ok(None);
         }
-        Ok(page_token(&answer.body)
-            .map(|token| WebSession { cookie: answer.cookies.join("; "), token }))
+        Ok(page_token(&answer.body).map(|token| WebSession {
+            cookie: answer.cookies.join("; "),
+            token,
+        }))
     }
 
     /// Whether the web move action takes a scripted request past its XSRF
@@ -215,7 +226,9 @@ impl DcClient {
             };
             let mut form = form;
             form.push(("atl_token", session.token));
-            self.http.post_form(MOVE_ACTION, &form, Some(&session.cookie)).await?
+            self.http
+                .post_form(MOVE_ACTION, &form, Some(&session.cookie))
+                .await?
         } else {
             answer
         };
@@ -231,7 +244,9 @@ impl DcClient {
     }
 
     async fn fetch_content(&self, id: &str, query: &[(&str, String)]) -> ApiResult<v1::Content> {
-        self.http.get_json(&format!("rest/api/content/{id}"), query).await
+        self.http
+            .get_json(&format!("rest/api/content/{id}"), query)
+            .await
     }
 
     /// Second half of creating a comment with mentions or page links: the
@@ -239,7 +254,10 @@ impl DcClient {
     /// content API, which takes storage as is. A failure here must not fail the
     /// create — the comment is on the server — so it is reported, with the fix.
     async fn put_links_back(&self, comment: &mut Comment, body: &str, posted: &str) {
-        if let Err(e) = self.update_comment(&comment.id, CommentKind::Inline, body).await {
+        if let Err(e) = self
+            .update_comment(&comment.id, CommentKind::Inline, body)
+            .await
+        {
             tracing::warn!(
                 target: "confed::api",
                 comment = %comment.id, error = %e,
@@ -254,7 +272,11 @@ impl DcClient {
     async fn cached_version(&self) -> Option<String> {
         self.version
             .get_or_init(|| async {
-                let manifest = self.http.get_text("rest/applinks/1.0/manifest", &[]).await.ok()?;
+                let manifest = self
+                    .http
+                    .get_text("rest/applinks/1.0/manifest", &[])
+                    .await
+                    .ok()?;
                 parse_manifest_version(&manifest)
             })
             .await
@@ -266,14 +288,20 @@ impl DcClient {
     async fn check_inline_api(&self) {
         let version = self.cached_version().await;
         static WARNED: std::sync::Once = std::sync::Once::new();
-        let major = version.as_deref().and_then(|v| v.split('.').next()?.parse::<u32>().ok());
+        let major = version
+            .as_deref()
+            .and_then(|v| v.split('.').next()?.parse::<u32>().ok());
         if major.is_none_or(|m| !TESTED_MAJORS.contains(&m)) {
             WARNED.call_once(|| {
                 tracing::warn!(
                     "Confluence Data Center {} has not been tested with confed's inline \
                      comments, which use an undocumented API (tested: {}.x)",
                     version.as_deref().unwrap_or("of unknown version"),
-                    TESTED_MAJORS.iter().map(u32::to_string).collect::<Vec<_>>().join(".x, ")
+                    TESTED_MAJORS
+                        .iter()
+                        .map(u32::to_string)
+                        .collect::<Vec<_>>()
+                        .join(".x, ")
                 );
             });
         }
@@ -300,9 +328,10 @@ impl DcClient {
             {
                 ApiError::Rejected(format!("{step}: {on} refused it (HTTP {status}): {body}"))
             }
-            ApiError::Server { status, body } => {
-                ApiError::Server { status, body: format!("{step}: {body}") }
-            }
+            ApiError::Server { status, body } => ApiError::Server {
+                status,
+                body: format!("{step}: {body}"),
+            },
             other => other,
         }
     }
@@ -336,7 +365,8 @@ fn without_ac_links(body: &str) -> String {
         let end = if tail[..open_end].ends_with("/>") {
             open_end
         } else {
-            tail.find("</ac:link>").map_or(tail.len(), |i| i + "</ac:link>".len())
+            tail.find("</ac:link>")
+                .map_or(tail.len(), |i| i + "</ac:link>".len())
         };
         out.push_str(&link_text(&tail[..end]));
         rest = &tail[end..];
@@ -372,10 +402,14 @@ fn link_text(link: &str) -> String {
         return label;
     }
     if link.contains("<ri:user") {
-        let who = attr("ri:username").or_else(|| attr("ri:userkey")).unwrap_or_default();
+        let who = attr("ri:username")
+            .or_else(|| attr("ri:userkey"))
+            .unwrap_or_default();
         return format!("@{who}");
     }
-    attr("ri:content-title").or_else(|| attr("ri:filename")).unwrap_or_default()
+    attr("ri:content-title")
+        .or_else(|| attr("ri:filename"))
+        .unwrap_or_default()
 }
 
 fn now_millis() -> String {
@@ -417,11 +451,13 @@ const LONG_TASK_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
 /// The background task a web action answered with, from its JSON answer.
 fn long_task_id(body: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(body).ok()?;
-    ["longTaskId", "taskId", "longtaskId"].iter().find_map(|key| match &value[*key] {
-        serde_json::Value::String(id) if !id.is_empty() => Some(id.clone()),
-        serde_json::Value::Number(id) => Some(id.to_string()),
-        _ => None,
-    })
+    ["longTaskId", "taskId", "longtaskId"]
+        .iter()
+        .find_map(|key| match &value[*key] {
+            serde_json::Value::String(id) if !id.is_empty() => Some(id.clone()),
+            serde_json::Value::Number(id) => Some(id.to_string()),
+            _ => None,
+        })
 }
 
 /// Where a background task stands.
@@ -448,7 +484,10 @@ fn long_task_state(status: &serde_json::Value) -> LongTask {
             .to_string();
         return LongTask::Failed(reason);
     }
-    if status["percentageComplete"].as_u64().is_some_and(|p| p >= 100) {
+    if status["percentageComplete"]
+        .as_u64()
+        .is_some_and(|p| p >= 100)
+    {
         return LongTask::Succeeded;
     }
     LongTask::Running
@@ -462,14 +501,21 @@ struct WebSession {
 
 /// The `atl_token` a Confluence page embeds for its forms.
 fn page_token(html: &str) -> Option<String> {
-    for name in [r#"name="ajs-atl-token""#, r#"name="atlassian-token""#, r#"id="atlassian-token""#]
-    {
+    for name in [
+        r#"name="ajs-atl-token""#,
+        r#"name="atlassian-token""#,
+        r#"id="atlassian-token""#,
+    ] {
         let Some(at) = html.find(name) else { continue };
         // The tag around the attribute, whichever order its attributes are in.
         let start = html[..at].rfind('<').unwrap_or(at);
         let end = at + html[at..].find('>').unwrap_or(html.len() - at);
         let tag = &html[start..end];
-        if let Some(value) = tag.split(r#"content=""#).nth(1).and_then(|v| v.split('"').next()) {
+        if let Some(value) = tag
+            .split(r#"content=""#)
+            .nth(1)
+            .and_then(|v| v.split('"').next())
+        {
             if !value.is_empty() {
                 return Some(value.to_string());
             }
@@ -507,7 +553,10 @@ fn judge_web_move(answer: &confed_api::WebAnswer, flavor: Flavor) -> ApiResult<(
         403 => Err(ApiError::Forbidden(
             "pages/movepage.action: HTTP 403: you may not move this page there".into(),
         )),
-        status => Err(ApiError::Server { status, body: "pages/movepage.action".into() }),
+        status => Err(ApiError::Server {
+            status,
+            body: "pages/movepage.action".into(),
+        }),
     }
 }
 
@@ -542,7 +591,10 @@ impl ConfluenceClient for DcClient {
             UserReference::Username(name) => ("username", name.clone()),
             UserReference::AccountId(id) => ("accountId", id.clone()),
         };
-        let user: v1::User = self.http.get_json("rest/api/user", &[(query.0, query.1)]).await?;
+        let user: v1::User = self
+            .http
+            .get_json("rest/api/user", &[(query.0, query.1)])
+            .await?;
         Ok(user.into_domain())
     }
 
@@ -590,7 +642,10 @@ impl ConfluenceClient for DcClient {
         let raw: Vec<v1::Space> = collect_offset(
             &self.http,
             "rest/api/space",
-            &[("expand", "homepage".to_string()), ("status", "archived".to_string())],
+            &[
+                ("expand", "homepage".to_string()),
+                ("status", "archived".to_string()),
+            ],
             PAGE_SIZE,
             None,
         )
@@ -631,14 +686,16 @@ impl ConfluenceClient for DcClient {
     }
 
     async fn get_page(&self, id: &PageId, _body: BodyFormat) -> ApiResult<Page> {
-        let content =
-            self.fetch_content(id.as_str(), &[("expand", FULL_PAGE_EXPAND.to_string())]).await?;
+        let content = self
+            .fetch_content(id.as_str(), &[("expand", FULL_PAGE_EXPAND.to_string())])
+            .await?;
         Ok(content.into_page(""))
     }
 
     async fn get_page_summary(&self, id: &PageId) -> ApiResult<PageSummary> {
-        let content =
-            self.fetch_content(id.as_str(), &[("expand", PAGE_EXPAND.to_string())]).await?;
+        let content = self
+            .fetch_content(id.as_str(), &[("expand", PAGE_EXPAND.to_string())])
+            .await?;
         Ok(content.into_page("").summary)
     }
 
@@ -702,8 +759,10 @@ impl ConfluenceClient for DcClient {
         if let Some(status) = update.status {
             payload["status"] = json!(status.as_str());
         }
-        let updated: v1::Content =
-            self.http.put_json(&format!("rest/api/content/{id}"), &payload).await?;
+        let updated: v1::Content = self
+            .http
+            .put_json(&format!("rest/api/content/{id}"), &payload)
+            .await?;
 
         let mut page = updated.into_page("");
         if page.body_storage.is_empty() {
@@ -723,8 +782,9 @@ impl ConfluenceClient for DcClient {
             // Re-parenting is a normal content update with new ancestors, which means
             // it needs a version bump like any other edit.
             Position::Append => {
-                let current =
-                    self.fetch_content(id.as_str(), &[("expand", "version".to_string())]).await?;
+                let current = self
+                    .fetch_content(id.as_str(), &[("expand", "version".to_string())])
+                    .await?;
                 let next_version = current.version.as_ref().and_then(|v| v.number).unwrap_or(1) + 1;
                 let payload = json!({
                     "id": id.as_str(),
@@ -733,8 +793,10 @@ impl ConfluenceClient for DcClient {
                     "ancestors": ancestors(Some(parent)),
                     "version": { "number": next_version, "message": "moved by confed" },
                 });
-                let _: serde_json::Value =
-                    self.http.put_json(&format!("rest/api/content/{id}"), &payload).await?;
+                let _: serde_json::Value = self
+                    .http
+                    .put_json(&format!("rest/api/content/{id}"), &payload)
+                    .await?;
                 Ok(())
             }
             // Sibling ordering needs a move endpoint: the REST one where there is
@@ -744,7 +806,8 @@ impl ConfluenceClient for DcClient {
                     Position::Before(_) => MovePosition::Before,
                     _ => MovePosition::After,
                 };
-                self.move_page_to(id, position, &PageId::new(sibling.to_string())).await
+                self.move_page_to(id, position, &PageId::new(sibling.to_string()))
+                    .await
             }
         }
     }
@@ -810,7 +873,12 @@ impl ConfluenceClient for DcClient {
     }
 
     async fn remove_label(&self, id: &PageId, label: &str) -> ApiResult<()> {
-        self.http.delete(&format!("rest/api/content/{id}/label?name={}", encode(label))).await
+        self.http
+            .delete(&format!(
+                "rest/api/content/{id}/label?name={}",
+                encode(label)
+            ))
+            .await
     }
 
     async fn list_attachments(&self, id: &PageId) -> ApiResult<Vec<Attachment>> {
@@ -827,7 +895,10 @@ impl ConfluenceClient for DcClient {
 
     async fn download_attachment(&self, a: &Attachment, dest: &Path) -> ApiResult<u64> {
         if a.download_url.is_empty() {
-            return Err(ApiError::NotFound(format!("attachment {} has no download link", a.id)));
+            return Err(ApiError::NotFound(format!(
+                "attachment {} has no download link",
+                a.id
+            )));
         }
         let url = resolve_under_base(self.http.base_url(), &a.download_url)?;
         self.http.download_to(url.as_str(), dest).await
@@ -867,7 +938,10 @@ impl ConfluenceClient for DcClient {
         let raw: Vec<v1::Content> = collect_offset(
             &self.http,
             &format!("rest/api/content/{page}/child/comment"),
-            &[("expand", COMMENT_EXPAND.to_string()), ("depth", "all".to_string())],
+            &[
+                ("expand", COMMENT_EXPAND.to_string()),
+                ("depth", "all".to_string()),
+            ],
             PAGE_SIZE,
             None,
         )
@@ -925,7 +999,11 @@ impl ConfluenceClient for DcClient {
         // The page view's own request (fixtures/dc-inline/create.request.json),
         // less the author fields the server takes from the credentials.
         let has_links = body.contains("<ac:link");
-        let posted_body = if has_links { without_ac_links(body) } else { body.to_string() };
+        let posted_body = if has_links {
+            without_ac_links(body)
+        } else {
+            body.to_string()
+        };
         let payload = json!({
             "originalSelection": anchor.text,
             "body": posted_body,
@@ -974,7 +1052,11 @@ impl ConfluenceClient for DcClient {
             .map(Into::into)
             .unwrap_or_else(|_| parent.as_str().into());
         let has_links = body.contains("<ac:link");
-        let posted_body = if has_links { without_ac_links(body) } else { body.to_string() };
+        let posted_body = if has_links {
+            without_ac_links(body)
+        } else {
+            body.to_string()
+        };
         let payload = json!({ "body": posted_body, "commentId": parent_id });
         let path = format!(
             "{INLINE_API}/{}/replies?containerId={}",
@@ -999,18 +1081,25 @@ impl ConfluenceClient for DcClient {
 
     async fn resolve_comment(&self, id: &CommentId) -> ApiResult<()> {
         // The page view sends the whole comment back; rebuild it from REST v1.
-        let content =
-            self.fetch_content(id.as_str(), &[("expand", COMMENT_EXPAND.to_string())]).await?;
+        let content = self
+            .fetch_content(id.as_str(), &[("expand", COMMENT_EXPAND.to_string())])
+            .await?;
         let comment = content.into_comment(&PageId::new(""));
-        let Some(anchor) = comment.anchor.filter(|_| comment.kind == CommentKind::Inline) else {
+        let Some(anchor) = comment
+            .anchor
+            .filter(|_| comment.kind == CommentKind::Inline)
+        else {
             return Err(ApiError::unsupported(
                 Flavor::DataCenter,
                 "resolve a page (footer) comment — Data Center only resolves inline threads",
             ));
         };
         self.check_inline_api().await;
-        let numeric: serde_json::Value =
-            id.as_str().parse::<u64>().map(Into::into).unwrap_or_else(|_| id.as_str().into());
+        let numeric: serde_json::Value = id
+            .as_str()
+            .parse::<u64>()
+            .map(Into::into)
+            .unwrap_or_else(|_| id.as_str().into());
         let payload = json!({
             "id": numeric,
             "originalSelection": anchor.text,
@@ -1028,7 +1117,10 @@ impl ConfluenceClient for DcClient {
             "resolveProperties": { "resolved": false, "resolvedTime": 0, "resolvedByDangling": false },
             "deleted": false,
         });
-        let path = format!("{INLINE_API}/{}/resolve/true/dangling/false", encode(id.as_str()));
+        let path = format!(
+            "{INLINE_API}/{}/resolve/true/dangling/false",
+            encode(id.as_str())
+        );
         let answer: inline::ResolveResponse = match self.http.put_json(&path, &payload).await {
             Ok(r) => r,
             Err(e) => return Err(self.inline_error("resolve inline comment", e).await),
@@ -1049,10 +1141,14 @@ impl ConfluenceClient for DcClient {
         _kind: CommentKind,
         body: &str,
     ) -> ApiResult<()> {
-        let current =
-            self.fetch_content(id.as_str(), &[("expand", "version,container".to_string())]).await?;
-        let container =
-            current.container.as_ref().and_then(|c| c.id.as_ref()).map(|i| i.as_string());
+        let current = self
+            .fetch_content(id.as_str(), &[("expand", "version,container".to_string())])
+            .await?;
+        let container = current
+            .container
+            .as_ref()
+            .and_then(|c| c.id.as_ref())
+            .map(|i| i.as_string());
         let version = current.summary("").version;
         let mut payload = json!({
             "id": id.as_str(),
@@ -1063,8 +1159,10 @@ impl ConfluenceClient for DcClient {
         if let Some(page) = container {
             payload["container"] = json!({ "id": page, "type": "page" });
         }
-        let _: v1::Content =
-            self.http.put_json(&format!("rest/api/content/{id}"), &payload).await?;
+        let _: v1::Content = self
+            .http
+            .put_json(&format!("rest/api/content/{id}"), &payload)
+            .await?;
         Ok(())
     }
 
@@ -1085,7 +1183,10 @@ impl ConfluenceClient for DcClient {
         let raw: Vec<v1::SearchResult> = collect_offset(
             &self.http,
             "rest/api/search",
-            &[("cql", cql.to_string()), ("expand", v1::SEARCH_EXPAND.to_string())],
+            &[
+                ("cql", cql.to_string()),
+                ("expand", v1::SEARCH_EXPAND.to_string()),
+            ],
             limit.min(PAGE_SIZE),
             Some(limit),
         )
@@ -1095,7 +1196,9 @@ impl ConfluenceClient for DcClient {
             .into_iter()
             .filter_map(|r| {
                 r.into_domain(|u| {
-                    resolve_under_base(&base, u).map(String::from).unwrap_or_else(|_| u.to_string())
+                    resolve_under_base(&base, u)
+                        .map(String::from)
+                        .unwrap_or_else(|_| u.to_string())
                 })
             })
             .collect())
@@ -1125,9 +1228,13 @@ impl ConfluenceClient for DcClient {
         }
 
         // No history endpoint: walk back from the current version.
-        let current = self.fetch_content(id.as_str(), &[("expand", "version".to_string())]).await?;
+        let current = self
+            .fetch_content(id.as_str(), &[("expand", "version".to_string())])
+            .await?;
         let latest = current.version.map(v1::Version::into_domain);
-        let Some(latest) = latest else { return Ok(Vec::new()) };
+        let Some(latest) = latest else {
+            return Ok(Vec::new());
+        };
         let mut versions = vec![latest.clone()];
         let mut number = latest.number;
         while versions.len() < limit && number > 1 {
@@ -1160,7 +1267,10 @@ impl ConfluenceClient for DcClient {
         let content = self
             .fetch_content(
                 id.as_str(),
-                &[("version", version.to_string()), ("expand", FULL_PAGE_EXPAND.to_string())],
+                &[
+                    ("version", version.to_string()),
+                    ("expand", FULL_PAGE_EXPAND.to_string()),
+                ],
             )
             .await?;
         let mut page = content.into_page("");
@@ -1225,7 +1335,8 @@ impl AdminClient for DcClient {
         subject: &Subject,
         operations: &[SpaceOperation],
     ) -> ApiResult<()> {
-        self.admin_change_space_permissions(space_key, subject, operations, true).await
+        self.admin_change_space_permissions(space_key, subject, operations, true)
+            .await
     }
 
     async fn revoke_space_permissions(
@@ -1234,7 +1345,8 @@ impl AdminClient for DcClient {
         subject: &Subject,
         operations: &[SpaceOperation],
     ) -> ApiResult<()> {
-        self.admin_change_space_permissions(space_key, subject, operations, false).await
+        self.admin_change_space_permissions(space_key, subject, operations, false)
+            .await
     }
 }
 
@@ -1265,9 +1377,11 @@ mod tests {
         );
         // Failed as soon as it says so, with the last message.
         assert_eq!(
-            state(serde_json::json!({ "percentageComplete": 30, "successful": false,
+            state(
+                serde_json::json!({ "percentageComplete": 30, "successful": false,
                 "messages": [{ "translation": "Moving" },
-                             { "translation": "A page with this title already exists" }] })),
+                             { "translation": "A page with this title already exists" }] })
+            ),
             LongTask::Failed("A page with this title already exists".into())
         );
     }
@@ -1290,7 +1404,10 @@ mod tests {
         let body = "<p>Ask <ac:link><ri:user ri:userkey=\"ff8081\" /></ac:link> about \
                     <ac:link><ri:page ri:content-title=\"CH-200.1\" /><ac:plain-text-link-body><![CDATA[the spec]]></ac:plain-text-link-body></ac:link> \
                     and <ac:link><ri:page ri:content-title=\"Glossary\" /></ac:link>.</p>";
-        assert_eq!(without_ac_links(body), "<p>Ask @ff8081 about the spec and Glossary.</p>");
+        assert_eq!(
+            without_ac_links(body),
+            "<p>Ask @ff8081 about the spec and Glossary.</p>"
+        );
         assert_eq!(without_ac_links("<p>plain</p>"), "<p>plain</p>");
     }
 
@@ -1298,7 +1415,10 @@ mod tests {
     fn capabilities_report_the_data_center_gaps() {
         let c = client();
         assert_eq!(c.flavor(), Flavor::DataCenter);
-        assert!(c.capabilities().inline_comment_create, "through the inline-comment plugin API");
+        assert!(
+            c.capabilities().inline_comment_create,
+            "through the inline-comment plugin API"
+        );
         assert!(c.capabilities().comment_resolve);
         assert!(!c.capabilities().adf);
     }
@@ -1306,6 +1426,9 @@ mod tests {
     #[test]
     fn ancestors_are_omitted_for_root_pages() {
         assert_eq!(ancestors(None).to_string(), "[]");
-        assert_eq!(ancestors(Some(&PageId::new("7"))).to_string(), r#"[{"id":"7"}]"#);
+        assert_eq!(
+            ancestors(Some(&PageId::new("7"))).to_string(),
+            r#"[{"id":"7"}]"#
+        );
     }
 }

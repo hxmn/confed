@@ -160,7 +160,9 @@ impl Scan {
     }
 
     pub fn find(&self, page_id: &str) -> Option<&PageStatus> {
-        self.pages.iter().find(|p| p.page_id.as_deref() == Some(page_id))
+        self.pages
+            .iter()
+            .find(|p| p.page_id.as_deref() == Some(page_id))
     }
 
     pub fn find_path(&self, path: &str) -> Option<&PageStatus> {
@@ -197,7 +199,9 @@ pub fn read_working_files(ws: &Workspace) -> Result<(Vec<LocalFile>, Scan)> {
         if path.extension().and_then(|e| e.to_str()) != Some("md") {
             continue;
         }
-        let Some(relative) = ws.relative(path) else { continue };
+        let Some(relative) = ws.relative(path) else {
+            continue;
+        };
         if NON_PAGE_FILES.contains(&relative.as_str()) {
             continue;
         }
@@ -216,7 +220,11 @@ pub fn read_working_files(ws: &Workspace) -> Result<(Vec<LocalFile>, Scan)> {
         match frontmatter::parse(&content, &relative) {
             Ok(file) => {
                 let content_hash = file.content_hash();
-                files.push(LocalFile { path: relative, file, content_hash });
+                files.push(LocalFile {
+                    path: relative,
+                    file,
+                    content_hash,
+                });
             }
             Err(e) => scan.unreadable.push((relative, e.to_string())),
         }
@@ -444,7 +452,10 @@ pub fn compute_status(
             key,
             PageStatus {
                 page_id: Some(record.page_id.clone()),
-                path: planned.get(&record.page_id).map(|p| p.path.clone()).unwrap_or_default(),
+                path: planned
+                    .get(&record.page_id)
+                    .map(|p| p.path.clone())
+                    .unwrap_or_default(),
                 title: record.title.clone(),
                 state: PageState::RemoteNew,
                 base_version: None,
@@ -466,8 +477,11 @@ pub fn compute_status(
 pub fn scan(ws: &Workspace) -> Result<Scan> {
     let (files, mut scan) = read_working_files(ws)?;
     // Hashes and versions are all a status compares: the bodies stay unread.
-    scan.pages =
-        compute_status(&files, &ws.state().all_pages_meta()?, &ws.state().all_remote_meta()?);
+    scan.pages = compute_status(
+        &files,
+        &ws.state().all_pages_meta()?,
+        &ws.state().all_remote_meta()?,
+    );
     Ok(scan)
 }
 
@@ -537,7 +551,11 @@ mod tests {
             body,
         );
         let content_hash = file.content_hash();
-        LocalFile { path: path.into(), file, content_hash }
+        LocalFile {
+            path: path.into(),
+            file,
+            content_hash,
+        }
     }
 
     /// The 2×2 of the sync model, plus the special states.
@@ -670,7 +688,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ws = Workspace::create(dir.path()).unwrap();
 
-        std::fs::write(dir.path().join("Page.md"), "---\ntitle: Page\n---\n\nbody\n").unwrap();
+        std::fs::write(
+            dir.path().join("Page.md"),
+            "---\ntitle: Page\n---\n\nbody\n",
+        )
+        .unwrap();
         std::fs::write(dir.path().join("CLAUDE.md"), "# agent contract\n").unwrap();
         std::fs::write(dir.path().join("AGENTS.md"), "# agent contract\n").unwrap();
         std::fs::write(dir.path().join("notes.txt"), "not markdown\n").unwrap();
@@ -679,7 +701,11 @@ mod tests {
 
         let (files, scan) = read_working_files(&ws).unwrap();
         let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
-        assert_eq!(paths, ["Page.md"], "sidecars and generated docs are not pages");
+        assert_eq!(
+            paths,
+            ["Page.md"],
+            "sidecars and generated docs are not pages"
+        );
         assert!(scan.untracked_files.is_empty());
     }
 
@@ -688,7 +714,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ws = Workspace::create(dir.path()).unwrap();
         std::fs::write(dir.path().join("README.md"), "# just a readme\n").unwrap();
-        std::fs::write(dir.path().join("Page.md"), "---\ntitle: Page\n---\n\nbody\n").unwrap();
+        std::fs::write(
+            dir.path().join("Page.md"),
+            "---\ntitle: Page\n---\n\nbody\n",
+        )
+        .unwrap();
 
         let (files, scan) = read_working_files(&ws).unwrap();
         assert_eq!(files.len(), 1);
@@ -700,7 +730,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ws = Workspace::create(dir.path()).unwrap();
         std::fs::write(dir.path().join("Bad.md"), "---\nlabels: []\n---\nbody\n").unwrap();
-        std::fs::write(dir.path().join("Good.md"), "---\ntitle: Good\n---\n\nbody\n").unwrap();
+        std::fs::write(
+            dir.path().join("Good.md"),
+            "---\ntitle: Good\n---\n\nbody\n",
+        )
+        .unwrap();
 
         let (files, scan) = read_working_files(&ws).unwrap();
         assert_eq!(files.len(), 1);

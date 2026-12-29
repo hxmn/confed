@@ -9,8 +9,12 @@ use confed_api::Flavor;
 use std::path::{Path, PathBuf};
 
 /// Files confed manages that must never be committed to git.
-pub const IGNORED_FILES: &[&str] =
-    &[STATE_DB_FILENAME, SESSION_DB_FILENAME, crate::pagestore::PAGES_DB_FILENAME, ".confed.lock"];
+pub const IGNORED_FILES: &[&str] = &[
+    STATE_DB_FILENAME,
+    SESSION_DB_FILENAME,
+    crate::pagestore::PAGES_DB_FILENAME,
+    ".confed.lock",
+];
 
 const GITIGNORE_HEADER: &str = "# confed: local sync state and credentials";
 
@@ -41,7 +45,11 @@ impl Workspace {
     /// Open the workspace rooted at `dir`.
     pub fn open(dir: &Path) -> Result<Self> {
         let state = StateDb::open(dir)?;
-        Ok(Self { root: dir.to_path_buf(), state, convert_cache: Default::default() })
+        Ok(Self {
+            root: dir.to_path_buf(),
+            state,
+            convert_cache: Default::default(),
+        })
     }
 
     /// Walk up from `start` looking for a `.state.db`, like git looks for `.git`.
@@ -63,7 +71,11 @@ impl Workspace {
         std::fs::create_dir_all(dir)
             .map_err(|e| ConfedError::io(format!("creating {}", dir.display()), e))?;
         let state = StateDb::create(dir)?;
-        Ok(Self { root: dir.to_path_buf(), state, convert_cache: Default::default() })
+        Ok(Self {
+            root: dir.to_path_buf(),
+            state,
+            convert_cache: Default::default(),
+        })
     }
 
     pub fn root(&self) -> &Path {
@@ -134,7 +146,10 @@ impl Workspace {
 
     /// The page whose content heads `CLAUDE.md` and `AGENTS.md`, if one is set.
     pub fn rules_page_id(&self) -> Result<Option<String>> {
-        Ok(self.state.get_meta(crate::config::RULES_PAGE.key)?.filter(|id| !id.is_empty()))
+        Ok(self
+            .state
+            .get_meta(crate::config::RULES_PAGE.key)?
+            .filter(|id| !id.is_empty()))
     }
 
     /// The part of the space this workspace syncs, when it is not all of it.
@@ -157,7 +172,10 @@ impl Workspace {
     pub fn relative(&self, path: &Path) -> Option<String> {
         let canonical_root = self.root.canonicalize().ok()?;
         let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-        canonical.strip_prefix(&canonical_root).ok().map(|p| p.to_string_lossy().replace('\\', "/"))
+        canonical
+            .strip_prefix(&canonical_root)
+            .ok()
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
     }
 
     /// Stored settings that feed the config resolver's third precedence step.
@@ -191,7 +209,11 @@ pub fn ensure_gitignore(root: &Path) -> Result<Vec<String>> {
     let already: Vec<&str> = existing.lines().map(str::trim).collect();
     let missing: Vec<String> = IGNORED_FILES
         .iter()
-        .filter(|f| !already.iter().any(|line| line == *f || line.trim_start_matches('/') == **f))
+        .filter(|f| {
+            !already
+                .iter()
+                .any(|line| line == *f || line.trim_start_matches('/') == **f)
+        })
         .map(|f| f.to_string())
         .collect();
 
@@ -231,7 +253,10 @@ mod tests {
         std::fs::create_dir_all(&nested).unwrap();
 
         let ws = Workspace::discover(&nested).unwrap();
-        assert_eq!(ws.root().canonicalize().unwrap(), dir.path().canonicalize().unwrap());
+        assert_eq!(
+            ws.root().canonicalize().unwrap(),
+            dir.path().canonicalize().unwrap()
+        );
     }
 
     #[test]
@@ -266,7 +291,10 @@ mod tests {
 
         // Running again adds nothing.
         assert!(ensure_gitignore(dir.path()).unwrap().is_empty());
-        assert_eq!(std::fs::read_to_string(dir.path().join(".gitignore")).unwrap(), content);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(".gitignore")).unwrap(),
+            content
+        );
     }
 
     #[test]
@@ -285,7 +313,10 @@ mod tests {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, "x").unwrap();
 
-        assert_eq!(ws.relative(&file).as_deref(), Some("Handbook/Onboarding.md"));
+        assert_eq!(
+            ws.relative(&file).as_deref(),
+            Some("Handbook/Onboarding.md")
+        );
         assert_eq!(ws.absolute("Handbook/Onboarding.md"), file);
     }
 
@@ -297,6 +328,9 @@ mod tests {
 
         ws.state().set_meta("space_key", "DOCS").unwrap();
         assert_eq!(ws.space_key().unwrap(), "DOCS");
-        assert_eq!(ws.stored_config().unwrap().get("space").map(String::as_str), Some("DOCS"));
+        assert_eq!(
+            ws.stored_config().unwrap().get("space").map(String::as_str),
+            Some("DOCS")
+        );
     }
 }

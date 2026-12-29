@@ -100,7 +100,10 @@ mod tests {
             build_cql("database failover", Some("DOCS"), false),
             "space = \"DOCS\" and text ~ \"database failover\""
         );
-        assert_eq!(build_cql("failover", Some("DOCS"), true), "text ~ \"failover\"");
+        assert_eq!(
+            build_cql("failover", Some("DOCS"), true),
+            "text ~ \"failover\""
+        );
         assert_eq!(build_cql("failover", None, false), "text ~ \"failover\"");
         // `and` between words is words, not CQL.
         assert_eq!(build_cql("a AND b", None, true), "text ~ \"a AND b\"");

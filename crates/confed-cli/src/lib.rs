@@ -98,11 +98,15 @@ pub fn main(views: Views) -> std::process::ExitCode {
 fn usage_error(error: clap::Error) -> std::process::ExitCode {
     use clap::error::ErrorKind;
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let json_flag =
-        args.iter().any(|a| a == "--json" || a == "--select" || a.starts_with("--select="));
+    let json_flag = args
+        .iter()
+        .any(|a| a == "--json" || a == "--select" || a.starts_with("--select="));
     let json_env = std::env::var("CONFED_JSON")
         .is_ok_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
-    let informational = matches!(error.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion);
+    let informational = matches!(
+        error.kind(),
+        ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+    );
     if informational || !(json_flag || json_env) {
         error.exit();
     }
@@ -161,7 +165,13 @@ fn unfinished_move_warning(ctx: &Context, command: &Command) -> Option<String> {
         ) {
             return None;
         }
-        let entry = ctx.instance().ok()?.journal_unfinished().ok()?.into_iter().next()?;
+        let entry = ctx
+            .instance()
+            .ok()?
+            .journal_unfinished()
+            .ok()?
+            .into_iter()
+            .next()?;
         return Some(format!(
             "an unfinished move between spaces ({}, at `{}`): finish it with `confed instance \
              resume {}`, or undo it with `confed instance abort {}` if the server has not moved \
@@ -172,15 +182,22 @@ fn unfinished_move_warning(ctx: &Context, command: &Command) -> Option<String> {
             entry.id
         ));
     }
-    if !matches!(command, Command::Status(_) | Command::Pull(_) | Command::Push(_)) {
+    if !matches!(
+        command,
+        Command::Status(_) | Command::Pull(_) | Command::Push(_)
+    ) {
         return None;
     }
     let own = ctx.workspace().ok()?.space_key().ok()?;
     let instance = ctx.instance().ok()?;
-    let entry = instance.journal_unfinished().ok()?.into_iter().find(|entry| {
-        let key = |side: &str| entry.plan[side]["key"].as_str().map(str::to_string);
-        [key("source"), key("dest")].contains(&Some(own.clone()))
-    })?;
+    let entry = instance
+        .journal_unfinished()
+        .ok()?
+        .into_iter()
+        .find(|entry| {
+            let key = |side: &str| entry.plan[side]["key"].as_str().map(str::to_string);
+            [key("source"), key("dest")].contains(&Some(own.clone()))
+        })?;
     Some(format!(
         "space {own} is part of an unfinished move between spaces ({}, at `{}`): finish it \
          with `confed instance resume {}` from the instance root, or undo it with `confed \
@@ -199,7 +216,10 @@ fn stale_guide_warning(ctx: &Context, command: &Command) -> Option<String> {
     if let Command::Instance(command) = command {
         return stale_instance_guides(ctx, command);
     }
-    if matches!(command, Command::Doctor(_) | Command::Init(_) | Command::Clone(_)) {
+    if matches!(
+        command,
+        Command::Doctor(_) | Command::Init(_) | Command::Clone(_)
+    ) {
         return None;
     }
     let root = ctx.workspace().ok()?.root().to_path_buf();
@@ -217,7 +237,10 @@ fn stale_guide_warning(ctx: &Context, command: &Command) -> Option<String> {
 /// in one warning, with the one command that rewrites them all.
 fn stale_instance_guides(ctx: &Context, command: &cli::InstanceCommand) -> Option<String> {
     use cli::InstanceCommand as I;
-    if matches!(command, I::Init(_) | I::Adopt(_) | I::Doctor(_) | I::Add(_) | I::Remove(_)) {
+    if matches!(
+        command,
+        I::Init(_) | I::Adopt(_) | I::Doctor(_) | I::Add(_) | I::Remove(_)
+    ) {
         return None;
     }
     let instance = ctx.instance().ok()?;
@@ -229,7 +252,11 @@ fn stale_instance_guides(ctx: &Context, command: &cli::InstanceCommand) -> Optio
     for member in instance.enabled_members().ok()? {
         let (_, old) = commands::agent_docs::audit(&instance.member_dir(&member));
         if let Some((name, by)) = old.first() {
-            stale.push(format!("{}/{name} ({})", member.dir, commands::agent_docs::writer(by)));
+            stale.push(format!(
+                "{}/{name} ({})",
+                member.dir,
+                commands::agent_docs::writer(by)
+            ));
         }
     }
     if stale.is_empty() {

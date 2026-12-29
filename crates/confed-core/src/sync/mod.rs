@@ -76,7 +76,13 @@ impl SyncEngine {
         } else {
             concurrency
         };
-        Self { client, space, concurrency, progress: progress::none(), notes: Default::default() }
+        Self {
+            client,
+            space,
+            concurrency,
+            progress: progress::none(),
+            notes: Default::default(),
+        }
     }
 
     /// Report what the engine is doing. Without this, progress is discarded.

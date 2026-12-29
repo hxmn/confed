@@ -61,7 +61,10 @@ pub enum ConfedError {
     /// Bad or missing arguments, including a required value that could not be
     /// resolved in non-interactive mode.
     #[error("{message}")]
-    Usage { message: String, hint: Option<String> },
+    Usage {
+        message: String,
+        hint: Option<String>,
+    },
 
     #[error("authentication failed: {0}")]
     Auth(String),
@@ -79,7 +82,10 @@ pub enum ConfedError {
     /// A local precondition failed: not initialized, dirty files in the way,
     /// tampered frontmatter, lock held, corrupt preserved block.
     #[error("{message}")]
-    State { message: String, hint: Option<String> },
+    State {
+        message: String,
+        hint: Option<String>,
+    },
 
     /// Some operations succeeded and some failed.
     #[error("{0}")]
@@ -96,7 +102,12 @@ pub enum ConfedError {
     /// A refusal confed names, for `errors[].kind` in `--json`: a space key
     /// that is taken, a missing permission. Its exit code is one of the above.
     #[error("{message}")]
-    Refused { kind: &'static str, exit: ExitCode, message: String, hint: Option<String> },
+    Refused {
+        kind: &'static str,
+        exit: ExitCode,
+        message: String,
+        hint: Option<String>,
+    },
 
     #[error("{0}")]
     Other(String),
@@ -181,27 +192,47 @@ impl ConfedError {
         message: impl Into<String>,
         hint: Option<String>,
     ) -> Self {
-        ConfedError::Refused { kind, exit, message: message.into(), hint }
+        ConfedError::Refused {
+            kind,
+            exit,
+            message: message.into(),
+            hint,
+        }
     }
 
     pub fn usage(message: impl Into<String>) -> Self {
-        ConfedError::Usage { message: message.into(), hint: None }
+        ConfedError::Usage {
+            message: message.into(),
+            hint: None,
+        }
     }
 
     pub fn usage_with_hint(message: impl Into<String>, hint: impl Into<String>) -> Self {
-        ConfedError::Usage { message: message.into(), hint: Some(hint.into()) }
+        ConfedError::Usage {
+            message: message.into(),
+            hint: Some(hint.into()),
+        }
     }
 
     pub fn state(message: impl Into<String>) -> Self {
-        ConfedError::State { message: message.into(), hint: None }
+        ConfedError::State {
+            message: message.into(),
+            hint: None,
+        }
     }
 
     pub fn state_with_hint(message: impl Into<String>, hint: impl Into<String>) -> Self {
-        ConfedError::State { message: message.into(), hint: Some(hint.into()) }
+        ConfedError::State {
+            message: message.into(),
+            hint: Some(hint.into()),
+        }
     }
 
     pub fn io(context: impl Into<String>, source: std::io::Error) -> Self {
-        ConfedError::Io { context: context.into(), source }
+        ConfedError::Io {
+            context: context.into(),
+            source,
+        }
     }
 
     /// A value that could not be resolved from flag, environment, or stored config.
@@ -275,7 +306,12 @@ impl From<ApiError> for ConfedError {
                         ),
                     ),
                 };
-                ConfedError::Refused { kind: reason.as_str(), exit, message, hint }
+                ConfedError::Refused {
+                    kind: reason.as_str(),
+                    exit,
+                    message,
+                    hint,
+                }
             }
             ApiError::Server { status, body } => {
                 ConfedError::Other(format!("server returned {status}: {body}"))
@@ -283,8 +319,14 @@ impl From<ApiError> for ConfedError {
             ApiError::Decode { context, source } => {
                 ConfedError::Other(format!("unexpected response from {context}: {source}"))
             }
-            ApiError::Url(m) => ConfedError::Usage { message: m, hint: None },
-            ApiError::Io(e) => ConfedError::Io { context: "api".into(), source: e },
+            ApiError::Url(m) => ConfedError::Usage {
+                message: m,
+                hint: None,
+            },
+            ApiError::Io(e) => ConfedError::Io {
+                context: "api".into(),
+                source: e,
+            },
         }
     }
 }
@@ -298,7 +340,10 @@ mod tests {
         let err = ConfedError::from(ApiError::Forbidden("GET content/1001: HTTP 403".into()));
         assert_eq!(err.kind(), Some("no_permission"));
         assert!(err.to_string().contains("1001"), "{err}");
-        assert!(!err.hint().unwrap_or_default().contains("confed init"), "{err:?}");
+        assert!(
+            !err.hint().unwrap_or_default().contains("confed init"),
+            "{err:?}"
+        );
     }
 
     #[test]
@@ -321,7 +366,10 @@ mod tests {
         let cases: Vec<(ConfedError, ExitCode)> = vec![
             (ConfedError::usage("x"), ExitCode::Usage),
             (ConfedError::Auth("x".into()), ExitCode::Auth),
-            (ConfedError::from(ApiError::Forbidden("page 1001: HTTP 403".into())), ExitCode::State),
+            (
+                ConfedError::from(ApiError::Forbidden("page 1001: HTTP 403".into())),
+                ExitCode::State,
+            ),
             (ConfedError::Conflict("x".into()), ExitCode::Conflict),
             (ConfedError::Network("x".into()), ExitCode::Network),
             (ConfedError::NotFound("x".into()), ExitCode::NotFound),

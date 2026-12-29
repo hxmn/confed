@@ -24,8 +24,9 @@ pub async fn author_names(
         if id.is_empty() || names.contains_key(&id) {
             continue;
         }
-        let known =
-            ws.and_then(|ws| ws.state().get_user(&id).ok().flatten()).map(|u| u.display_name);
+        let known = ws
+            .and_then(|ws| ws.state().get_user(&id).ok().flatten())
+            .map(|u| u.display_name);
         let name = match known {
             Some(name) => Some(name),
             None => client
@@ -52,14 +53,22 @@ mod tests {
     async fn cloud_authors_are_named() {
         let cloud = MockClient::new(Flavor::Cloud);
         cloud.seed_user("557058:aaaa", "alice", "Alice Ng");
-        let names =
-            author_names(&cloud, None, ["557058:aaaa".to_string(), "557058:zzzz".to_string()])
-                .await;
-        assert_eq!(names.get("557058:aaaa").map(String::as_str), Some("Alice Ng"));
+        let names = author_names(
+            &cloud,
+            None,
+            ["557058:aaaa".to_string(), "557058:zzzz".to_string()],
+        )
+        .await;
+        assert_eq!(
+            names.get("557058:aaaa").map(String::as_str),
+            Some("Alice Ng")
+        );
         assert!(!names.contains_key("557058:zzzz"));
 
         let dc = MockClient::new(Flavor::DataCenter);
         dc.seed_user("alice", "alice", "Alice Ng");
-        assert!(author_names(&dc, None, ["alice".to_string()]).await.is_empty());
+        assert!(author_names(&dc, None, ["alice".to_string()])
+            .await
+            .is_empty());
     }
 }

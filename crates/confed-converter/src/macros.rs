@@ -21,12 +21,20 @@ pub fn macro_name(el: &Element) -> Option<&str> {
 pub fn macro_params(el: &Element) -> Vec<(String, String)> {
     el.child_elements()
         .filter(|c| c.local() == "parameter")
-        .map(|c| (c.attr_local("name").unwrap_or_default().to_string(), c.text()))
+        .map(|c| {
+            (
+                c.attr_local("name").unwrap_or_default().to_string(),
+                c.text(),
+            )
+        })
         .collect()
 }
 
 pub fn macro_param<'a>(params: &'a [(String, String)], name: &str) -> Option<&'a str> {
-    params.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+    params
+        .iter()
+        .find(|(k, _)| k == name)
+        .map(|(_, v)| v.as_str())
 }
 
 /// A parameter we can ignore without losing information: either it is empty or
@@ -37,7 +45,9 @@ pub fn param_is_inert(value: &str) -> bool {
 }
 
 pub fn plain_text_body(el: &Element) -> Option<String> {
-    el.child_elements().find(|c| c.local() == "plain-text-body").map(|c| c.text())
+    el.child_elements()
+        .find(|c| c.local() == "plain-text-body")
+        .map(|c| c.text())
 }
 
 pub fn rich_text_body(el: &Element) -> Option<&Element> {
@@ -126,15 +136,20 @@ pub fn emoticon(name: &str) -> Option<&'static str> {
 /// written by Data Center or an older editor is. A custom emoji has no
 /// character at all: `None`, and its block is kept as it is.
 pub fn emoticon_text(el: &Element) -> Option<String> {
-    let attr =
-        |name: &str| el.attr_local(name).map(crate::dom::unescape).filter(|v| !v.trim().is_empty());
+    let attr = |name: &str| {
+        el.attr_local(name)
+            .map(crate::dom::unescape)
+            .filter(|v| !v.trim().is_empty())
+    };
     if let Some(fallback) = attr("emoji-fallback").filter(|f| !f.is_ascii()) {
         return Some(fallback);
     }
     if let Some(text) = attr("emoji-id").as_deref().and_then(code_points) {
         return Some(text);
     }
-    let cloud = ["emoji-id", "emoji-shortname", "emoji-fallback"].iter().any(|a| attr(a).is_some());
+    let cloud = ["emoji-id", "emoji-shortname", "emoji-fallback"]
+        .iter()
+        .any(|a| attr(a).is_some());
     let name = el.attr_local("name")?;
     if cloud && name == "blue-star" {
         return None;
@@ -244,14 +259,18 @@ pub fn macro_is_renderable(el: &Element, name: &str) -> bool {
         // A code fence carries a language and nothing else. `collapse`,
         // `linenumbers`, `theme`… have no Markdown spelling, so a macro that
         // sets one goes to a preserved block rather than losing it.
-        "code" | "noformat" => params.iter().all(|(k, v)| k == "language" || param_is_inert(v)),
+        "code" | "noformat" => params
+            .iter()
+            .all(|(k, v)| k == "language" || param_is_inert(v)),
         // Admonitions carry an optional title, rendered as a bold first line.
         // `containerLevel`, which the Cloud editor puts on every panel it
         // makes, is layout: kept on patch, not shown.
-        n if is_admonition(n) => {
-            params.iter().all(|(k, v)| k == "title" || k == "containerLevel" || param_is_inert(v))
-        }
-        "expand" => params.iter().all(|(k, v)| k == "title" || param_is_inert(v)),
+        n if is_admonition(n) => params
+            .iter()
+            .all(|(k, v)| k == "title" || k == "containerLevel" || param_is_inert(v)),
+        "expand" => params
+            .iter()
+            .all(|(k, v)| k == "title" || param_is_inert(v)),
         "status" => params
             .iter()
             .all(|(k, v)| k == "title" || k == "colour" || k == "color" || param_is_inert(v)),
@@ -349,7 +368,8 @@ fn cell_is_inline(cell: &Element) -> bool {
 }
 
 fn contains_block(el: &Element) -> bool {
-    el.child_elements().any(|c| is_block_tag(c) || contains_block(c))
+    el.child_elements()
+        .any(|c| is_block_tag(c) || contains_block(c))
 }
 
 /// Whether a subtree can be rendered to Markdown with no loss of *structure*.
@@ -395,7 +415,10 @@ mod tests {
     use crate::dom::parse_fragment;
 
     fn el(src: &str) -> Element {
-        parse_fragment(src).unwrap()[0].as_element().unwrap().clone()
+        parse_fragment(src).unwrap()[0]
+            .as_element()
+            .unwrap()
+            .clone()
     }
 
     #[test]

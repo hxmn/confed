@@ -16,7 +16,9 @@ use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 /// A Data Center install served from a context path, like most real deployments.
 fn client_with(server: &MockServer, auth: Auth) -> DcClient {
     let base = format!("{}/confluence", server.uri());
-    let http = Http::new(&base, auth, 8).unwrap().with_policy(RetryPolicy::immediate());
+    let http = Http::new(&base, auth, 8)
+        .unwrap()
+        .with_policy(RetryPolicy::immediate());
     DcClient::new(&base, Auth::None, 8).unwrap().with_http(http)
 }
 
@@ -58,8 +60,18 @@ async fn whoami_also_works_with_basic_auth() {
         .mount(&server)
         .await;
 
-    let auth = Auth::Basic { user: "tester".into(), secret: Secret::new("hunter2") };
-    assert_eq!(client_with(&server, auth).whoami().await.unwrap().display_name, "Test User");
+    let auth = Auth::Basic {
+        user: "tester".into(),
+        secret: Secret::new("hunter2"),
+    };
+    assert_eq!(
+        client_with(&server, auth)
+            .whoami()
+            .await
+            .unwrap()
+            .display_name,
+        "Test User"
+    );
 }
 
 #[tokio::test]
@@ -136,12 +148,19 @@ async fn list_pages_walks_start_and_limit_and_returns_every_item_once() {
         .mount(&server)
         .await;
 
-    let pages = client(&server).list_pages(&SpaceId::from_key("DOCS")).await.unwrap();
+    let pages = client(&server)
+        .list_pages(&SpaceId::from_key("DOCS"))
+        .await
+        .unwrap();
     let ids: Vec<&str> = pages.iter().map(|p| p.id.as_str()).collect();
     assert_eq!(ids, vec!["1", "2", "3"], "each item exactly once, in order");
     assert!(pages[0].parent_id.is_none());
     assert_eq!(pages[1].parent_id, Some(PageId::new("1")));
-    assert_eq!(pages[2].parent_id, Some(PageId::new("2")), "deepest ancestor wins");
+    assert_eq!(
+        pages[2].parent_id,
+        Some(PageId::new("2")),
+        "deepest ancestor wins"
+    );
     assert_eq!(pages[2].status, PageStatus::Archived);
     assert!(pages.iter().all(|p| p.space_key == "DOCS"));
 }
@@ -158,7 +177,11 @@ async fn an_empty_collection_yields_no_items_and_stops_immediately() {
         .mount(&server)
         .await;
 
-    assert!(client(&server).list_pages(&SpaceId::from_key("DOCS")).await.unwrap().is_empty());
+    assert!(client(&server)
+        .list_pages(&SpaceId::from_key("DOCS"))
+        .await
+        .unwrap()
+        .is_empty());
 }
 
 #[tokio::test]
@@ -166,7 +189,10 @@ async fn get_page_parses_body_version_parent_and_labels() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/confluence/rest/api/content/1001"))
-        .and(query_param("expand", "body.storage,version,ancestors,metadata.labels,space"))
+        .and(query_param(
+            "expand",
+            "body.storage,version,ancestors,metadata.labels,space",
+        ))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "id": "1001", "type": "page", "status": "current", "title": "Onboarding",
             "space": { "id": 500, "key": "DOCS", "name": "Documentation" },
@@ -182,15 +208,24 @@ async fn get_page_parses_body_version_parent_and_labels() {
         .mount(&server)
         .await;
 
-    let page = client(&server).get_page(&PageId::new("1001"), BodyFormat::Storage).await.unwrap();
+    let page = client(&server)
+        .get_page(&PageId::new("1001"), BodyFormat::Storage)
+        .await
+        .unwrap();
     assert_eq!(page.body_storage, "<p>Welcome</p>");
     assert_eq!(page.summary.version, 7);
     assert_eq!(page.summary.parent_id, Some(PageId::new("900")));
     assert_eq!(page.summary.labels.unwrap_or_default(), vec!["guide", "hr"]);
     assert_eq!(page.summary.space_key, "DOCS");
     assert_eq!(page.summary.author.as_deref(), Some("Alice Ng"));
-    assert_eq!(page.summary.created_at.as_deref(), Some("2026-01-01T00:00:00Z"));
-    assert_eq!(page.summary.updated_at.as_deref(), Some("2026-02-02T00:00:00Z"));
+    assert_eq!(
+        page.summary.created_at.as_deref(),
+        Some("2026-01-01T00:00:00Z")
+    );
+    assert_eq!(
+        page.summary.updated_at.as_deref(),
+        Some("2026-02-02T00:00:00Z")
+    );
 }
 
 #[tokio::test]
@@ -223,7 +258,10 @@ async fn update_page_sends_the_version_number_verbatim() {
         status: None,
         message: Some("confed push".into()),
     };
-    let page = client(&server).update_page(&PageId::new("1001"), &update).await.unwrap();
+    let page = client(&server)
+        .update_page(&PageId::new("1001"), &update)
+        .await
+        .unwrap();
     assert_eq!(page.summary.version, 8);
     assert_eq!(page.body_storage, "<p>New</p>");
 }
@@ -248,7 +286,10 @@ async fn a_stale_update_maps_409_to_conflict() {
         status: None,
         message: None,
     };
-    let err = client(&server).update_page(&PageId::new("1001"), &update).await.unwrap_err();
+    let err = client(&server)
+        .update_page(&PageId::new("1001"), &update)
+        .await
+        .unwrap_err();
     assert!(matches!(err, ApiError::Conflict(_)), "got {err:?}");
 }
 
@@ -318,7 +359,10 @@ async fn a_refused_label_does_not_turn_a_created_page_into_an_error() {
         body_storage: "<p>Body</p>".into(),
         labels: vec!["draft".into()],
     };
-    let page = client(&server).create_page(&new).await.expect("the page was created");
+    let page = client(&server)
+        .create_page(&new)
+        .await
+        .expect("the page was created");
     assert_eq!(page.summary.id, PageId::new("2002"));
     assert_eq!(page.summary.labels, Some(vec![]), "the label did not go on");
 }
@@ -330,7 +374,10 @@ async fn a_page_summary_is_read_without_its_body() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/confluence/rest/api/content/1001"))
-        .and(query_param("expand", "version,ancestors,metadata.labels,space"))
+        .and(query_param(
+            "expand",
+            "version,ancestors,metadata.labels,space",
+        ))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "id": "1001", "type": "page", "status": "current", "title": "Onboarding",
             "space": { "key": "ENG" }, "version": { "number": 4 }
@@ -338,7 +385,10 @@ async fn a_page_summary_is_read_without_its_body() {
         .expect(1)
         .mount(&server)
         .await;
-    let summary = client(&server).get_page_summary(&PageId::new("1001")).await.unwrap();
+    let summary = client(&server)
+        .get_page_summary(&PageId::new("1001"))
+        .await
+        .unwrap();
     assert_eq!(summary.space_key, "ENG");
     assert_eq!(summary.version, 4);
 }
@@ -382,7 +432,11 @@ async fn sibling_ordering_uses_the_move_endpoint() {
         .await;
 
     client(&server)
-        .move_page(&PageId::new("1001"), &PageId::new("900"), Position::Before(2002))
+        .move_page(
+            &PageId::new("1001"),
+            &PageId::new("900"),
+            Position::Before(2002),
+        )
         .await
         .unwrap();
 }
@@ -408,8 +462,13 @@ async fn labels_round_trip_through_the_v1_label_endpoints() {
         .await;
 
     let c = client(&server);
-    assert_eq!(c.get_labels(&PageId::new("1001")).await.unwrap(), vec!["guide", "hr"]);
-    c.remove_label(&PageId::new("1001"), "needs review").await.unwrap();
+    assert_eq!(
+        c.get_labels(&PageId::new("1001")).await.unwrap(),
+        vec!["guide", "hr"]
+    );
+    c.remove_label(&PageId::new("1001"), "needs review")
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -453,7 +512,10 @@ async fn comments_split_into_footer_and_inline_by_inline_properties() {
         .mount(&server)
         .await;
 
-    let comments = client(&server).list_comments(&PageId::new("1001")).await.unwrap();
+    let comments = client(&server)
+        .list_comments(&PageId::new("1001"))
+        .await
+        .unwrap();
     assert_eq!(comments.len(), 3);
 
     assert_eq!(comments[0].kind, CommentKind::Footer);
@@ -461,7 +523,11 @@ async fn comments_split_into_footer_and_inline_by_inline_properties() {
     assert!(comments[0].parent_comment_id.is_none());
 
     assert_eq!(comments[1].kind, CommentKind::Footer);
-    assert_eq!(comments[1].parent_comment_id, Some(CommentId::new("10")), "reply keeps its parent");
+    assert_eq!(
+        comments[1].parent_comment_id,
+        Some(CommentId::new("10")),
+        "reply keeps its parent"
+    );
 
     assert_eq!(comments[2].kind, CommentKind::Inline);
     assert!(comments[2].resolved);
@@ -492,7 +558,11 @@ async fn footer_comments_are_created_as_child_content() {
         .await;
 
     let comment = client(&server)
-        .add_footer_comment(&PageId::new("1001"), "<p>Reply</p>", Some(&CommentId::new("10")))
+        .add_footer_comment(
+            &PageId::new("1001"),
+            "<p>Reply</p>",
+            Some(&CommentId::new("10")),
+        )
         .await
         .unwrap();
     assert_eq!(comment.id, CommentId::new("13"));
@@ -509,7 +579,10 @@ async fn footer_comments_are_created_as_child_content() {
 const TEST_PAGE: &str = "900000099218";
 
 fn fixture(name: &str) -> serde_json::Value {
-    let path = format!("{}/tests/fixtures/dc-inline/{name}", env!("CARGO_MANIFEST_DIR"));
+    let path = format!(
+        "{}/tests/fixtures/dc-inline/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    );
     serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap()
 }
 
@@ -573,7 +646,9 @@ async fn an_inline_comment_is_created_the_way_the_page_view_does_it() {
             .iter()
             .all(|k| sent[k] == captured[k])
                 && sent["serializedHighlights"].is_string()
-                && sent["lastFetchTime"].as_str().is_some_and(|t| t.parse::<u64>().is_ok())
+                && sent["lastFetchTime"]
+                    .as_str()
+                    .is_some_and(|t| t.parse::<u64>().is_ok())
         })
         .respond_with(ResponseTemplate::new(200).set_body_json(fixture("create.response.json")))
         .expect(1)
@@ -588,7 +663,10 @@ async fn an_inline_comment_is_created_the_way_the_page_view_does_it() {
     assert_eq!(c.kind, CommentKind::Inline);
     let anchor = c.anchor.unwrap();
     assert_eq!(anchor.text, "Фраза 3.");
-    assert_eq!(anchor.marker_ref.as_deref(), Some("0f8c1a52-4e7b-4c3d-9a6e-2b5d7e9f1c30"));
+    assert_eq!(
+        anchor.marker_ref.as_deref(),
+        Some("0f8c1a52-4e7b-4c3d-9a6e-2b5d7e9f1c30")
+    );
 }
 
 #[tokio::test]
@@ -596,17 +674,25 @@ async fn a_reply_to_an_inline_thread_goes_to_its_replies() {
     let server = MockServer::start().await;
     mount_manifest(&server, "9.5.4").await;
     Mock::given(method("POST"))
-        .and(path("/confluence/rest/inlinecomments/1.0/comments/900000099222/replies"))
+        .and(path(
+            "/confluence/rest/inlinecomments/1.0/comments/900000099222/replies",
+        ))
         .and(query_param("containerId", TEST_PAGE))
         .and(header("x-atlassian-token", "no-check"))
-        .and(body_json(json!({ "body": "<p>replya</p>", "commentId": 900000099222u64 })))
+        .and(body_json(
+            json!({ "body": "<p>replya</p>", "commentId": 900000099222u64 }),
+        ))
         .respond_with(ResponseTemplate::new(200).set_body_json(fixture("reply.response.json")))
         .expect(1)
         .mount(&server)
         .await;
 
     let c = client(&server)
-        .add_inline_reply(&PageId::new(TEST_PAGE), &CommentId::new("900000099222"), "<p>replya</p>")
+        .add_inline_reply(
+            &PageId::new(TEST_PAGE),
+            &CommentId::new("900000099222"),
+            "<p>replya</p>",
+        )
         .await
         .unwrap();
     assert_eq!(c.id, CommentId::new("900000099224"));
@@ -642,16 +728,26 @@ async fn resolving_sends_the_comment_back_to_its_resolve_endpoint() {
         .and(header("x-atlassian-token", "no-check"))
         .and(move |req: &Request| {
             let sent: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
-            ["id", "originalSelection", "body", "containerId", "markerRef", "parentCommentId"]
-                .iter()
-                .all(|k| sent[k] == captured[k])
+            [
+                "id",
+                "originalSelection",
+                "body",
+                "containerId",
+                "markerRef",
+                "parentCommentId",
+            ]
+            .iter()
+            .all(|k| sent[k] == captured[k])
         })
         .respond_with(ResponseTemplate::new(200).set_body_json(fixture("resolve.response.json")))
         .expect(1)
         .mount(&server)
         .await;
 
-    client(&server).resolve_comment(&CommentId::new("900000099220")).await.unwrap();
+    client(&server)
+        .resolve_comment(&CommentId::new("900000099220"))
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -665,7 +761,10 @@ async fn a_footer_comment_cannot_be_resolved_on_data_center() {
         })))
         .mount(&server)
         .await;
-    let err = client(&server).resolve_comment(&CommentId::new("10")).await.unwrap_err();
+    let err = client(&server)
+        .resolve_comment(&CommentId::new("10"))
+        .await
+        .unwrap_err();
     assert!(matches!(err, ApiError::Unsupported { .. }), "{err:?}");
 }
 
@@ -686,7 +785,10 @@ async fn a_missing_inline_api_is_unsupported_and_names_the_step() {
     match err {
         ApiError::Unsupported { operation, .. } => {
             assert!(operation.contains("create inline comment"), "{operation}");
-            assert!(operation.contains("7.13.0"), "says which server: {operation}");
+            assert!(
+                operation.contains("7.13.0"),
+                "says which server: {operation}"
+            );
         }
         other => panic!("expected Unsupported, got {other:?}"),
     }
@@ -719,7 +821,10 @@ async fn a_refused_selection_is_rejected_not_a_generic_error() {
 async fn the_server_version_comes_from_the_applinks_manifest() {
     let server = MockServer::start().await;
     mount_manifest(&server, "9.5.4").await;
-    assert_eq!(client(&server).server_version().await.unwrap().as_deref(), Some("9.5.4"));
+    assert_eq!(
+        client(&server).server_version().await.unwrap().as_deref(),
+        Some("9.5.4")
+    );
 }
 
 #[tokio::test]
@@ -742,13 +847,19 @@ async fn search_passes_cql_through_and_builds_browser_urls() {
         .mount(&server)
         .await;
 
-    let hits = client(&server).search_cql("text ~ \"onboarding\"", 25).await.unwrap();
+    let hits = client(&server)
+        .search_cql("text ~ \"onboarding\"", 25)
+        .await
+        .unwrap();
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].page_id, PageId::new("1001"));
     assert_eq!(hits[0].title, "Onboarding");
     assert_eq!(hits[0].space_key.as_deref(), Some("DOCS"));
     assert_eq!(hits[0].excerpt.as_deref(), Some("your first week"));
-    assert_eq!(hits[0].url, format!("{}/confluence/display/DOCS/Onboarding", server.uri()));
+    assert_eq!(
+        hits[0].url,
+        format!("{}/confluence/display/DOCS/Onboarding", server.uri())
+    );
 }
 
 #[tokio::test]
@@ -785,9 +896,15 @@ async fn version_history_and_page_at_version() {
     assert_eq!(versions.len(), 2);
     assert_eq!(versions[0].number, 3);
     assert_eq!(versions[0].author.as_deref(), Some("Alice Ng"));
-    assert_eq!(versions[1].message, None, "empty messages normalize to None");
+    assert_eq!(
+        versions[1].message, None,
+        "empty messages normalize to None"
+    );
 
-    let old = c.get_page_at_version(&PageId::new("1001"), 2).await.unwrap();
+    let old = c
+        .get_page_at_version(&PageId::new("1001"), 2)
+        .await
+        .unwrap();
     assert_eq!(old.body_storage, "<p>Old</p>");
     assert_eq!(old.summary.version, 2);
     assert_eq!(old.summary.space_key, "DOCS");
@@ -815,9 +932,14 @@ async fn a_403_is_a_permission_naming_the_page_not_a_bad_credential() {
         .mount(&server)
         .await;
 
-    let err =
-        client(&server).get_page(&PageId::new("1001"), BodyFormat::Storage).await.unwrap_err();
-    assert!(matches!(&err, ApiError::Forbidden(m) if m.contains("1001")), "got {err:?}");
+    let err = client(&server)
+        .get_page(&PageId::new("1001"), BodyFormat::Storage)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, ApiError::Forbidden(m) if m.contains("1001")),
+        "got {err:?}"
+    );
 }
 
 #[tokio::test]
@@ -833,9 +955,14 @@ async fn a_sign_in_page_instead_of_the_api_is_named_as_one() {
         .mount(&server)
         .await;
 
-    let err =
-        client(&server).get_page(&PageId::new("1001"), BodyFormat::Storage).await.unwrap_err();
-    assert!(err.to_string().contains("a web page came back"), "got {err:?}");
+    let err = client(&server)
+        .get_page(&PageId::new("1001"), BodyFormat::Storage)
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("a web page came back"),
+        "got {err:?}"
+    );
 }
 
 #[tokio::test]
@@ -857,7 +984,10 @@ async fn a_503_is_retried_and_then_succeeds() {
         .mount(&server)
         .await;
 
-    assert_eq!(client(&server).whoami().await.unwrap().display_name, "Test User");
+    assert_eq!(
+        client(&server).whoami().await.unwrap().display_name,
+        "Test User"
+    );
 }
 
 #[tokio::test]
@@ -866,7 +996,9 @@ async fn a_persistent_429_ends_as_rate_limited() {
     Mock::given(method("GET"))
         .and(path("/confluence/rest/api/user/current"))
         .respond_with(
-            ResponseTemplate::new(429).insert_header("retry-after", "0").set_body_string("busy"),
+            ResponseTemplate::new(429)
+                .insert_header("retry-after", "0")
+                .set_body_string("busy"),
         )
         .expect(3)
         .mount(&server)
@@ -948,7 +1080,10 @@ async fn attachments_list_upload_and_download() {
     assert_eq!(written, bytes.len() as u64);
     assert_eq!(tokio::fs::read(&dest).await.unwrap(), bytes);
 
-    let uploaded = c.upload_attachment(&PageId::new("1001"), &source, None).await.unwrap();
+    let uploaded = c
+        .upload_attachment(&PageId::new("1001"), &source, None)
+        .await
+        .unwrap();
     assert_eq!(uploaded.version, 3);
     assert_eq!(uploaded.page_id, PageId::new("1001"));
 }
@@ -971,7 +1106,9 @@ async fn deleting_a_page_or_attachment_uses_the_content_endpoint() {
 
     let c = client(&server);
     c.delete_page(&PageId::new("1001")).await.unwrap();
-    c.delete_attachment(&AttachmentId::new("att123")).await.unwrap();
+    c.delete_attachment(&AttachmentId::new("att123"))
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -1026,7 +1163,10 @@ async fn capabilities_advertise_the_data_center_gaps() {
     assert!(!c.capabilities().adf);
     assert_eq!(
         c.page_url(&PageId::new("1001"), "DOCS"),
-        format!("{}/confluence/pages/viewpage.action?pageId=1001", server.uri())
+        format!(
+            "{}/confluence/pages/viewpage.action?pageId=1001",
+            server.uri()
+        )
     );
 }
 
@@ -1065,8 +1205,12 @@ async fn a_comment_is_edited_and_deleted_through_rest_v1() {
         .await;
 
     let c = client(&server);
-    c.update_comment(&CommentId::new("77"), CommentKind::Inline, "<p>new</p>").await.unwrap();
-    c.delete_comment(&CommentId::new("77"), CommentKind::Inline).await.unwrap();
+    c.update_comment(&CommentId::new("77"), CommentKind::Inline, "<p>new</p>")
+        .await
+        .unwrap();
+    c.delete_comment(&CommentId::new("77"), CommentKind::Inline)
+        .await
+        .unwrap();
 }
 
 /// Data Center 9.5.4 has no `rest/api/content/{id}/version`. History comes from
@@ -1098,12 +1242,18 @@ async fn version_history_without_the_version_endpoint() {
             .await;
     }
 
-    let versions = client(&server).get_page_versions(&PageId::new("1001"), 10).await.unwrap();
+    let versions = client(&server)
+        .get_page_versions(&PageId::new("1001"), 10)
+        .await
+        .unwrap();
     let numbers: Vec<u32> = versions.iter().map(|v| v.number).collect();
     assert_eq!(numbers, [3, 2, 1]);
     assert_eq!(versions[1].author.as_deref(), Some("Bob Lee"));
 
-    let two = client(&server).get_page_versions(&PageId::new("1001"), 2).await.unwrap();
+    let two = client(&server)
+        .get_page_versions(&PageId::new("1001"), 2)
+        .await
+        .unwrap();
     assert_eq!(two.len(), 2, "the limit holds");
 }
 
@@ -1118,14 +1268,23 @@ async fn version_history_from_the_experimental_endpoint() {
         })))
         .mount(&server)
         .await;
-    let versions = client(&server).get_page_versions(&PageId::new("1001"), 10).await.unwrap();
-    assert_eq!(versions.iter().map(|v| v.number).collect::<Vec<_>>(), [2, 1]);
+    let versions = client(&server)
+        .get_page_versions(&PageId::new("1001"), 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        versions.iter().map(|v| v.number).collect::<Vec<_>>(),
+        [2, 1]
+    );
 }
 
 #[tokio::test]
 async fn version_history_of_a_missing_page_is_not_found() {
     let server = MockServer::start().await;
-    let err = client(&server).get_page_versions(&PageId::new("404"), 10).await.unwrap_err();
+    let err = client(&server)
+        .get_page_versions(&PageId::new("404"), 10)
+        .await
+        .unwrap_err();
     assert!(matches!(err, ApiError::NotFound(_)), "{err:?}");
 }
 
@@ -1189,7 +1348,10 @@ async fn people_are_found_by_name_with_their_userkey() {
     // No user search endpoint (404): the general search answers instead.
     Mock::given(method("GET"))
         .and(path("/confluence/rest/api/search"))
-        .and(query_param("cql", "type = user and user.fullname ~ \"Danny\""))
+        .and(query_param(
+            "cql",
+            "type = user and user.fullname ~ \"Danny\"",
+        ))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "results": [{ "user": {
                 "type": "known", "username": "kimball", "userKey": "8a8b81",
@@ -1262,9 +1424,14 @@ async fn recent_comment_activity_names_the_pages_commented_on() {
         .mount(&server)
         .await;
 
-    let activity =
-        client(&server).recent_comment_activity(&SpaceId::from_key("DOCS"), 90).await.unwrap();
-    assert_eq!(activity, CommentActivity::Pages(vec![PageId::new("1001"), PageId::new("1002")]));
+    let activity = client(&server)
+        .recent_comment_activity(&SpaceId::from_key("DOCS"), 90)
+        .await
+        .unwrap();
+    assert_eq!(
+        activity,
+        CommentActivity::Pages(vec![PageId::new("1001"), PageId::new("1002")])
+    );
 }
 
 #[tokio::test]
@@ -1276,9 +1443,14 @@ async fn a_comment_search_that_fails_is_an_error_not_an_empty_answer() {
         .mount(&server)
         .await;
 
-    let err =
-        client(&server).recent_comment_activity(&SpaceId::from_key("DOCS"), 90).await.unwrap_err();
-    assert!(matches!(err, ApiError::Server { status: 400, .. }), "got {err:?}");
+    let err = client(&server)
+        .recent_comment_activity(&SpaceId::from_key("DOCS"), 90)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, ApiError::Server { status: 400, .. }),
+        "got {err:?}"
+    );
 }
 
 #[tokio::test]
@@ -1309,7 +1481,10 @@ async fn a_comment_that_cannot_be_placed_means_any_page_may_have_changed() {
         )
         .mount_as_scoped(&server)
         .await;
-    assert_eq!(c.recent_comment_activity(&space, 90).await.unwrap(), CommentActivity::Unbounded);
+    assert_eq!(
+        c.recent_comment_activity(&space, 90).await.unwrap(),
+        CommentActivity::Unbounded
+    );
     drop(unplaced);
 
     Mock::given(method("GET"))
@@ -1353,8 +1528,10 @@ async fn more_comment_changes_than_can_be_listed_are_reported_as_such() {
         .mount(&server)
         .await;
 
-    let activity =
-        client(&server).recent_comment_activity(&SpaceId::from_key("DOCS"), 90).await.unwrap();
+    let activity = client(&server)
+        .recent_comment_activity(&SpaceId::from_key("DOCS"), 90)
+        .await
+        .unwrap();
     assert_eq!(activity, CommentActivity::Unbounded);
 }
 
@@ -1414,9 +1591,14 @@ async fn recent_attachment_activity_names_the_pages_attached_to() {
         .mount(&server)
         .await;
 
-    let activity =
-        client(&server).recent_attachment_activity(&SpaceId::from_key("DOCS"), 90).await.unwrap();
-    assert_eq!(activity, ContentActivity::Pages(vec![PageId::new("1001"), PageId::new("1002")]));
+    let activity = client(&server)
+        .recent_attachment_activity(&SpaceId::from_key("DOCS"), 90)
+        .await
+        .unwrap();
+    assert_eq!(
+        activity,
+        ContentActivity::Pages(vec![PageId::new("1001"), PageId::new("1002")])
+    );
 }
 
 #[tokio::test]
@@ -1432,7 +1614,10 @@ async fn an_attachment_search_that_fails_is_an_error_not_an_empty_answer() {
         .recent_attachment_activity(&SpaceId::from_key("DOCS"), 90)
         .await
         .unwrap_err();
-    assert!(matches!(err, ApiError::Server { status: 400, .. }), "got {err:?}");
+    assert!(
+        matches!(err, ApiError::Server { status: 400, .. }),
+        "got {err:?}"
+    );
 }
 
 // ------------------------------------------------- moves between spaces ---
@@ -1443,15 +1628,23 @@ async fn a_move_to_another_space_uses_the_move_endpoint_for_every_position() {
     let server = MockServer::start().await;
     for position in ["append", "before", "after"] {
         Mock::given(method("PUT"))
-            .and(path(format!("/confluence/rest/api/content/1002/move/{position}/2002")))
+            .and(path(format!(
+                "/confluence/rest/api/content/1002/move/{position}/2002"
+            )))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "pageId": "1002" })))
             .expect(1)
             .mount(&server)
             .await;
     }
     let c = client(&server);
-    for position in [MovePosition::Append, MovePosition::Before, MovePosition::After] {
-        c.move_page_to(&PageId::new("1002"), position, &PageId::new("2002")).await.unwrap();
+    for position in [
+        MovePosition::Append,
+        MovePosition::Before,
+        MovePosition::After,
+    ] {
+        c.move_page_to(&PageId::new("1002"), position, &PageId::new("2002"))
+            .await
+            .unwrap();
     }
 }
 
@@ -1476,7 +1669,11 @@ async fn a_refused_move_keeps_its_meaning() {
             .mount(&server)
             .await;
         let err = client(&server)
-            .move_page_to(&PageId::new("1002"), MovePosition::Append, &PageId::new("2002"))
+            .move_page_to(
+                &PageId::new("1002"),
+                MovePosition::Append,
+                &PageId::new("2002"),
+            )
             .await
             .unwrap_err();
         assert!(check(&err), "{status}: {err:?}");
@@ -1497,7 +1694,13 @@ async fn the_move_probe_names_no_real_page_in_a_write() {
         .expect(1)
         .mount(&server)
         .await;
-    assert_eq!(client(&server).probe_move(&PageId::new("1001")).await.unwrap(), Probe::Available);
+    assert_eq!(
+        client(&server)
+            .probe_move(&PageId::new("1001"))
+            .await
+            .unwrap(),
+        Probe::Available
+    );
 
     // No REST route: the web action is asked about page 0, which cannot move.
     let no_route = || {
@@ -1507,7 +1710,10 @@ async fn the_move_probe_names_no_real_page_in_a_write() {
         }))
     };
     let gate_passes = MockServer::start().await;
-    Mock::given(method("PUT")).respond_with(no_route()).mount(&gate_passes).await;
+    Mock::given(method("PUT"))
+        .respond_with(no_route())
+        .mount(&gate_passes)
+        .await;
     Mock::given(method("POST"))
         .and(path("/confluence/pages/movepage.action"))
         .and(header("X-Atlassian-Token", "no-check"))
@@ -1517,13 +1723,19 @@ async fn the_move_probe_names_no_real_page_in_a_write() {
         .mount(&gate_passes)
         .await;
     assert_eq!(
-        client(&gate_passes).probe_move(&PageId::new("1001")).await.unwrap(),
+        client(&gate_passes)
+            .probe_move(&PageId::new("1001"))
+            .await
+            .unwrap(),
         Probe::WebAction
     );
 
     // The XSRF check refuses no-check, and the page view gives no session.
     let refused = MockServer::start().await;
-    Mock::given(method("PUT")).respond_with(ResponseTemplate::new(405)).mount(&refused).await;
+    Mock::given(method("PUT"))
+        .respond_with(ResponseTemplate::new(405))
+        .mount(&refused)
+        .await;
     Mock::given(method("POST"))
         .and(path("/confluence/pages/movepage.action"))
         .respond_with(ResponseTemplate::new(403).set_body_string(
@@ -1537,13 +1749,19 @@ async fn the_move_probe_names_no_real_page_in_a_write() {
         .mount(&refused)
         .await;
     assert_eq!(
-        client(&refused).probe_move(&PageId::new("1001")).await.unwrap(),
+        client(&refused)
+            .probe_move(&PageId::new("1001"))
+            .await
+            .unwrap(),
         Probe::WebActionRefused
     );
 
     // No such action: Struts says so.
     let neither = MockServer::start().await;
-    Mock::given(method("PUT")).respond_with(ResponseTemplate::new(405)).mount(&neither).await;
+    Mock::given(method("PUT"))
+        .respond_with(ResponseTemplate::new(405))
+        .mount(&neither)
+        .await;
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(404).set_body_string(
             "There is no Action mapped for namespace [/pages] and action name [movepage]",
@@ -1551,7 +1769,10 @@ async fn the_move_probe_names_no_real_page_in_a_write() {
         .mount(&neither)
         .await;
     assert_eq!(
-        client(&neither).probe_move(&PageId::new("1001")).await.unwrap(),
+        client(&neither)
+            .probe_move(&PageId::new("1001"))
+            .await
+            .unwrap(),
         Probe::Unavailable
     );
 }
@@ -1570,7 +1791,11 @@ async fn a_web_action_that_refuses_even_the_sessions_token_is_exit_9() {
         .mount(&server)
         .await;
     let err = client(&server)
-        .move_page_to(&PageId::new("1002"), MovePosition::Append, &PageId::new("2002"))
+        .move_page_to(
+            &PageId::new("1002"),
+            MovePosition::Append,
+            &PageId::new("2002"),
+        )
         .await
         .unwrap_err();
     assert!(
@@ -1659,13 +1884,24 @@ async fn without_the_rest_endpoint_data_center_moves_through_the_web_action() {
         .mount(&server)
         .await;
     client(&server)
-        .move_page_to(&PageId::new("1002"), MovePosition::Append, &PageId::new("2002"))
+        .move_page_to(
+            &PageId::new("1002"),
+            MovePosition::Append,
+            &PageId::new("2002"),
+        )
         .await
         .unwrap();
-    assert_eq!(polls.load(std::sync::atomic::Ordering::SeqCst), 3, "followed to the end");
+    assert_eq!(
+        polls.load(std::sync::atomic::Ordering::SeqCst),
+        3,
+        "followed to the end"
+    );
     let sent = server.received_requests().await.unwrap();
     let form = sent.iter().find(|r| r.method.as_str() == "POST").unwrap();
-    assert!(!String::from_utf8_lossy(&form.body).contains("targetId"), "as the browser: by title");
+    assert!(
+        !String::from_utf8_lossy(&form.body).contains("targetId"),
+        "as the browser: by title"
+    );
 }
 
 #[tokio::test]
@@ -1689,7 +1925,11 @@ async fn a_move_task_that_fails_is_an_error_with_its_reason() {
         .mount(&server)
         .await;
     let err = client(&server)
-        .move_page_to(&PageId::new("1002"), MovePosition::Append, &PageId::new("2002"))
+        .move_page_to(
+            &PageId::new("1002"),
+            MovePosition::Append,
+            &PageId::new("2002"),
+        )
         .await
         .unwrap_err();
     assert!(
@@ -1716,10 +1956,17 @@ async fn a_web_action_that_lands_on_the_login_page_or_is_missing_is_said_plainly
         .mount(&server)
         .await;
     let err = client(&server)
-        .move_page_to(&PageId::new("1002"), MovePosition::Append, &PageId::new("2002"))
+        .move_page_to(
+            &PageId::new("1002"),
+            MovePosition::Append,
+            &PageId::new("2002"),
+        )
         .await
         .unwrap_err();
-    assert!(matches!(&err, ApiError::Auth(m) if m.contains("login page")), "{err:?}");
+    assert!(
+        matches!(&err, ApiError::Auth(m) if m.contains("login page")),
+        "{err:?}"
+    );
 
     let missing = server_without_the_move_endpoint().await;
     Mock::given(method("POST"))
@@ -1728,7 +1975,11 @@ async fn a_web_action_that_lands_on_the_login_page_or_is_missing_is_said_plainly
         .mount(&missing)
         .await;
     let err = client(&missing)
-        .move_page_to(&PageId::new("1002"), MovePosition::Append, &PageId::new("2002"))
+        .move_page_to(
+            &PageId::new("1002"),
+            MovePosition::Append,
+            &PageId::new("2002"),
+        )
         .await
         .unwrap_err();
     assert!(matches!(err, ApiError::Unsupported { .. }), "{err:?}");
@@ -1738,7 +1989,9 @@ async fn a_web_action_that_lands_on_the_login_page_or_is_missing_is_said_plainly
 async fn restrictions_operations_and_archived_spaces_are_read() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
-        .and(path("/confluence/rest/api/content/1002/restriction/byOperation"))
+        .and(path(
+            "/confluence/rest/api/content/1002/restriction/byOperation",
+        ))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "read": { "operation": "read", "restrictions": {
                 "user": { "results": [{ "type": "known", "username": "alice" }], "size": 1 },
@@ -1770,8 +2023,17 @@ async fn restrictions_operations_and_archived_spaces_are_read() {
         .await;
 
     let c = client(&server);
-    assert_eq!(c.page_restrictions(&PageId::new("1002")).await.unwrap(), ["read"]);
-    assert_eq!(c.page_operations(&PageId::new("1002")).await.unwrap().unwrap(), ["read", "update"]);
+    assert_eq!(
+        c.page_restrictions(&PageId::new("1002")).await.unwrap(),
+        ["read"]
+    );
+    assert_eq!(
+        c.page_operations(&PageId::new("1002"))
+            .await
+            .unwrap()
+            .unwrap(),
+        ["read", "update"]
+    );
     let archived = c.list_archived_spaces().await.unwrap();
     assert_eq!(archived[0].id.key, "OLD");
     assert_eq!(archived[0].status.as_deref(), Some("archived"));
@@ -1856,7 +2118,10 @@ async fn an_older_server_is_refused_before_anything_is_sent() {
     let c = client(&server);
     let err = c.create_group("writers").await.unwrap_err();
     assert!(matches!(err, ApiError::Unsupported { .. }), "{err}");
-    assert!(err.to_string().contains("needs Data Center 8.4 or later"), "{err}");
+    assert!(
+        err.to_string().contains("needs Data Center 8.4 or later"),
+        "{err}"
+    );
 
     // 9.0 has users and groups, but not yet space permissions.
     let server = MockServer::start().await;
@@ -1916,14 +2181,18 @@ async fn members_of_a_missing_group_are_not_found_and_of_an_empty_one_are_none()
 async fn group_membership_goes_through_the_user_group_endpoint() {
     let server = MockServer::start().await;
     Mock::given(method("PUT"))
-        .and(path("/confluence/rest/api/user/alice.ng/group/tech%20writers"))
+        .and(path(
+            "/confluence/rest/api/user/alice.ng/group/tech%20writers",
+        ))
         .and(header("X-Atlassian-Token", "no-check"))
         .respond_with(ResponseTemplate::new(204))
         .expect(1)
         .mount(&server)
         .await;
     Mock::given(method("DELETE"))
-        .and(path("/confluence/rest/api/user/alice.ng/group/tech%20writers"))
+        .and(path(
+            "/confluence/rest/api/user/alice.ng/group/tech%20writers",
+        ))
         .respond_with(ResponseTemplate::new(204))
         .expect(1)
         .mount(&server)
@@ -1939,8 +2208,12 @@ async fn group_membership_goes_through_the_user_group_endpoint() {
         .await;
 
     let c = client(&server);
-    c.add_group_member("tech writers", "alice.ng").await.unwrap();
-    c.remove_group_member("tech writers", "alice.ng").await.unwrap();
+    c.add_group_member("tech writers", "alice.ng")
+        .await
+        .unwrap();
+    c.remove_group_member("tech writers", "alice.ng")
+        .await
+        .unwrap();
     let members = c.group_members("tech writers", None).await.unwrap();
     assert_eq!(members[0].display_name, "Alice Ng");
 }
@@ -1979,7 +2252,10 @@ async fn space_permissions_name_groups_users_and_anonymous() {
     assert_eq!(perms[1].principal.username.as_deref(), Some("alice.ng"));
     assert_eq!(perms[1].principal.id.as_deref(), Some("ff80a1"));
     assert_eq!(perms[1].operation.to_string(), "page:create");
-    assert_eq!(perms[2].principal.kind, confed_api::PrincipalKind::Anonymous);
+    assert_eq!(
+        perms[2].principal.kind,
+        confed_api::PrincipalKind::Anonymous
+    );
 }
 
 #[tokio::test]
@@ -1994,7 +2270,9 @@ async fn granting_to_a_user_puts_by_their_userkey() {
         .mount(&server)
         .await;
     Mock::given(method("PUT"))
-        .and(path("/confluence/rest/api/space/DOCS/permissions/user/ff80a1/grant"))
+        .and(path(
+            "/confluence/rest/api/space/DOCS/permissions/user/ff80a1/grant",
+        ))
         .and(body_json(json!([
             { "targetType": "space", "operationKey": "read" },
             { "targetType": "page", "operationKey": "create" }
@@ -2004,8 +2282,12 @@ async fn granting_to_a_user_puts_by_their_userkey() {
         .mount(&server)
         .await;
     Mock::given(method("PUT"))
-        .and(path("/confluence/rest/api/space/DOCS/permissions/anonymous/revoke"))
-        .and(body_json(json!([{ "targetType": "space", "operationKey": "read" }])))
+        .and(path(
+            "/confluence/rest/api/space/DOCS/permissions/anonymous/revoke",
+        ))
+        .and(body_json(
+            json!([{ "targetType": "space", "operationKey": "read" }]),
+        ))
         .respond_with(ResponseTemplate::new(204))
         .expect(1)
         .mount(&server)
@@ -2019,7 +2301,9 @@ async fn granting_to_a_user_puts_by_their_userkey() {
     c.grant_space_permissions("DOCS", &confed_api::Subject::User("alice.ng".into()), &ops)
         .await
         .unwrap();
-    c.revoke_space_permissions("DOCS", &confed_api::Subject::Anonymous, &ops[..1]).await.unwrap();
+    c.revoke_space_permissions("DOCS", &confed_api::Subject::Anonymous, &ops[..1])
+        .await
+        .unwrap();
 }
 
 // -------------------------------------------------------- creating spaces ---
@@ -2101,7 +2385,10 @@ async fn a_private_space_goes_to_the_private_endpoint_and_refusals_are_named() {
     let e = client(&server).create_space(&new).await.unwrap_err();
     assert_eq!(reason(e), SpaceRefusal::NoPermission);
     // The probe sends a key no server takes, and reads the same 403.
-    assert_eq!(client(&server).probe_create_space().await.unwrap(), confed_api::Probe::Unavailable);
+    assert_eq!(
+        client(&server).probe_create_space().await.unwrap(),
+        confed_api::Probe::Unavailable
+    );
 }
 
 #[tokio::test]
@@ -2132,7 +2419,10 @@ async fn the_permission_probe_reads_a_refused_key_as_allowed_and_an_archived_spa
         .await;
 
     let dc = client(&server);
-    assert_eq!(dc.probe_create_space().await.unwrap(), confed_api::Probe::Available);
+    assert_eq!(
+        dc.probe_create_space().await.unwrap(),
+        confed_api::Probe::Available
+    );
     let old = dc.find_space("OLD").await.unwrap().unwrap();
     assert_eq!(old.status.as_deref(), Some("archived"));
     assert!(dc.find_space("NEW").await.unwrap().is_none());

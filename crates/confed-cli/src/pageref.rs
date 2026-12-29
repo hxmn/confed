@@ -32,8 +32,11 @@ pub fn parse(reference: &str) -> Option<ParsedUrl> {
     }
     let url = url::Url::parse(reference).ok()?;
     let server = server_of(&url)?;
-    let query =
-        |name: &str| url.query_pairs().find(|(k, _)| k == name).map(|(_, v)| v.into_owned());
+    let query = |name: &str| {
+        url.query_pairs()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.into_owned())
+    };
     let segments: Vec<String> = url
         .path_segments()
         .map(|s| s.filter(|p| !p.is_empty()).map(decode).collect())
@@ -45,15 +48,19 @@ pub fn parse(reference: &str) -> Option<ParsedUrl> {
     } else if let Some(i) = at("spaces") {
         let rest = &segments[i + 1..];
         match rest {
-            [action, ..] if action == "viewspace.action" => {
-                UrlRef::Space { space: query("key").or_else(|| query("spaceKey"))? }
-            }
-            [key, pages, id, ..] if pages == "pages" && is_id(id) => {
-                UrlRef::Page { id: id.clone(), space: Some(key.clone()) }
-            }
+            [action, ..] if action == "viewspace.action" => UrlRef::Space {
+                space: query("key").or_else(|| query("spaceKey"))?,
+            },
+            [key, pages, id, ..] if pages == "pages" && is_id(id) => UrlRef::Page {
+                id: id.clone(),
+                space: Some(key.clone()),
+            },
             [key, pages, kind, id, ..] if pages == "pages" && !is_id(kind) && is_id(id) => {
                 // `/spaces/KEY/pages/edit-v2/ID` and the like.
-                UrlRef::Page { id: id.clone(), space: Some(key.clone()) }
+                UrlRef::Page {
+                    id: id.clone(),
+                    space: Some(key.clone()),
+                }
             }
             [key] => UrlRef::Space { space: key.clone() },
             [key, overview] if overview == "overview" => UrlRef::Space { space: key.clone() },
@@ -63,7 +70,10 @@ pub fn parse(reference: &str) -> Option<ParsedUrl> {
         let i = at("display")?;
         match &segments[i + 1..] {
             [key] => UrlRef::Space { space: key.clone() },
-            [key, title, ..] => UrlRef::Titled { space: key.clone(), title: title.clone() },
+            [key, title, ..] => UrlRef::Titled {
+                space: key.clone(),
+                title: title.clone(),
+            },
             _ => return None,
         }
     };
@@ -117,26 +127,40 @@ mod tests {
     use super::*;
 
     fn target(url: &str) -> UrlRef {
-        parse(url).unwrap_or_else(|| panic!("{url} was not read")).target
+        parse(url)
+            .unwrap_or_else(|| panic!("{url} was not read"))
+            .target
     }
 
     #[test]
     fn page_urls_name_the_page_by_id() {
         assert_eq!(
             target("https://wiki.example.test/spaces/ENG/pages/9000000123/Team+Handbook"),
-            UrlRef::Page { id: "9000000123".into(), space: Some("ENG".into()) }
+            UrlRef::Page {
+                id: "9000000123".into(),
+                space: Some("ENG".into())
+            }
         );
         assert_eq!(
             target("https://example.atlassian.net/wiki/spaces/DOCS/pages/1001/Onboarding"),
-            UrlRef::Page { id: "1001".into(), space: Some("DOCS".into()) }
+            UrlRef::Page {
+                id: "1001".into(),
+                space: Some("DOCS".into())
+            }
         );
         assert_eq!(
             target("https://wiki.example.test/pages/viewpage.action?pageId=1001"),
-            UrlRef::Page { id: "1001".into(), space: None }
+            UrlRef::Page {
+                id: "1001".into(),
+                space: None
+            }
         );
         assert_eq!(
             target("https://wiki.example.test/confluence/spaces/DOCS/pages/edit-v2/1001"),
-            UrlRef::Page { id: "1001".into(), space: Some("DOCS".into()) }
+            UrlRef::Page {
+                id: "1001".into(),
+                space: Some("DOCS".into())
+            }
         );
     }
 
@@ -144,19 +168,29 @@ mod tests {
     fn display_urls_name_a_page_by_title_or_the_space() {
         assert_eq!(
             target("https://wiki.example.test/display/DOCS/Team+Handbook"),
-            UrlRef::Titled { space: "DOCS".into(), title: "Team Handbook".into() }
+            UrlRef::Titled {
+                space: "DOCS".into(),
+                title: "Team Handbook".into()
+            }
         );
         assert_eq!(
             target("https://wiki.example.test/display/DOCS/%D0%A4%D1%80%D0%B0%D0%B7%D0%B0+1."),
-            UrlRef::Titled { space: "DOCS".into(), title: "Фраза 1.".into() }
+            UrlRef::Titled {
+                space: "DOCS".into(),
+                title: "Фраза 1.".into()
+            }
         );
         assert_eq!(
             target("https://wiki.example.test/display/DOCS"),
-            UrlRef::Space { space: "DOCS".into() }
+            UrlRef::Space {
+                space: "DOCS".into()
+            }
         );
         assert_eq!(
             target("https://wiki.example.test/display/DOCS/"),
-            UrlRef::Space { space: "DOCS".into() }
+            UrlRef::Space {
+                space: "DOCS".into()
+            }
         );
     }
 
@@ -168,17 +202,28 @@ mod tests {
             "https://example.atlassian.net/wiki/spaces/ENG/overview",
             "https://wiki.example.test/spaces/viewspace.action?key=ENG",
         ] {
-            assert_eq!(target(url), UrlRef::Space { space: "ENG".into() }, "{url}");
+            assert_eq!(
+                target(url),
+                UrlRef::Space {
+                    space: "ENG".into()
+                },
+                "{url}"
+            );
         }
     }
 
     #[test]
     fn the_server_is_compared_by_host_and_port() {
         assert_eq!(
-            parse("https://Wiki.Example.Test/display/DOCS").unwrap().server,
+            parse("https://Wiki.Example.Test/display/DOCS")
+                .unwrap()
+                .server,
             "wiki.example.test"
         );
-        assert_eq!(server("http://127.0.0.1:8090").as_deref(), Some("127.0.0.1:8090"));
+        assert_eq!(
+            server("http://127.0.0.1:8090").as_deref(),
+            Some("127.0.0.1:8090")
+        );
     }
 
     #[test]

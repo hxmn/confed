@@ -88,7 +88,8 @@ fn walk(nodes: &[Node], hidden: bool, out: &mut PageText) {
                     out.hidden.push_str(&text);
                 } else {
                     // Newlines in storage are source formatting, not text.
-                    out.text.extend(text.chars().map(|ch| if ch == '\n' { ' ' } else { ch }));
+                    out.text
+                        .extend(text.chars().map(|ch| if ch == '\n' { ' ' } else { ch }));
                 }
             }
             Node::CData(c) => {
@@ -184,7 +185,10 @@ pub(crate) fn select_in(
         Some(_) => return Err(SelectionError::OutOfRange { count: found.len() }),
         None if found.len() == 1 => 0,
         None => {
-            let contexts = found.iter().map(|&(s, e)| context(&page.text, s, e)).collect();
+            let contexts = found
+                .iter()
+                .map(|&(s, e)| context(&page.text, s, e))
+                .collect();
             return Err(SelectionError::Ambiguous { contexts });
         }
     };
@@ -193,7 +197,11 @@ pub(crate) fn select_in(
     // The server counts its own string, so count exactly what is sent.
     let exact: Vec<usize> = page.text.match_indices(&text).map(|(i, _)| i).collect();
     let match_index = exact.iter().position(|&i| i == start).unwrap_or(0);
-    Ok(Selection { text, match_index, match_count: exact.len() })
+    Ok(Selection {
+        text,
+        match_index,
+        match_count: exact.len(),
+    })
 }
 
 /// Non-overlapping byte ranges of `needle` in `hay`, with any space matching
@@ -205,7 +213,11 @@ fn find_loose(hay: &str, needle: &str) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut i = 0;
     while i + needle.len() <= chars.len() {
-        if chars[i..i + needle.len()].iter().map(|&(_, c)| c).eq(needle.iter().copied()) {
+        if chars[i..i + needle.len()]
+            .iter()
+            .map(|&(_, c)| c)
+            .eq(needle.iter().copied())
+        {
             let start = chars[i].0;
             let end = chars.get(i + needle.len()).map_or(hay.len(), |&(b, _)| b);
             out.push((start, end));
@@ -218,11 +230,22 @@ fn find_loose(hay: &str, needle: &str) -> Vec<(usize, usize)> {
 }
 
 fn context(text: &str, start: usize, end: usize) -> String {
-    let before: String =
-        text[..start].chars().rev().take(20).collect::<Vec<_>>().into_iter().rev().collect();
+    let before: String = text[..start]
+        .chars()
+        .rev()
+        .take(20)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
     let after: String = text[end..].chars().take(20).collect();
     let clean = |s: &str| s.replace(SEPARATOR, " ").trim().to_string();
-    format!("…{} [{}] {}…", clean(&before), &text[start..end], clean(&after))
+    format!(
+        "…{} [{}] {}…",
+        clean(&before),
+        &text[start..end],
+        clean(&after)
+    )
 }
 
 /// Every inline-comment marker in storage, as `(ref, text)`, fragments of
@@ -295,11 +318,16 @@ mod tests {
     #[test]
     fn cloud_selections_fold_non_breaking_spaces() {
         let storage = "<p>Team&nbsp;Handbook and Team Handbook and Team\u{a0}Handbook</p>";
-        let sel = select_spaces_folded(storage, "Team Handbook", Some(2)).unwrap().unwrap();
+        let sel = select_spaces_folded(storage, "Team Handbook", Some(2))
+            .unwrap()
+            .unwrap();
         assert_eq!(sel.text, "Team Handbook");
         assert_eq!((sel.match_index, sel.match_count), (1, 3));
         let sel = select(storage, "Team Handbook", Some(1)).unwrap().unwrap();
-        assert_eq!(sel.text, "Team\u{a0}Handbook", "Data Center gets the page's own character");
+        assert_eq!(
+            sel.text, "Team\u{a0}Handbook",
+            "Data Center gets the page's own character"
+        );
     }
 
     fn sel(storage: &str, needle: &str, occ: Option<usize>) -> Result<Selection, SelectionError> {
@@ -309,12 +337,24 @@ mod tests {
     #[test]
     fn a_unique_phrase_is_index_zero_of_one() {
         let s = sel("<p>Фраза 1.</p><p>Фраза 2.</p>", "Фраза 2.", None).unwrap();
-        assert_eq!(s, Selection { text: "Фраза 2.".into(), match_index: 0, match_count: 1 });
+        assert_eq!(
+            s,
+            Selection {
+                text: "Фраза 2.".into(),
+                match_index: 0,
+                match_count: 1
+            }
+        );
     }
 
     #[test]
     fn a_non_breaking_space_in_the_page_is_matched_by_a_space_and_sent_as_is() {
-        let s = sel("<ol><li><p>1.&nbsp;Фраза 2.</p></li></ol>", "1. Фраза", None).unwrap();
+        let s = sel(
+            "<ol><li><p>1.&nbsp;Фраза 2.</p></li></ol>",
+            "1. Фраза",
+            None,
+        )
+        .unwrap();
         assert_eq!(s.text, "1.\u{a0}Фраза");
         assert_eq!((s.match_index, s.match_count), (0, 1));
         let s = sel("<p>a\u{a0}b</p>", "a b", None).unwrap();
@@ -327,14 +367,33 @@ mod tests {
         // only nbsp ones, as the server would.
         let storage = "<p>a b</p><p>a&nbsp;b</p><p>a&nbsp;b</p>";
         let s = sel(storage, "a b", Some(3)).unwrap();
-        assert_eq!(s, Selection { text: "a\u{a0}b".into(), match_index: 1, match_count: 2 });
+        assert_eq!(
+            s,
+            Selection {
+                text: "a\u{a0}b".into(),
+                match_index: 1,
+                match_count: 2
+            }
+        );
         let s = sel(storage, "a b", Some(1)).unwrap();
-        assert_eq!(s, Selection { text: "a b".into(), match_index: 0, match_count: 1 });
+        assert_eq!(
+            s,
+            Selection {
+                text: "a b".into(),
+                match_index: 0,
+                match_count: 1
+            }
+        );
     }
 
     #[test]
     fn text_across_inline_formatting_is_one_run() {
-        let s = sel("<p>see <strong>bold</strong> text</p>", "see bold text", None).unwrap();
+        let s = sel(
+            "<p>see <strong>bold</strong> text</p>",
+            "see bold text",
+            None,
+        )
+        .unwrap();
         assert_eq!(s.match_count, 1);
         let s = sel("<p>run <code>confed</code> now</p>", "run confed", None).unwrap();
         assert_eq!(s.text, "run confed");
@@ -363,13 +422,19 @@ mod tests {
             sel("<p>one</p><p>two</p>", "one two", None),
             Err(SelectionError::NotFound { in_macro: false })
         );
-        assert_eq!(sel("<p>one</p><p>two</p>", "one\ntwo", None), Err(SelectionError::Invalid));
+        assert_eq!(
+            sel("<p>one</p><p>two</p>", "one\ntwo", None),
+            Err(SelectionError::Invalid)
+        );
     }
 
     #[test]
     fn macro_parameters_and_code_are_not_selectable() {
         let storage = "<ac:structured-macro ac:name=\"code\"><ac:parameter ac:name=\"title\">Setup</ac:parameter><ac:plain-text-body><![CDATA[make all]]></ac:plain-text-body></ac:structured-macro>";
-        assert_eq!(sel(storage, "Setup", None), Err(SelectionError::NotFound { in_macro: true }));
+        assert_eq!(
+            sel(storage, "Setup", None),
+            Err(SelectionError::NotFound { in_macro: true })
+        );
         assert_eq!(
             sel(storage, "make all", None),
             Err(SelectionError::NotFound { in_macro: true })
@@ -394,7 +459,10 @@ mod tests {
         }
         let s = sel(storage, "team", Some(2)).unwrap();
         assert_eq!((s.match_index, s.match_count), (1, 2));
-        assert_eq!(sel(storage, "team", Some(3)), Err(SelectionError::OutOfRange { count: 2 }));
+        assert_eq!(
+            sel(storage, "team", Some(3)),
+            Err(SelectionError::OutOfRange { count: 2 })
+        );
     }
 
     #[test]
@@ -408,7 +476,10 @@ mod tests {
         let storage = "<p><ac:inline-comment-marker ac:ref=\"a\">Фраза</ac:inline-comment-marker> 3.<strong><ac:inline-comment-marker ac:ref=\"a\">!</ac:inline-comment-marker></strong> <ac:inline-comment-marker ac:ref=\"b\">x</ac:inline-comment-marker></p>";
         assert_eq!(
             marker_refs(storage).unwrap(),
-            vec![("a".to_string(), "Фраза!".to_string()), ("b".to_string(), "x".to_string())]
+            vec![
+                ("a".to_string(), "Фраза!".to_string()),
+                ("b".to_string(), "x".to_string())
+            ]
         );
     }
 
@@ -416,7 +487,10 @@ mod tests {
     fn stripping_a_marker_restores_the_storage() {
         let before = "<p>a <strong>b</strong> c</p>";
         let after = "<p>a <ac:inline-comment-marker ac:ref=\"r1\">(</ac:inline-comment-marker><strong><ac:inline-comment-marker ac:ref=\"r1\">b</ac:inline-comment-marker></strong> c</p>";
-        assert_eq!(strip_marker(after, "r1").unwrap(), before.replace("a <", "a (<"));
+        assert_eq!(
+            strip_marker(after, "r1").unwrap(),
+            before.replace("a <", "a (<")
+        );
         let other = "<p><ac:inline-comment-marker ac:ref=\"keep\">x</ac:inline-comment-marker></p>";
         assert_eq!(strip_marker(other, "r1").unwrap(), other);
         assert_eq!(

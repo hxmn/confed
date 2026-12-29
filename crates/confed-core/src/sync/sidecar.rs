@@ -59,7 +59,10 @@ pub(super) fn listed_attachments(ws: &Workspace, page_path: &str) -> Option<Vec<
 /// follow the copies in the sidecar and are not what makes a list different.
 pub(super) fn same_refs(a: &[AttachmentRef], b: &[AttachmentRef]) -> bool {
     let key = |refs: &[AttachmentRef]| {
-        let mut keys: Vec<_> = refs.iter().map(|r| (r.id.clone(), r.file.clone())).collect();
+        let mut keys: Vec<_> = refs
+            .iter()
+            .map(|r| (r.id.clone(), r.file.clone()))
+            .collect();
         keys.sort();
         keys
     };
@@ -75,9 +78,15 @@ pub(super) fn write_attachment_refs(
     page_path: &str,
 ) -> Result<bool> {
     let abs = ws.absolute(page_path);
-    let Ok(content) = std::fs::read_to_string(&abs) else { return Ok(false) };
-    let Ok(mut file) = crate::frontmatter::parse(&content, page_path) else { return Ok(false) };
-    let Some(managed) = file.frontmatter.managed.as_mut() else { return Ok(false) };
+    let Ok(content) = std::fs::read_to_string(&abs) else {
+        return Ok(false);
+    };
+    let Ok(mut file) = crate::frontmatter::parse(&content, page_path) else {
+        return Ok(false);
+    };
+    let Some(managed) = file.frontmatter.managed.as_mut() else {
+        return Ok(false);
+    };
     let refs = attachments::to_refs(&ws.state().page_attachments(page_id)?);
     if managed.attachments == refs {
         return Ok(false);
@@ -85,7 +94,9 @@ pub(super) fn write_attachment_refs(
     let relisted = !same_refs(&managed.attachments, &refs);
     managed.attachments = refs;
 
-    let Some((_, body)) = crate::frontmatter::split(&content) else { return Ok(false) };
+    let Some((_, body)) = crate::frontmatter::split(&content) else {
+        return Ok(false);
+    };
     write_atomic(&abs, &format!("{}\n{body}", file.render_frontmatter()?))?;
     Ok(relisted)
 }
@@ -103,7 +114,9 @@ pub(super) fn missing_comment_attachments(
     let attached = ws.state().page_attachments(&page.page_id)?;
     let mut out = Vec::new();
     for comment in &comments {
-        let Some(storage) = comment.body_storage.as_deref() else { continue };
+        let Some(storage) = comment.body_storage.as_deref() else {
+            continue;
+        };
         for file in confed_converter::attachment_references(storage) {
             if !attached.iter().any(|a| a.filename == file) {
                 // On Cloud a file dropped into a comment is the comment's, not

@@ -14,7 +14,10 @@ use confed_converter::{
 use proptest::prelude::*;
 
 fn opts() -> ConvertOptions {
-    ConvertOptions { attachment_dir: ".page".into(), ..Default::default() }
+    ConvertOptions {
+        attachment_dir: ".page".into(),
+        ..Default::default()
+    }
 }
 
 // ------------------------------------------------------------ storage ---
@@ -88,11 +91,17 @@ fn block() -> impl Strategy<Value = String> {
         prop_oneof![
             prop::collection::vec(inline_run(), 1..4).prop_map(|items| format!(
                 "<ul>{}</ul>",
-                items.iter().map(|i| format!("<li>{i}</li>")).collect::<String>()
+                items
+                    .iter()
+                    .map(|i| format!("<li>{i}</li>"))
+                    .collect::<String>()
             )),
             prop::collection::vec(inline_run(), 1..4).prop_map(|items| format!(
                 "<ol>{}</ol>",
-                items.iter().map(|i| format!("<li>{i}</li>")).collect::<String>()
+                items
+                    .iter()
+                    .map(|i| format!("<li>{i}</li>"))
+                    .collect::<String>()
             )),
             prop::collection::vec(inner, 1..3)
                 .prop_map(|b| format!("<blockquote>{}</blockquote>", b.concat())),
@@ -339,7 +348,9 @@ fn shape(storage: &str) -> String {
     let mut rest = storage;
     while let Some(open) = rest.find('<') {
         out.push_str(&rest[..open]);
-        let Some(close) = rest[open..].find('>') else { break };
+        let Some(close) = rest[open..].find('>') else {
+            break;
+        };
         let tag = &rest[open + 1..open + close];
         let (slash, tag_body) = match tag.strip_prefix('/') {
             Some(rest) => ("/", rest),
@@ -347,9 +358,15 @@ fn shape(storage: &str) -> String {
         };
         let name: String = format!(
             "{slash}{}",
-            tag_body.chars().take_while(|c| !c.is_whitespace() && *c != '/').collect::<String>()
+            tag_body
+                .chars()
+                .take_while(|c| !c.is_whitespace() && *c != '/')
+                .collect::<String>()
         );
-        let named = tag.split("ac:name=\"").nth(1).and_then(|r| r.split('"').next());
+        let named = tag
+            .split("ac:name=\"")
+            .nth(1)
+            .and_then(|r| r.split('"').next());
         let closing = tag.ends_with('/');
         out.push('<');
         out.push_str(&name);

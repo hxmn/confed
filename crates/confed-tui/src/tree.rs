@@ -69,15 +69,21 @@ impl Tree {
         let mut parent_ids: Vec<Option<String>> = Vec::with_capacity(scan.pages.len());
 
         for page in &scan.pages {
-            let record = page.page_id.as_deref().and_then(|id| base_by_id.get(id).copied());
-            let remote_record =
-                page.page_id.as_deref().and_then(|id| remote_by_id.get(id).copied());
+            let record = page
+                .page_id
+                .as_deref()
+                .and_then(|id| base_by_id.get(id).copied());
+            let remote_record = page
+                .page_id
+                .as_deref()
+                .and_then(|id| remote_by_id.get(id).copied());
 
             let parent = record
                 .and_then(|r| r.parent_id.clone())
                 .or_else(|| remote_record.and_then(|r| r.parent_id.clone()));
-            let position =
-                record.and_then(|r| r.position).or_else(|| remote_record.and_then(|r| r.position));
+            let position = record
+                .and_then(|r| r.position)
+                .or_else(|| remote_record.and_then(|r| r.position));
 
             let index = nodes.len();
             if let Some(id) = &page.page_id {
@@ -122,7 +128,11 @@ impl Tree {
     /// Confluence order: explicit position first, then title, then path.
     fn sort(&mut self) {
         fn key(node: &Node) -> (i64, String, String) {
-            (node.position.unwrap_or(i64::MAX), node.title.to_lowercase(), node.path.to_lowercase())
+            (
+                node.position.unwrap_or(i64::MAX),
+                node.title.to_lowercase(),
+                node.path.to_lowercase(),
+            )
         }
         let keys: Vec<(i64, String, String)> = self.nodes.iter().map(key).collect();
         let by_key = |a: &usize, b: &usize| keys[*a].cmp(&keys[*b]);
@@ -162,7 +172,10 @@ impl Tree {
 
     fn subtree_matches(&self, index: usize, needle: &str) -> bool {
         self.nodes[index].matches(needle)
-            || self.nodes[index].children.iter().any(|&c| self.subtree_matches(c, needle))
+            || self.nodes[index]
+                .children
+                .iter()
+                .any(|&c| self.subtree_matches(c, needle))
     }
 
     /// Pages whose title holds every word of `query`, in tree order.
@@ -180,7 +193,10 @@ impl Tree {
 
     fn collect_titles(&self, index: usize, words: &[String], rows: &mut Vec<Row>) {
         if self.nodes[index].title_has(words) {
-            rows.push(Row { node: index, depth: 0 });
+            rows.push(Row {
+                node: index,
+                depth: 0,
+            });
         }
         for &child in &self.nodes[index].children {
             self.collect_titles(child, words, rows);
@@ -255,7 +271,12 @@ pub(crate) mod fixtures {
     pub fn record(id: &str, path: &str, parent: Option<&str>, position: Option<i64>) -> PageRecord {
         PageRecord {
             page_id: id.into(),
-            title: path.trim_end_matches(".md").rsplit('/').next().unwrap_or(path).into(),
+            title: path
+                .trim_end_matches(".md")
+                .rsplit('/')
+                .next()
+                .unwrap_or(path)
+                .into(),
             slug: "s".into(),
             local_path: path.into(),
             parent_id: parent.map(str::to_string),
@@ -278,19 +299,35 @@ pub(crate) mod fixtures {
 
     /// A file that has never been pushed: no page id at all.
     pub fn draft(path: &str, title: &str) -> PageStatus {
-        PageStatus { page_id: None, ..status("draft", path, title, PageState::LocalNew) }
+        PageStatus {
+            page_id: None,
+            ..status("draft", path, title, PageState::LocalNew)
+        }
     }
 
     pub fn scan_of(pages: Vec<PageStatus>) -> Scan {
-        Scan { pages, ..Default::default() }
+        Scan {
+            pages,
+            ..Default::default()
+        }
     }
 
     /// A three-level space: Handbook → Onboarding → Week One, plus a sibling.
     pub fn sample() -> (Scan, Vec<PageRecord>) {
         let scan = scan_of(vec![
             status("1", "Handbook.md", "Handbook", PageState::Unchanged),
-            status("2", "Handbook/Onboarding.md", "Onboarding", PageState::Modified),
-            status("3", "Handbook/Onboarding/Week One.md", "Week One", PageState::Conflicted),
+            status(
+                "2",
+                "Handbook/Onboarding.md",
+                "Onboarding",
+                PageState::Modified,
+            ),
+            status(
+                "3",
+                "Handbook/Onboarding/Week One.md",
+                "Week One",
+                PageState::Conflicted,
+            ),
             status("4", "Runbook.md", "Runbook", PageState::Behind),
         ]);
         let records = vec![
@@ -309,7 +346,10 @@ mod tests {
     use super::*;
 
     fn node_at(tree: &Tree, path: &str) -> usize {
-        tree.nodes.iter().position(|n| n.path == path).expect("node")
+        tree.nodes
+            .iter()
+            .position(|n| n.path == path)
+            .expect("node")
     }
 
     fn labels(tree: &Tree, filter: &str) -> Vec<String> {
@@ -323,7 +363,10 @@ mod tests {
     fn the_hierarchy_follows_parent_ids_from_the_state_db() {
         let (scan, records) = sample();
         let tree = Tree::build(&scan, &records, &[]);
-        assert_eq!(labels(&tree, ""), ["Handbook", "  Onboarding", "    Week One", "Runbook"]);
+        assert_eq!(
+            labels(&tree, ""),
+            ["Handbook", "  Onboarding", "    Week One", "Runbook"]
+        );
     }
 
     #[test]
@@ -360,7 +403,10 @@ mod tests {
         let (scan, records) = sample();
         let mut tree = Tree::build(&scan, &records, &[]);
         tree.set_all_expanded(false);
-        assert_eq!(labels(&tree, "week"), ["Handbook", "  Onboarding", "    Week One"]);
+        assert_eq!(
+            labels(&tree, "week"),
+            ["Handbook", "  Onboarding", "    Week One"]
+        );
         assert!(tree.rows("nothing here").is_empty());
     }
 
@@ -372,15 +418,24 @@ mod tests {
 
         // No ancestors, and no match on the path: `Handbook/Onboarding.md` is
         // not a page called "handbook".
-        assert_eq!(labels(&tree, "book"), ["Handbook", "  Onboarding", "    Week One", "Runbook"]);
+        assert_eq!(
+            labels(&tree, "book"),
+            ["Handbook", "  Onboarding", "    Week One", "Runbook"]
+        );
         let found = |query: &str| -> Vec<&str> {
-            tree.search_titles(query).iter().map(|row| tree.nodes[row.node].label()).collect()
+            tree.search_titles(query)
+                .iter()
+                .map(|row| tree.nodes[row.node].label())
+                .collect()
         };
         assert_eq!(found("book"), ["Handbook", "Runbook"]);
         assert_eq!(found("WEEK"), ["Week One"], "case does not matter");
         assert_eq!(found("one  week"), ["Week One"], "every word, in any order");
         assert_eq!(found("week two"), [] as [&str; 0]);
-        assert!(tree.search_titles("on").iter().all(|row| row.depth == 0), "a flat list");
+        assert!(
+            tree.search_titles("on").iter().all(|row| row.depth == 0),
+            "a flat list"
+        );
     }
 
     #[test]
@@ -396,7 +451,12 @@ mod tests {
 
     #[test]
     fn a_page_whose_parent_was_never_pulled_stays_visible_at_the_top() {
-        let scan = scan_of(vec![status("2", "Orphan.md", "Orphan", PageState::Unchanged)]);
+        let scan = scan_of(vec![status(
+            "2",
+            "Orphan.md",
+            "Orphan",
+            PageState::Unchanged,
+        )]);
         let records = vec![record("2", "Orphan.md", Some("999"), Some(0))];
         let tree = Tree::build(&scan, &records, &[]);
         assert_eq!(labels(&tree, ""), ["Orphan"]);

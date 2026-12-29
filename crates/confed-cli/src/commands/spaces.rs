@@ -14,7 +14,11 @@ pub async fn run(ctx: &mut Context, args: &SpacesArgs) -> Result<Output> {
 
     let mut human = String::new();
     for space in &spaces {
-        let marker = if bound.as_deref() == Some(space.id.key.as_str()) { "*" } else { " " };
+        let marker = if bound.as_deref() == Some(space.id.key.as_str()) {
+            "*"
+        } else {
+            " "
+        };
         let _ = writeln!(human, "{marker} {:<12} {}", space.id.key, space.name);
     }
     if spaces.is_empty() {

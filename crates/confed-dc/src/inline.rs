@@ -93,7 +93,10 @@ mod tests {
         assert!(!c.resolved);
         let anchor = c.anchor.unwrap();
         assert_eq!(anchor.text, "Фраза 3.");
-        assert_eq!(anchor.marker_ref.as_deref(), Some("0f8c1a52-4e7b-4c3d-9a6e-2b5d7e9f1c30"));
+        assert_eq!(
+            anchor.marker_ref.as_deref(),
+            Some("0f8c1a52-4e7b-4c3d-9a6e-2b5d7e9f1c30")
+        );
         assert_eq!(c.created_at.as_deref(), Some("2026-10-02T07:12:28Z"));
         assert_eq!(c.author.as_deref(), Some("Alice Bergmann"));
     }

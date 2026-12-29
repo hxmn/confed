@@ -35,7 +35,10 @@ pub enum ApiError {
 
     /// The connected flavor has no API for this operation.
     #[error("unsupported on {flavor}: {operation}")]
-    Unsupported { flavor: &'static str, operation: String },
+    Unsupported {
+        flavor: &'static str,
+        operation: String,
+    },
 
     /// Retries exhausted against 429.
     #[error("rate limited: {0}")]
@@ -48,7 +51,10 @@ pub enum ApiError {
 
     /// The server refused to create a space, for a reason confed names.
     #[error("{message}")]
-    SpaceRefused { reason: crate::types::SpaceRefusal, message: String },
+    SpaceRefused {
+        reason: crate::types::SpaceRefusal,
+        message: String,
+    },
 
     /// Any other non-success status.
     #[error("server returned {status}: {body}")]
@@ -105,17 +111,26 @@ impl ApiError {
                 "{context}: HTTP {status} from a gateway in front of Confluence"
             )),
             429 => ApiError::RateLimited(format!("{context}: {}", truncate(&body))),
-            _ => ApiError::Server { status, body: format!("{context}: {}", truncate(&body)) },
+            _ => ApiError::Server {
+                status,
+                body: format!("{context}: {}", truncate(&body)),
+            },
         }
     }
 
     /// A network failure with nothing beneath it to keep.
     pub fn network(message: impl Into<String>) -> Self {
-        ApiError::Network { message: message.into(), source: None }
+        ApiError::Network {
+            message: message.into(),
+            source: None,
+        }
     }
 
     pub fn unsupported(flavor: crate::types::Flavor, operation: impl Into<String>) -> Self {
-        ApiError::Unsupported { flavor: flavor.as_str(), operation: operation.into() }
+        ApiError::Unsupported {
+            flavor: flavor.as_str(),
+            operation: operation.into(),
+        }
     }
 
     /// True when the failure is worth surfacing as "try again later".
@@ -137,7 +152,10 @@ impl From<reqwest::Error> for ApiError {
         } else {
             detail
         };
-        ApiError::Network { message, source: Some(Box::new(e)) }
+        ApiError::Network {
+            message,
+            source: Some(Box::new(e)),
+        }
     }
 }
 
@@ -229,7 +247,10 @@ fn truncate(body: &str) -> String {
     // A web page — a site's own 404, a login page, a proxy's error — is
     // never put in a message whole: its title says what it is. Often it
     // means the address is not Confluence's (on Cloud, the `/wiki` left off).
-    let head = trimmed.get(..trimmed.len().min(200)).unwrap_or(trimmed).to_ascii_lowercase();
+    let head = trimmed
+        .get(..trimmed.len().min(200))
+        .unwrap_or(trimmed)
+        .to_ascii_lowercase();
     if head.starts_with("<!doctype html") || head.starts_with("<html") {
         let lower = trimmed.to_ascii_lowercase();
         let title = lower
@@ -237,7 +258,10 @@ fn truncate(body: &str) -> String {
             .and_then(|at| Some(at + lower[at..].find('>')? + 1))
             .and_then(|start| Some((start, start + lower[start..].find("</title>")?)))
             .map(|(start, end)| {
-                trimmed[start..end].split_whitespace().collect::<Vec<_>>().join(" ")
+                trimmed[start..end]
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
             })
             .filter(|t| !t.is_empty());
         return match title {
@@ -272,7 +296,10 @@ mod tests {
         let err = ApiError::from_status(404, page.into(), "GET rest/api/user/current");
         let said = err.to_string();
         assert!(said.contains("\"Page not found | Atlassian\""), "{said}");
-        assert!(said.contains("/wiki") && !said.contains("<script>"), "{said}");
+        assert!(
+            said.contains("/wiki") && !said.contains("<script>"),
+            "{said}"
+        );
     }
 
     /// Cloud's 400s for an account id nobody has are a person not found.
@@ -286,14 +313,26 @@ mod tests {
             assert!(matches!(err, ApiError::NotFound(_)), "{err:?}");
         }
         let err = ApiError::from_status(400, "Bad request".into(), "POST x");
-        assert!(matches!(err, ApiError::Server { status: 400, .. }), "{err:?}");
+        assert!(
+            matches!(err, ApiError::Server { status: 400, .. }),
+            "{err:?}"
+        );
     }
 
     #[test]
     fn status_classification() {
-        assert!(matches!(ApiError::from_status(401, "no".into(), "whoami"), ApiError::Auth(_)));
-        assert!(matches!(ApiError::from_status(404, "no".into(), "page"), ApiError::NotFound(_)));
-        assert!(matches!(ApiError::from_status(409, "no".into(), "page"), ApiError::Conflict(_)));
+        assert!(matches!(
+            ApiError::from_status(401, "no".into(), "whoami"),
+            ApiError::Auth(_)
+        ));
+        assert!(matches!(
+            ApiError::from_status(404, "no".into(), "page"),
+            ApiError::NotFound(_)
+        ));
+        assert!(matches!(
+            ApiError::from_status(409, "no".into(), "page"),
+            ApiError::Conflict(_)
+        ));
         assert!(matches!(
             ApiError::from_status(429, "slow".into(), "page"),
             ApiError::RateLimited(_)
@@ -325,7 +364,10 @@ mod tests {
             "error sending request",
             Some(Box::new(Layer(
                 "client error (Connect)",
-                Some(Box::new(Layer("invalid peer certificate: UnknownIssuer", None))),
+                Some(Box::new(Layer(
+                    "invalid peer certificate: UnknownIssuer",
+                    None,
+                ))),
             ))),
         );
         let message = with_causes(&e);
@@ -334,7 +376,9 @@ mod tests {
             "error sending request: client error (Connect): invalid peer certificate: UnknownIssuer"
         );
         assert!(is_certificate_error(&message));
-        assert!(!is_certificate_error("could not connect: connection refused"));
+        assert!(!is_certificate_error(
+            "could not connect: connection refused"
+        ));
     }
 
     /// What the clients see: the classification made from the body as the
@@ -353,7 +397,10 @@ mod tests {
         assert!(matches!(err, ApiError::Conflict(_)), "{err:?}");
         let other = r#"{"statusCode":400,"message":"Unsupported macro version for macro 'code'"}"#;
         let err = ApiError::from_status(400, other.into(), "PUT rest/api/content/1001");
-        assert!(matches!(err, ApiError::Server { status: 400, .. }), "{err:?}");
+        assert!(
+            matches!(err, ApiError::Server { status: 400, .. }),
+            "{err:?}"
+        );
         let err = ApiError::from_status(409, "anything".into(), "PUT rest/api/content/1001");
         assert!(matches!(err, ApiError::Conflict(_)), "{err:?}");
     }
@@ -376,8 +423,14 @@ mod tests {
             400,
             r#"{"statusCode":400,"message":"Unsupported macro version for macro 'code'"}"#
         ));
-        assert!(!is_stale_version(400, r#"{"message":"API version 1 is not supported here"}"#));
-        assert!(!is_stale_version(500, r#"{"message":"Version must be incremented"}"#));
+        assert!(!is_stale_version(
+            400,
+            r#"{"message":"API version 1 is not supported here"}"#
+        ));
+        assert!(!is_stale_version(
+            500,
+            r#"{"message":"Version must be incremented"}"#
+        ));
     }
 
     #[test]
