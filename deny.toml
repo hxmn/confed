@@ -1,4 +1,4 @@
-# cargo-deny: `make deny`, and the `deny` job in CI.
+# cargo-deny: `make lint` checks bans, licenses and sources; `make audit` the advisories.
 # https://embarkstudios.github.io/cargo-deny/
 
 [graph]
@@ -42,11 +42,20 @@ allow = [
 confidence-threshold = 0.9
 
 [bans]
-multiple-versions = "warn"
+multiple-versions = "deny"
 wildcards = "deny"
 # Path dependencies within the workspace carry a version as well, so they are
 # not wildcards.
 allow-wildcard-paths = true
+# The older of two versions, each kept by a dependency confed does not control.
+skip = [
+    { crate = "getrandom@0.2", reason = "ring 0.17, under rustls" },
+    { crate = "windows-sys@0.52", reason = "ring 0.17, under rustls" },
+    { crate = "windows-sys@0.61", reason = "tokio and mio" },
+    { crate = "syn@2", reason = "derive macros under crossterm, ratatui, zbus and jni" },
+    { crate = "walkdir@2", reason = "jni's build script, under rustls-platform-verifier" },
+    { crate = "windows-link@0.2", reason = "chrono and jni" },
+]
 
 [sources]
 unknown-registry = "deny"
