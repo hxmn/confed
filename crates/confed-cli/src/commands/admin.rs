@@ -54,6 +54,10 @@ pub async fn run(ctx: &mut Context, command: &AdminCommand) -> Result<Output> {
 
 // ----------------------------------------------------------------- users ---
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one arm per subcommand, each complete in itself"
+)]
 async fn user(ctx: &mut Context, action: &str, command: &AdminUserCommand) -> Result<Output> {
     match command {
         AdminUserCommand::Create {
@@ -92,7 +96,7 @@ async fn user(ctx: &mut Context, action: &str, command: &AdminUserCommand) -> Re
                 cloud_refuses_users(&client, "create a user")?;
                 return Ok(planned(
                     action,
-                    vec![format!("create user {username} ({full_name}, {email})")],
+                    &[format!("create user {username} ({full_name}, {email})")],
                 ));
             }
             let created = admin(&client)?.create_user(&new).await?;
@@ -122,7 +126,7 @@ async fn user(ctx: &mut Context, action: &str, command: &AdminUserCommand) -> Re
             let sentence = format!("change {username}'s {}", changes.join(" and "));
             if *dry_run {
                 cloud_refuses_users(&client, "change a user's profile")?;
-                return Ok(planned(action, vec![sentence]));
+                return Ok(planned(action, &[sentence]));
             }
             let update = UserUpdate {
                 full_name: full_name.clone(),
@@ -142,7 +146,7 @@ async fn user(ctx: &mut Context, action: &str, command: &AdminUserCommand) -> Re
             let client = ctx.build_client()?;
             if *dry_run {
                 cloud_refuses_users(&client, "disable or enable a user")?;
-                return Ok(planned(action, vec![format!("{verb} user {username}")]));
+                return Ok(planned(action, &[format!("{verb} user {username}")]));
             }
             admin(&client)?.set_user_enabled(username, enable).await?;
             Ok(done(
@@ -155,7 +159,7 @@ async fn user(ctx: &mut Context, action: &str, command: &AdminUserCommand) -> Re
             let client = ctx.build_client()?;
             if *dry_run {
                 cloud_refuses_users(&client, "delete a user")?;
-                return Ok(planned(action, vec![format!("delete user {username}")]));
+                return Ok(planned(action, &[format!("delete user {username}")]));
             }
             if !confirmed(ctx, &format!("Delete user {username}?"))? {
                 return Ok(cancelled(action));
@@ -209,6 +213,10 @@ fn read_password_line() -> Result<Secret> {
 
 // ---------------------------------------------------------------- groups ---
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one arm per subcommand, each complete in itself"
+)]
 async fn group(ctx: &mut Context, action: &str, command: &AdminGroupCommand) -> Result<Output> {
     let client = ctx.build_client()?;
     match command {
@@ -245,7 +253,7 @@ async fn group(ctx: &mut Context, action: &str, command: &AdminGroupCommand) -> 
             // Whose members to copy is read first: a source that is not
             // there stops the command before the group is made.
             let copied = match members_from {
-                Some(source) => Some((source, members_of(&client, source, name).await?)),
+                Some(source) => Some((source, read_members(&client, source, name).await?)),
                 None => None,
             };
             let exists = |name: &str| {
@@ -275,7 +283,7 @@ async fn group(ctx: &mut Context, action: &str, command: &AdminGroupCommand) -> 
                     .map(|(_, users)| users.as_slice())
                     .unwrap_or_default();
                 steps.extend(users.iter().map(|u| format!("add {u} to {name}")));
-                let mut output = planned(action, steps);
+                let mut output = planned(action, &steps);
                 if let Some((source, users)) = &copied {
                     output.result["members_from"] = json!(source);
                     output.result["users"] = json!(users);
@@ -302,7 +310,7 @@ async fn group(ctx: &mut Context, action: &str, command: &AdminGroupCommand) -> 
         }
         AdminGroupCommand::Delete { name, dry_run } => {
             if *dry_run {
-                return Ok(planned(action, vec![format!("delete group {name}")]));
+                return Ok(planned(action, &[format!("delete group {name}")]));
             }
             if !confirmed(
                 ctx,
@@ -347,21 +355,21 @@ async fn group(ctx: &mut Context, action: &str, command: &AdminGroupCommand) -> 
         } => {
             let mut users = users.clone();
             if let Some(source) = members_from {
-                users.extend(members_of(&client, source, group).await?);
+                users.extend(read_members(&client, source, group).await?);
             }
             if *dry_run {
                 let steps = users
                     .iter()
                     .map(|u| format!("add {u} to {group}"))
-                    .collect();
-                let mut output = planned(action, steps);
+                    .collect::<Vec<_>>();
+                let mut output = planned(action, &steps);
                 if let Some(source) = members_from {
                     output.result["members_from"] = json!(source);
                     output.result["users"] = json!(users);
                 }
                 return Ok(output);
             }
-            let mut output = membership(client, action, group, &users, true).await?;
+            let mut output = update_membership(client, action, group, &users, true).await?;
             if let Some(source) = members_from {
                 output.result["members_from"] = json!(source);
             }
@@ -376,10 +384,10 @@ async fn group(ctx: &mut Context, action: &str, command: &AdminGroupCommand) -> 
                 let steps = users
                     .iter()
                     .map(|u| format!("remove {u} from {group}"))
-                    .collect();
-                return Ok(planned(action, steps));
+                    .collect::<Vec<_>>();
+                return Ok(planned(action, &steps));
             }
-            membership(client, action, group, users, false).await
+            update_membership(client, action, group, users, false).await
         }
     }
 }
@@ -418,7 +426,7 @@ fn user_arg(member: &User) -> Option<String> {
 
 /// Ask the server whether it knows `user`, named as the command line names
 /// one: a username on Data Center, an account id on Cloud.
-async fn user_known(client: &Arc<dyn ConfluenceClient>, user: &str) -> confed_api::ApiResult<()> {
+async fn check_user(client: &Arc<dyn ConfluenceClient>, user: &str) -> confed_api::ApiResult<()> {
     let reference = match client.flavor() {
         confed_api::Flavor::Cloud => confed_api::UserReference::AccountId(user.to_string()),
         confed_api::Flavor::DataCenter => confed_api::UserReference::Username(user.to_string()),
@@ -441,7 +449,7 @@ fn unknown_user(user: &str) -> ConfedError {
 
 /// Everybody in `source`, named as `group add` takes them, to be added to
 /// `target`.
-async fn members_of(
+async fn read_members(
     client: &Arc<dyn ConfluenceClient>,
     source: &str,
     target: &str,
@@ -487,9 +495,10 @@ async fn change_members(
             (true, true) | (false, false) => {
                 // Nothing to send. Somebody who is not in the group may be
                 // nobody at all, which only the server can say.
-                let known = match member {
-                    true => Ok(()),
-                    false => user_known(client, user).await,
+                let known = if member {
+                    Ok(())
+                } else {
+                    check_user(client, user).await
                 };
                 match known {
                     Ok(()) => {
@@ -601,7 +610,7 @@ impl Membership {
 }
 
 /// `group add` and `group remove`.
-async fn membership(
+async fn update_membership(
     client: Arc<dyn ConfluenceClient>,
     action: &str,
     group: &str,
@@ -621,6 +630,13 @@ async fn membership(
 }
 
 // ----------------------------------------------------------- permissions ---
+
+struct PermsScope<'a> {
+    action: &'a str,
+    client: &'a Arc<dyn ConfluenceClient>,
+    mode: RoleMode,
+    space: &'a str,
+}
 
 async fn perms(ctx: &mut Context, action: &str, command: &AdminPermsCommand) -> Result<Output> {
     let (subject, target) = match command {
@@ -646,259 +662,346 @@ async fn perms(ctx: &mut Context, action: &str, command: &AdminPermsCommand) -> 
             subject, target, ..
         } => subject_and_space(subject, target.as_deref()),
     };
-    let space = perms_space(ctx, target)?;
+    let space = resolve_space(ctx, target)?;
     let client = ctx.build_client()?;
     let mode = admin(&client)?.space_role_mode().await?;
+    let scope = PermsScope {
+        action,
+        client: &client,
+        mode,
+        space: &space,
+    };
     match command {
         AdminPermsCommand::List { only, compact, .. } => {
-            let only = only.as_deref().map(parse_subject).transpose()?;
-            let (mut permissions, mut assignments) =
-                space_grants(admin(&client)?, mode, &space).await?;
-            let roles = match mode.assigns_roles() {
-                true => admin(&client)?.space_roles(&space).await?,
-                false => Vec::new(),
-            };
-            if let Some(subject) = &only {
-                permissions.retain(|p| is_subject(&p.principal, subject));
-                assignments.retain(|a| is_subject(&a.principal, subject));
-            }
-            let role_name = |id: &str| roles.iter().find(|r| r.id == id).map(|r| r.name.clone());
-            let held = holdings(&permissions, &assignments);
-
-            let mut human = String::new();
-            for h in &held {
-                let mut what = list_operations(&h.operations).replace(", ", " ");
-                if let Some(id) = &h.role {
-                    let role = role_name(id).unwrap_or_else(|| id.clone());
-                    let _ = write!(
-                        what,
-                        "{}role {role}",
-                        if what.is_empty() { "" } else { "  " }
-                    );
-                }
-                let _ = writeln!(human, "{:<32} {what}", subject_label(&h.principal));
-            }
-            match (held.is_empty(), &only) {
-                (true, Some(subject)) => {
-                    let _ = writeln!(human, "Nothing is granted to {subject} in {space}.");
-                }
-                (true, None) => {
-                    let _ = writeln!(human, "Nothing is granted in {space}.");
-                }
-                _ => {}
-            }
-
-            let mut result = json!({ "action": action, "space": space, "mode": mode.as_str() });
-            if let Some(subject) = &only {
-                result["subject"] = json!(subject_arg_of(subject));
-            }
-            if *compact {
-                result["subjects"] = held
-                    .iter()
-                    .map(|h| holding_json(h, h.role.as_deref().and_then(role_name)))
-                    .collect();
-            } else {
-                result["permissions"] = permissions
-                    .iter()
-                    .map(|p| {
-                        json!({
-                            "subject": principal_json(&p.principal),
-                            "operation": p.operation.to_string(),
-                            "id": p.id,
-                        })
-                    })
-                    .collect();
-                result["assignments"] = assignments
-                    .iter()
-                    .map(|a| {
-                        json!({
-                            "subject": principal_json(&a.principal),
-                            "role_id": a.role_id,
-                            "role": role_name(&a.role_id),
-                        })
-                    })
-                    .collect();
-            }
-            Ok(Output::new(result, human))
+            list_perms(&scope, only.as_deref(), *compact).await
         }
-        AdminPermsCommand::Roles { .. } => {
-            require_roles(mode, "list space roles")?;
-            let roles = admin(&client)?.space_roles(&space).await?;
-            let mut human = String::new();
-            for r in &roles {
-                let _ = writeln!(
-                    human,
-                    "{:<20} {}",
-                    r.name,
-                    r.description.clone().unwrap_or_default()
-                );
-            }
-            Ok(Output::new(
-                json!({
-                    "action": action,
-                    "space": space,
-                    "roles": roles.iter().map(|r| json!({
-                        "id": r.id, "name": r.name, "type": r.kind, "description": r.description,
-                    })).collect::<Vec<_>>(),
-                }),
-                human,
-            ))
-        }
+        AdminPermsCommand::Roles { .. } => list_roles(&scope).await,
         AdminPermsCommand::Grant {
-            ops, role, dry_run, ..
-        } => {
-            let who = parse_subject(subject)?;
-            if let Some(role) = role {
-                require_roles(mode, "assign a space role")?;
-                let roles = admin(&client)?.space_roles(&space).await?;
-                let found = roles
-                    .iter()
-                    .find(|r| r.id == *role || r.name.eq_ignore_ascii_case(role))
-                    .ok_or_else(|| {
-                        // A role the space does not have is not found (6), as
-                        // an unknown group or user is.
-                        ConfedError::refused(
-                            "unknown_role",
-                            ExitCode::NotFound,
-                            format!("{space} has no role {role}"),
-                            Some(format!(
-                                "the roles are: {}",
-                                roles
-                                    .iter()
-                                    .map(|r| r.name.as_str())
-                                    .collect::<Vec<_>>()
-                                    .join(", ")
-                            )),
-                        )
-                    })?;
-                let sentence = format!("give {who} the {} role in {space}", found.name);
-                if *dry_run {
-                    // What the real run is refused, the dry run is too.
-                    if matches!(who, Subject::Anonymous)
-                        && client.flavor() == confed_api::Flavor::Cloud
-                    {
-                        return Err(confed_api::ApiError::unsupported(
-                            client.flavor(),
-                            confed_cloud::ANONYMOUS_ROLE,
-                        )
-                        .into());
-                    }
-                    return Ok(planned(action, vec![sentence]));
-                }
-                admin(&client)?
-                    .set_space_role(&space, &who, Some(&found.id))
-                    .await
-                    .map_err(|e| match e {
-                        confed_api::ApiError::NotFound(_) => no_such_subject(&who, e),
-                        e => e.into(),
-                    })?;
-                return Ok(done(
-                    action,
-                    json!({ "space": space, "subject": subject, "role": found.name, "role_id": found.id }),
-                    format!("Gave {who} the {} role in {space}.\n", found.name),
-                ));
-            }
-            let operations = parse_operations(client.as_ref(), ops)?;
-            require_permissions(mode, "grant space permissions")?;
-            let listed = list_operations(&operations);
-            if *dry_run {
-                return Ok(planned(
-                    action,
-                    vec![format!("grant {who} {listed} in {space}")],
-                ));
-            }
-            // A subject the server cannot find is named, with its kind, as
-            // `perms copy --as` names it.
-            admin(&client)?
-                .grant_space_permissions(&space, &who, &operations)
-                .await
-                .map_err(|e| match e {
-                    confed_api::ApiError::NotFound(_) => no_such_subject(&who, e),
-                    e => e.into(),
-                })?;
-            let held = held_now(&client, &space, &who).await?;
-            Ok(done(
-                action,
-                json!({
-                    "space": space,
-                    "subject": subject,
-                    "operations": operations_json(&operations),
-                    "held": operations_json(&held),
-                }),
-                format!(
-                    "Granted {who} {listed} in {space}.\n{}",
-                    holds_line(&who, &space, &held)
-                ),
-            ))
+            role: Some(role),
+            dry_run,
+            ..
+        } => grant_role(&scope, subject, role, *dry_run).await,
+        AdminPermsCommand::Grant { ops, dry_run, .. } => {
+            grant_operations(&scope, subject, ops, *dry_run).await
         }
         AdminPermsCommand::Revoke {
-            ops, role, dry_run, ..
-        } => {
-            let who = parse_subject(subject)?;
-            if *role {
-                require_roles(mode, "take a space role away")?;
-                // A subject with no role has none to take away: said, and
-                // nothing is sent.
-                let holds = admin(&client)?
-                    .space_role_assignments(&space)
-                    .await?
-                    .iter()
-                    .any(|a| is_subject(&a.principal, &who) && !a.role_id.is_empty());
-                if !holds {
-                    return Ok(done(
-                        action,
-                        json!({ "space": space, "subject": subject, "role": Value::Null, "revoked": false }),
-                        format!("{who} has no role in {space}; nothing to take away.\n"),
-                    ));
-                }
-                if *dry_run {
-                    return Ok(planned(
-                        action,
-                        vec![format!("take {who}'s role in {space} away")],
-                    ));
-                }
-                if !confirmed(ctx, &format!("Take {who}'s role in {space} away?"))? {
-                    return Ok(cancelled(action));
-                }
-                admin(&client)?.set_space_role(&space, &who, None).await?;
-                return Ok(done(
-                    action,
-                    json!({ "space": space, "subject": subject, "role": Value::Null }),
-                    format!("Took {who}'s role in {space} away.\n"),
-                ));
-            }
-            let operations = parse_operations(client.as_ref(), ops)?;
-            require_permissions(mode, "revoke space permissions")?;
-            let listed = list_operations(&operations);
-            if *dry_run {
-                return Ok(planned(
-                    action,
-                    vec![format!("revoke {listed} from {who} in {space}")],
-                ));
-            }
-            if !confirmed(ctx, &format!("Revoke {listed} from {who} in {space}?"))? {
-                return Ok(cancelled(action));
-            }
-            admin(&client)?
-                .revoke_space_permissions(&space, &who, &operations)
-                .await?;
-            let held = held_now(&client, &space, &who).await?;
-            Ok(done(
-                action,
-                json!({
-                    "space": space,
-                    "subject": subject,
-                    "operations": operations_json(&operations),
-                    "held": operations_json(&held),
-                }),
-                format!(
-                    "Revoked {listed} from {who} in {space}.\n{}",
-                    holds_line(&who, &space, &held)
-                ),
-            ))
+            role: true,
+            dry_run,
+            ..
+        } => revoke_role(ctx, &scope, subject, *dry_run).await,
+        AdminPermsCommand::Revoke { ops, dry_run, .. } => {
+            revoke_operations(ctx, &scope, subject, ops, *dry_run).await
         }
-        AdminPermsCommand::Copy { .. } => unreachable!("handled before a space is resolved"),
+        AdminPermsCommand::Copy { .. } => {
+            unreachable!("copy names its two spaces itself and returned above")
+        }
     }
+}
+
+async fn list_perms(scope: &PermsScope<'_>, only: Option<&str>, compact: bool) -> Result<Output> {
+    let PermsScope {
+        action,
+        client,
+        mode,
+        space,
+    } = *scope;
+    let only = only.map(parse_subject).transpose()?;
+    let (mut permissions, mut assignments) = read_grants(admin(client)?, mode, space).await?;
+    let roles = if mode.assigns_roles() {
+        admin(client)?.space_roles(space).await?
+    } else {
+        Vec::new()
+    };
+    if let Some(subject) = &only {
+        permissions.retain(|p| is_subject(&p.principal, subject));
+        assignments.retain(|a| is_subject(&a.principal, subject));
+    }
+    let role_name = |id: &str| roles.iter().find(|r| r.id == id).map(|r| r.name.clone());
+    let held = holdings(&permissions, &assignments);
+
+    let mut human = String::new();
+    for h in &held {
+        let mut what = list_operations(&h.operations).replace(", ", " ");
+        if let Some(id) = &h.role {
+            let role = role_name(id).unwrap_or_else(|| id.clone());
+            let _ = write!(
+                what,
+                "{}role {role}",
+                if what.is_empty() { "" } else { "  " }
+            );
+        }
+        let _ = writeln!(human, "{:<32} {what}", subject_label(&h.principal));
+    }
+    match (held.is_empty(), &only) {
+        (true, Some(subject)) => {
+            let _ = writeln!(human, "Nothing is granted to {subject} in {space}.");
+        }
+        (true, None) => {
+            let _ = writeln!(human, "Nothing is granted in {space}.");
+        }
+        _ => {}
+    }
+
+    let mut result = json!({ "action": action, "space": space, "mode": mode.as_str() });
+    if let Some(subject) = &only {
+        result["subject"] = json!(subject_arg_of(subject));
+    }
+    if compact {
+        result["subjects"] = held
+            .iter()
+            .map(|h| holding_json(h, h.role.as_deref().and_then(role_name).as_deref()))
+            .collect();
+    } else {
+        result["permissions"] = permissions
+            .iter()
+            .map(|p| {
+                json!({
+                    "subject": principal_json(&p.principal),
+                    "operation": p.operation.to_string(),
+                    "id": p.id,
+                })
+            })
+            .collect();
+        result["assignments"] = assignments
+            .iter()
+            .map(|a| {
+                json!({
+                    "subject": principal_json(&a.principal),
+                    "role_id": a.role_id,
+                    "role": role_name(&a.role_id),
+                })
+            })
+            .collect();
+    }
+    Ok(Output::new(result, human))
+}
+
+async fn list_roles(scope: &PermsScope<'_>) -> Result<Output> {
+    let PermsScope {
+        action,
+        client,
+        mode,
+        space,
+    } = *scope;
+    require_roles(mode, "list space roles")?;
+    let roles = admin(client)?.space_roles(space).await?;
+    let mut human = String::new();
+    for r in &roles {
+        let _ = writeln!(
+            human,
+            "{:<20} {}",
+            r.name,
+            r.description.clone().unwrap_or_default()
+        );
+    }
+    Ok(Output::new(
+        json!({
+            "action": action,
+            "space": space,
+            "roles": roles.iter().map(|r| json!({
+                "id": r.id, "name": r.name, "type": r.kind, "description": r.description,
+            })).collect::<Vec<_>>(),
+        }),
+        human,
+    ))
+}
+
+async fn grant_role(
+    scope: &PermsScope<'_>,
+    subject: &str,
+    role: &str,
+    dry_run: bool,
+) -> Result<Output> {
+    let PermsScope {
+        action,
+        client,
+        mode,
+        space,
+    } = *scope;
+    let who = parse_subject(subject)?;
+    require_roles(mode, "assign a space role")?;
+    let roles = admin(client)?.space_roles(space).await?;
+    let found = roles
+        .iter()
+        .find(|r| r.id == role || r.name.eq_ignore_ascii_case(role))
+        .ok_or_else(|| {
+            // A role the space does not have is not found (6), as
+            // an unknown group or user is.
+            ConfedError::refused(
+                "unknown_role",
+                ExitCode::NotFound,
+                format!("{space} has no role {role}"),
+                Some(format!(
+                    "the roles are: {}",
+                    roles
+                        .iter()
+                        .map(|r| r.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )),
+            )
+        })?;
+    let sentence = format!("give {who} the {} role in {space}", found.name);
+    if dry_run {
+        // What the real run is refused, the dry run is too.
+        if matches!(who, Subject::Anonymous) && client.flavor() == confed_api::Flavor::Cloud {
+            return Err(confed_api::ApiError::unsupported(
+                client.flavor(),
+                confed_cloud::ANONYMOUS_ROLE,
+            )
+            .into());
+        }
+        return Ok(planned(action, &[sentence]));
+    }
+    admin(client)?
+        .set_space_role(space, &who, Some(&found.id))
+        .await
+        .map_err(|e| match e {
+            confed_api::ApiError::NotFound(_) => no_such_subject(&who, e),
+            e => e.into(),
+        })?;
+    Ok(done(
+        action,
+        json!({ "space": space, "subject": subject, "role": found.name, "role_id": found.id }),
+        format!("Gave {who} the {} role in {space}.\n", found.name),
+    ))
+}
+
+async fn grant_operations(
+    scope: &PermsScope<'_>,
+    subject: &str,
+    ops: &[String],
+    dry_run: bool,
+) -> Result<Output> {
+    let PermsScope {
+        action,
+        client,
+        mode,
+        space,
+    } = *scope;
+    let who = parse_subject(subject)?;
+    let operations = parse_operations(client.as_ref(), ops)?;
+    require_permissions(mode, "grant space permissions")?;
+    let listed = list_operations(&operations);
+    if dry_run {
+        return Ok(planned(
+            action,
+            &[format!("grant {who} {listed} in {space}")],
+        ));
+    }
+    // A subject the server cannot find is named, with its kind, as
+    // `perms copy --as` names it.
+    admin(client)?
+        .grant_space_permissions(space, &who, &operations)
+        .await
+        .map_err(|e| match e {
+            confed_api::ApiError::NotFound(_) => no_such_subject(&who, e),
+            e => e.into(),
+        })?;
+    let held = read_held(client, space, &who).await?;
+    Ok(done(
+        action,
+        json!({
+            "space": space,
+            "subject": subject,
+            "operations": operations_json(&operations),
+            "held": operations_json(&held),
+        }),
+        format!(
+            "Granted {who} {listed} in {space}.\n{}",
+            holds_line(&who, space, &held)
+        ),
+    ))
+}
+
+async fn revoke_role(
+    ctx: &Context,
+    scope: &PermsScope<'_>,
+    subject: &str,
+    dry_run: bool,
+) -> Result<Output> {
+    let PermsScope {
+        action,
+        client,
+        mode,
+        space,
+    } = *scope;
+    let who = parse_subject(subject)?;
+    require_roles(mode, "take a space role away")?;
+    // A subject with no role has none to take away: said, and
+    // nothing is sent.
+    let holds = admin(client)?
+        .space_role_assignments(space)
+        .await?
+        .iter()
+        .any(|a| is_subject(&a.principal, &who) && !a.role_id.is_empty());
+    if !holds {
+        return Ok(done(
+            action,
+            json!({ "space": space, "subject": subject, "role": Value::Null, "revoked": false }),
+            format!("{who} has no role in {space}; nothing to take away.\n"),
+        ));
+    }
+    if dry_run {
+        return Ok(planned(
+            action,
+            &[format!("take {who}'s role in {space} away")],
+        ));
+    }
+    if !confirmed(ctx, &format!("Take {who}'s role in {space} away?"))? {
+        return Ok(cancelled(action));
+    }
+    admin(client)?.set_space_role(space, &who, None).await?;
+    Ok(done(
+        action,
+        json!({ "space": space, "subject": subject, "role": Value::Null }),
+        format!("Took {who}'s role in {space} away.\n"),
+    ))
+}
+
+async fn revoke_operations(
+    ctx: &Context,
+    scope: &PermsScope<'_>,
+    subject: &str,
+    ops: &[String],
+    dry_run: bool,
+) -> Result<Output> {
+    let PermsScope {
+        action,
+        client,
+        mode,
+        space,
+    } = *scope;
+    let who = parse_subject(subject)?;
+    let operations = parse_operations(client.as_ref(), ops)?;
+    require_permissions(mode, "revoke space permissions")?;
+    let listed = list_operations(&operations);
+    if dry_run {
+        return Ok(planned(
+            action,
+            &[format!("revoke {listed} from {who} in {space}")],
+        ));
+    }
+    if !confirmed(ctx, &format!("Revoke {listed} from {who} in {space}?"))? {
+        return Ok(cancelled(action));
+    }
+    admin(client)?
+        .revoke_space_permissions(space, &who, &operations)
+        .await?;
+    let held = read_held(client, space, &who).await?;
+    Ok(done(
+        action,
+        json!({
+            "space": space,
+            "subject": subject,
+            "operations": operations_json(&operations),
+            "held": operations_json(&held),
+        }),
+        format!(
+            "Revoked {listed} from {who} in {space}.\n{}",
+            holds_line(&who, space, &held)
+        ),
+    ))
 }
 
 /// `perms copy`.
@@ -920,7 +1023,7 @@ async fn copy(
     let client = ctx.build_client()?;
     // Whoever --as names has to be there before anything is granted.
     if let Some(subject) = &grantee {
-        subject_exists(&client, subject).await?;
+        check_subject(&client, subject).await?;
     }
     let renames: Vec<(Subject, Subject)> = only.clone().zip(grantee.clone()).into_iter().collect();
     let request = CopyRequest {
@@ -1013,26 +1116,28 @@ impl PermsCopy {
 pub(crate) struct PermissionPlan {
     from: String,
     renames: Vec<(Subject, Subject)>,
-    /// Groups to make first: the name, the group whose members it gets, and
-    /// those members.
-    groups: Vec<(String, Option<String>, Vec<String>)>,
+    groups: Vec<NewGroup>,
     /// What the copy would grant in a space that grants nothing yet.
     preview: PermsCopy,
+}
+
+struct NewGroup {
+    name: String,
+    members_from: Option<String>,
+    users: Vec<String>,
 }
 
 impl PermissionPlan {
     /// One sentence per change, for a dry run.
     pub(crate) fn steps(&self) -> Vec<String> {
-        let groups = self
-            .groups
-            .iter()
-            .map(|(name, source, users)| match source {
-                Some(source) => format!(
-                    "create group {name} with the {} of {source}",
-                    crate::output::plural(users.len(), "member", "members")
-                ),
-                None => format!("create group {name}"),
-            });
+        let groups = self.groups.iter().map(|group| match &group.members_from {
+            Some(source) => format!(
+                "create group {} with the {} of {source}",
+                group.name,
+                crate::output::plural(group.users.len(), "member", "members")
+            ),
+            None => format!("create group {}", group.name),
+        });
         groups.chain(self.preview.planned.iter().cloned()).collect()
     }
 
@@ -1043,8 +1148,12 @@ impl PermissionPlan {
         result["groups_created"] = self
             .groups
             .iter()
-            .map(|(name, source, users)| {
-                json!({ "group": name, "members_from": source, "users": users })
+            .map(|group| {
+                json!({
+                    "group": group.name,
+                    "members_from": group.members_from,
+                    "users": group.users,
+                })
             })
             .collect();
         result
@@ -1107,7 +1216,7 @@ pub(crate) async fn plan_permissions(
                 )),
             ));
         }
-        match (subject_exists(client, new).await, new, old) {
+        match (check_subject(client, new).await, new, old) {
             (Ok(()), _, _) => {}
             (Err(e), Subject::Group(name), _) if e.kind() == Some("unknown_group") => {
                 if !create_groups {
@@ -1124,12 +1233,16 @@ pub(crate) async fn plan_permissions(
                 let (source, users) = match old {
                     Subject::Group(source) => (
                         Some(source.clone()),
-                        members_of(client, source, name).await?,
+                        read_members(client, source, name).await?,
                     ),
                     _ => (None, Vec::new()),
                 };
-                if !groups.iter().any(|(made, _, _)| made == name) {
-                    groups.push((name.clone(), source, users));
+                if !groups.iter().any(|made: &NewGroup| &made.name == name) {
+                    groups.push(NewGroup {
+                        name: name.clone(),
+                        members_from: source,
+                        users,
+                    });
                 }
             }
             (Err(e), _, _) => return Err(e),
@@ -1161,13 +1274,14 @@ pub(crate) async fn apply_permissions(
     let mut human = String::new();
     let mut failed = Vec::new();
     let mut made = Vec::new();
-    for (name, source, users) in &plan.groups {
+    for group in &plan.groups {
+        let name = &group.name;
         if let Err(e) = admin(client)?.create_group(name).await {
             failed.push(e.into());
             continue;
         }
-        let changed = change_members(client, name, users, true, Some(Vec::new())).await?;
-        let mut entry = json!({ "group": name, "members_from": source });
+        let changed = change_members(client, name, &group.users, true, Some(Vec::new())).await?;
+        let mut entry = json!({ "group": name, "members_from": group.members_from });
         changed.report(&mut entry, true);
         let _ = writeln!(human, "Created group {name}.");
         changed.describe(&mut human, name, true);
@@ -1195,22 +1309,33 @@ pub(crate) async fn apply_permissions(
     })
 }
 
+type Grants = (Vec<SpacePermission>, Vec<RoleAssignment>);
+
 /// Everything a space grants: its permissions, and on a site that assigns
 /// them its roles. Each is asked for only where the site's mode has it.
-async fn space_grants(
-    api: &dyn AdminClient,
-    mode: RoleMode,
-    space: &str,
-) -> Result<(Vec<SpacePermission>, Vec<RoleAssignment>)> {
-    let permissions = match mode.grants_permissions() {
-        true => api.space_permissions(space).await?,
-        false => Vec::new(),
+async fn read_grants(api: &dyn AdminClient, mode: RoleMode, space: &str) -> Result<Grants> {
+    let permissions = if mode.grants_permissions() {
+        api.space_permissions(space).await?
+    } else {
+        Vec::new()
     };
-    let assignments = match mode.assigns_roles() {
-        true => api.space_role_assignments(space).await?,
-        false => Vec::new(),
+    let assignments = if mode.assigns_roles() {
+        api.space_role_assignments(space).await?
+    } else {
+        Vec::new()
     };
     Ok((permissions, assignments))
+}
+
+/// One subject of the copy.
+struct CopyItem {
+    from: String,
+    to: Subject,
+    already: Vec<SpaceOperation>,
+    missing: Vec<SpaceOperation>,
+    /// The role held in the source, and whether the destination lacks it.
+    role: Option<(String, bool)>,
+    error: Option<ConfedError>,
 }
 
 /// Grant in `request.to` what subjects hold in `request.from`, leaving alone
@@ -1219,21 +1344,10 @@ pub(crate) async fn copy_permissions(
     client: &Arc<dyn ConfluenceClient>,
     request: &CopyRequest<'_>,
 ) -> Result<PermsCopy> {
-    /// One subject of the copy.
-    struct Item {
-        from: String,
-        to: Subject,
-        already: Vec<SpaceOperation>,
-        missing: Vec<SpaceOperation>,
-        /// The role held in the source, and whether the destination lacks it.
-        role: Option<(String, bool)>,
-        error: Option<ConfedError>,
-    }
-
     let api = admin(client)?;
     let (from, to) = (request.from, request.to);
     let mode = api.space_role_mode().await?;
-    let (permissions, assignments) = space_grants(api, mode, from).await?;
+    let (permissions, assignments) = read_grants(api, mode, from).await?;
     let mut source = holdings(&permissions, &assignments);
     if let Some(only) = request.only {
         source.retain(|h| is_subject(&h.principal, only));
@@ -1248,56 +1362,20 @@ pub(crate) async fn copy_permissions(
             ));
         }
     }
-    let before = match request.read_destination {
-        true => space_grants(api, mode, to).await?,
-        false => (Vec::new(), Vec::new()),
+    let before = if request.read_destination {
+        read_grants(api, mode, to).await?
+    } else {
+        (Vec::new(), Vec::new())
     };
 
-    let mut items = Vec::new();
-    let mut skipped = Vec::new();
-    for holding in &source {
-        let Some(subject) = subject_of(&holding.principal, client.flavor()) else {
-            let reason = match holding.principal.kind {
-                PrincipalKind::User => "the server no longer knows this user",
-                PrincipalKind::Group => "the server gives this group no name",
-                _ => "nothing can be granted to this kind of subject through the API",
-            };
-            skipped.push(json!({ "subject": subject_arg(&holding.principal), "reason": reason }));
-            continue;
-        };
-        let renamed = request
-            .renames
-            .iter()
-            .find(|(old, _)| is_subject(&holding.principal, old));
-        let to_subject = renamed.map(|(_, new)| new.clone()).unwrap_or(subject);
-        let held = operations_of(&before.0, &to_subject);
-        let (already, missing) = holding
-            .operations
-            .iter()
-            .cloned()
-            .partition(|op| held.contains(op));
-        let role = holding.role.clone().map(|id| {
-            let there = before
-                .1
-                .iter()
-                .any(|a| is_subject(&a.principal, &to_subject) && a.role_id == id);
-            (id, !there)
-        });
-        items.push(Item {
-            from: subject_arg(&holding.principal),
-            to: to_subject,
-            already,
-            missing,
-            role,
-            error: None,
-        });
-    }
+    let (mut items, skipped) = plan_items(&source, &before, request.renames, client.flavor());
 
     // A role is said by its name, as the browser shows it; its id is what
     // the request carries.
-    let roles = match items.iter().any(|i| i.role.is_some()) {
-        true => api.space_roles(from).await.unwrap_or_default(),
-        false => Vec::new(),
+    let roles = if items.iter().any(|i| i.role.is_some()) {
+        api.space_roles(from).await.unwrap_or_default()
+    } else {
+        Vec::new()
     };
     let role_name = |id: &str| {
         roles
@@ -1337,11 +1415,92 @@ pub(crate) async fn copy_permissions(
         }
     }
     // What it came to, read back: a dry run changed nothing to read.
-    let after = match request.dry_run {
-        true => None,
-        false => Some(space_grants(api, mode, to).await?),
+    let after = if request.dry_run {
+        None
+    } else {
+        Some(read_grants(api, mode, to).await?)
     };
 
+    let report = describe_copy(
+        request,
+        items,
+        &skipped,
+        after
+            .as_ref()
+            .map(|(permissions, _)| permissions.as_slice()),
+    );
+    Ok(PermsCopy {
+        from: from.to_string(),
+        to: to.to_string(),
+        mode,
+        copied: report.copied,
+        skipped,
+        planned,
+        human: report.human,
+        failed: report.failed,
+    })
+}
+
+fn plan_items(
+    source: &[Holding],
+    before: &Grants,
+    renames: &[(Subject, Subject)],
+    flavor: confed_api::Flavor,
+) -> (Vec<CopyItem>, Vec<Value>) {
+    let mut items = Vec::new();
+    let mut skipped = Vec::new();
+    for holding in source {
+        let Some(subject) = subject_of(&holding.principal, flavor) else {
+            let reason = match holding.principal.kind {
+                PrincipalKind::User => "the server no longer knows this user",
+                PrincipalKind::Group => "the server gives this group no name",
+                _ => "nothing can be granted to this kind of subject through the API",
+            };
+            skipped.push(json!({ "subject": subject_arg(&holding.principal), "reason": reason }));
+            continue;
+        };
+        let mapping = renames
+            .iter()
+            .find(|(old, _)| is_subject(&holding.principal, old));
+        let to_subject = mapping.map_or(subject, |(_, new)| new.clone());
+        let held = operations_of(&before.0, &to_subject);
+        let (already, missing) = holding
+            .operations
+            .iter()
+            .cloned()
+            .partition(|op| held.contains(op));
+        let role = holding.role.clone().map(|id| {
+            let there = before
+                .1
+                .iter()
+                .any(|a| is_subject(&a.principal, &to_subject) && a.role_id == id);
+            (id, !there)
+        });
+        items.push(CopyItem {
+            from: subject_arg(&holding.principal),
+            to: to_subject,
+            already,
+            missing,
+            role,
+            error: None,
+        });
+    }
+    (items, skipped)
+}
+
+struct CopyReport {
+    copied: Vec<Value>,
+    human: String,
+    failed: Vec<ConfedError>,
+}
+
+fn describe_copy(
+    request: &CopyRequest<'_>,
+    items: Vec<CopyItem>,
+    skipped: &[Value],
+    after: Option<&[SpacePermission]>,
+) -> CopyReport {
+    let (from, to) = (request.from, request.to);
     let mut human = String::new();
     let mut copied = Vec::new();
     let mut failed = Vec::new();
@@ -1357,9 +1516,10 @@ pub(crate) async fn copy_permissions(
             "granted": operations_json(&granted),
             "already_granted": operations_json(&item.already),
         });
-        let _ = match item.from == to_arg {
-            true => writeln!(human, "{to_arg}"),
-            false => writeln!(human, "{} → {to_arg}", item.from),
+        let _ = if item.from == to_arg {
+            writeln!(human, "{to_arg}")
+        } else {
+            writeln!(human, "{} → {to_arg}", item.from)
         };
         let verb = if request.dry_run {
             "would grant"
@@ -1382,7 +1542,7 @@ pub(crate) async fn copy_permissions(
             };
             let _ = writeln!(human, "  role {role}: {what}");
         }
-        if let Some((permissions, _)) = &after {
+        if let Some(permissions) = after {
             let held = operations_of(permissions, &item.to);
             entry["held"] = json!(operations_json(&held));
             let _ = writeln!(human, "  now holds: {}", list_operations(&held));
@@ -1396,20 +1556,15 @@ pub(crate) async fn copy_permissions(
     if copied.is_empty() {
         let _ = writeln!(human, "{from} grants nothing that can be copied.");
     }
-    for entry in &skipped {
+    for entry in skipped {
         let text = |key: &str| entry[key].as_str().unwrap_or_default().to_string();
         let _ = writeln!(human, "skipped {} ({})", text("subject"), text("reason"));
     }
-    Ok(PermsCopy {
-        from: from.to_string(),
-        to: to.to_string(),
-        mode,
+    CopyReport {
         copied,
-        skipped,
-        planned,
         human,
         failed,
-    })
+    }
 }
 
 /// How a listed principal is named to a client: a group by name, a user by
@@ -1454,11 +1609,11 @@ fn unknown_group(group: &str) -> ConfedError {
 }
 
 /// Refuse a subject the server does not know, before anything is granted to it.
-async fn subject_exists(client: &Arc<dyn ConfluenceClient>, subject: &Subject) -> Result<()> {
+async fn check_subject(client: &Arc<dyn ConfluenceClient>, subject: &Subject) -> Result<()> {
     let found = match subject {
         Subject::Anonymous => return Ok(()),
         Subject::Group(group) => admin(client)?.group_members(group, Some(1)).await.map(drop),
-        Subject::User(user) => user_known(client, user).await,
+        Subject::User(user) => check_user(client, user).await,
     };
     found.map_err(|e| no_such_subject(subject, e))
 }
@@ -1466,7 +1621,7 @@ async fn subject_exists(client: &Arc<dyn ConfluenceClient>, subject: &Subject) -
 /// The space a `perms` command is about: its `KEY:` target, else `--space`
 /// (or `CONFED_SPACE`), else the workspace's. Nothing is guessed: at an
 /// instance root, with every space to choose from, one must be named.
-fn perms_space(ctx: &Context, target: Option<&str>) -> Result<String> {
+fn resolve_space(ctx: &Context, target: Option<&str>) -> Result<String> {
     if let Some(target) = target {
         return space_target(target);
     }
@@ -1705,7 +1860,7 @@ fn is_subject(principal: &Principal, subject: &Subject) -> bool {
 
 /// The operations `subject` holds in `space`, read from the server: after a
 /// change, what the change came to.
-async fn held_now(
+async fn read_held(
     client: &Arc<dyn ConfluenceClient>,
     space: &str,
     subject: &Subject,
@@ -1729,9 +1884,10 @@ fn operations_of(permissions: &[SpacePermission], subject: &Subject) -> Vec<Spac
 }
 
 fn holds_line(who: &Subject, space: &str, held: &[SpaceOperation]) -> String {
-    match held.is_empty() {
-        true => format!("Nothing is held by {who} in {space} now.\n"),
-        false => format!("Now held by {who} in {space}: {}\n", list_operations(held)),
+    if held.is_empty() {
+        format!("Nothing is held by {who} in {space} now.\n")
+    } else {
+        format!("Now held by {who} in {space}: {}\n", list_operations(held))
     }
 }
 
@@ -1751,17 +1907,15 @@ fn holdings(permissions: &[SpacePermission], assignments: &[RoleAssignment]) -> 
                 && h.principal.id == principal.id
                 && (principal.id.is_some() || h.principal.name == principal.name)
         };
-        match held.iter().position(same) {
-            Some(at) => &mut held[at],
-            None => {
-                held.push(Holding {
-                    principal: principal.clone(),
-                    operations: Vec::new(),
-                    role: None,
-                });
-                held.last_mut().expect("pushed above")
-            }
-        }
+        let at = held.iter().position(same).unwrap_or_else(|| {
+            held.push(Holding {
+                principal: principal.clone(),
+                operations: Vec::new(),
+                role: None,
+            });
+            held.len() - 1
+        });
+        &mut held[at]
     }
     let mut held = Vec::new();
     for permission in permissions {
@@ -1777,7 +1931,7 @@ fn holdings(permissions: &[SpacePermission], assignments: &[RoleAssignment]) -> 
 }
 
 /// One subject of `perms list --compact`.
-fn holding_json(holding: &Holding, role: Option<String>) -> Value {
+fn holding_json(holding: &Holding, role: Option<&str>) -> Value {
     let principal = &holding.principal;
     let mut entry = json!({
         "subject": subject_arg(principal),
@@ -1806,9 +1960,9 @@ fn confirmed(ctx: &Context, question: &str) -> Result<bool> {
     crate::prompt::confirm(question, false)
 }
 
-fn planned(action: &str, steps: Vec<String>) -> Output {
+fn planned(action: &str, steps: &[String]) -> Output {
     let mut human = String::from("Would:\n");
-    for step in &steps {
+    for step in steps {
         let _ = writeln!(human, "  {step}");
     }
     human.push_str("Nothing was sent (--dry-run).\n");
