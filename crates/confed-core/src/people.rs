@@ -6,11 +6,9 @@ use std::collections::HashMap;
 
 /// The display names of the authors in `ids`, as far as they can be told.
 ///
-/// Cloud identifies an author by account id (`557058:…`), which says nothing
-/// to a reader. Each distinct id is looked up once — in the people the
-/// workspace already knows, else on the server — and one nobody can name is
-/// left out, so the caller shows the id. Data Center authors are already
-/// names.
+/// Use it before showing Cloud authors, which come as account ids (`557058:…`). An
+/// id nobody can name is left out, so the caller shows the id. On Data Center the
+/// map is always empty: authors there are already names.
 pub async fn author_names(
     client: &dyn ConfluenceClient,
     ws: Option<&Workspace>,
@@ -47,8 +45,6 @@ mod tests {
     use super::*;
     use confed_api::MockClient;
 
-    /// Cloud account ids are named; an id nobody knows is left as it is,
-    /// and Data Center names are names already.
     #[tokio::test]
     async fn cloud_authors_are_named() {
         let cloud = MockClient::new(Flavor::Cloud);

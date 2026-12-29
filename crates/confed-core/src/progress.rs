@@ -1,12 +1,10 @@
 //! Progress reporting for the long-running commands.
 //!
-//! The sync engine reports what it is doing through [`Progress`]; deciding
-//! whether any of it is *shown* belongs to the caller. That keeps the engine
-//! usable from the CLI, the TUI and tests without any of them inheriting a
-//! terminal assumption.
+//! The sync engine reports what it is doing through [`Progress`]; whether any of it
+//! is shown is the caller's choice.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// Receives progress events from a long-running operation.
 ///
@@ -34,9 +32,11 @@ impl Progress for NoProgress {
     fn finish(&self) {}
 }
 
-/// A shared handle, so the engine can hold one without caring which kind it is.
+/// A shared handle to whatever receives the progress of an operation.
 pub type ProgressRef = Arc<dyn Progress>;
 
+/// A handle that discards every event: the choice when nobody is watching.
+#[must_use]
 pub fn none() -> ProgressRef {
     Arc::new(NoProgress)
 }
@@ -50,22 +50,34 @@ pub struct RecordingProgress {
 }
 
 impl RecordingProgress {
+    /// A recorder that has seen nothing yet.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Every stage begun, in order, with its total when one was given.
     pub fn stages(&self) -> Vec<(String, Option<usize>)> {
-        self.stages.lock().expect("progress poisoned").clone()
+        self.stages
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
+    /// [`Self::stages`] without the totals.
     pub fn stage_names(&self) -> Vec<String> {
         self.stages().into_iter().map(|(name, _)| name).collect()
     }
 
+    /// Every item finished, in order, whichever stage it was in.
     pub fn items(&self) -> Vec<String> {
-        self.items.lock().expect("progress poisoned").clone()
+        self.items
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
+    /// How many times [`Progress::finish`] was called.
     pub fn finish_count(&self) -> usize {
         self.finishes.load(Ordering::SeqCst)
     }
@@ -75,14 +87,14 @@ impl Progress for RecordingProgress {
     fn stage(&self, name: &str, total: Option<usize>) {
         self.stages
             .lock()
-            .expect("progress poisoned")
+            .unwrap_or_else(PoisonError::into_inner)
             .push((name.to_string(), total));
     }
 
     fn item(&self, detail: &str) {
         self.items
             .lock()
-            .expect("progress poisoned")
+            .unwrap_or_else(PoisonError::into_inner)
             .push(detail.to_string());
     }
 
