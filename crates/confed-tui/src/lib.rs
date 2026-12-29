@@ -1,12 +1,8 @@
-//! `confed tui` — the interactive layer.
-//!
-//! Nothing here implements sync behaviour: the TUI drives the same
-//! [`SyncEngine`](confed_core::sync::SyncEngine) calls and the same resolution
-//! helper the headless commands use, and renders what they return. Anything the
-//! TUI can do, a script can do without it.
+//! The interactive terminal views of confed.
 //!
 //! [`run`] is `confed tui`; [`pick_page`] is the page picker a command opens
-//! when it needs the user to choose a page.
+//! when it needs the user to choose a page. Everything they do is also a
+//! command, so a script never needs them.
 
 mod app;
 mod conflict;
@@ -21,27 +17,32 @@ use confed_cli::context::Context;
 use confed_cli::output::Output;
 use confed_core::error::{ConfedError, Result};
 use confed_core::workspace::Workspace;
-use crossterm::event::{self, Event, KeyEventKind};
+use crossterm::event::{self, Event, KeyEvent, KeyEventKind};
 use serde_json::json;
 use std::io::IsTerminal;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// How long the loop waits for a key before redrawing. Fast enough for a
-/// spinner, slow enough to stay at zero CPU while nothing happens.
 const TICK: Duration = Duration::from_millis(100);
 
+/// Open the workspace of `ctx` in the terminal UI and return when the user quits.
+///
+/// Without a stored session it opens offline: browsing, diffing and resolving
+/// still work. The output names the space and nothing else.
+///
+/// # Errors
+///
+/// A usage error when stdin or stdout is not a terminal, the "run confed init"
+/// error outside a workspace, and an I/O or state error when the workspace, the
+/// async runtime or the terminal cannot be used.
 pub fn run(mut ctx: Context) -> Result<Output> {
     require_terminal(
         "`confed tui`",
         "run it from a terminal; every action it offers is also a command \
          (status, diff, pull, push, resolve)",
     )?;
-    ctx.workspace()?; // fail early with "run confed init" rather than on a blank screen
-
-    // Credentials are resolved out here: the OS keyring blocks, and the TUI must
-    // not stall its own event loop on it. A workspace with no session still
-    // opens — browsing, diffing and resolving are entirely offline.
+    // Whatever can fail or block comes before the screen is taken over (ADR-0021#d163)
+    ctx.workspace()?;
     let (client, engine) = match connect(&mut ctx) {
         Ok(pair) => pair,
         Err(e) => {
@@ -61,7 +62,6 @@ pub fn run(mut ctx: Context) -> Result<Output> {
     let (mut guard, mut terminal) = term::TerminalGuard::enter()?;
     let outcome = event_loop(&mut terminal, &mut app);
     guard.restore();
-    // Let an in-flight operation stop cleanly before the runtime goes away.
     app.shutdown();
     runtime.shutdown_timeout(Duration::from_millis(500));
     outcome?;
@@ -74,6 +74,11 @@ pub fn run(mut ctx: Context) -> Result<Output> {
 /// page's id, or `None` when the user backs out.
 ///
 /// It reads the workspace only, so it offers the pages the last fetch saw.
+///
+/// # Errors
+///
+/// A usage error when stdin or stdout is not a terminal, and an I/O or state
+/// error when the workspace cannot be read or the terminal cannot be used.
 pub fn pick_page(ws: &Workspace, current: Option<&str>) -> Result<Option<String>> {
     require_terminal(
         "choosing a page from a list",
@@ -87,7 +92,6 @@ pub fn pick_page(ws: &Workspace, current: Option<&str>) -> Result<Option<String>
     outcome
 }
 
-/// Nothing runs in the background here, so the loop simply waits for a key.
 fn picker_loop(
     terminal: &mut term::Tui,
     picker: &mut picker::Picker<'_>,
@@ -97,9 +101,8 @@ fn picker_loop(
             .draw(|frame| picker::draw(frame, picker))
             .map_err(|e| ConfedError::io("drawing the screen", e))?;
 
-        match event::read().map_err(|e| ConfedError::io("reading input", e))? {
-            Event::Key(key) if key.kind == KeyEventKind::Press => picker.on_key(key),
-            _ => {}
+        if let Some(key) = read_key()? {
+            picker.on_key(key);
         }
         match picker.outcome.take() {
             Some(picker::Outcome::Chosen(page_id)) => return Ok(Some(page_id)),
@@ -114,9 +117,8 @@ type Connection = (
     Option<Arc<confed_core::sync::SyncEngine>>,
 );
 
-/// Build a client only when this workspace has a stored session, so the TUI
-/// never opens with a token prompt.
 fn connect(ctx: &mut Context) -> Result<Connection> {
+    // With no session the client would ask for a token (ADR-0021#d163)
     if ctx.session()?.is_none() {
         return Ok((None, None));
     }
@@ -133,10 +135,8 @@ fn event_loop(terminal: &mut term::Tui, app: &mut App) -> Result<()> {
             .map_err(|e| ConfedError::io("drawing the screen", e))?;
 
         if event::poll(TICK).map_err(|e| ConfedError::io("polling for input", e))? {
-            match event::read().map_err(|e| ConfedError::io("reading input", e))? {
-                // Windows reports both press and release; only act on press.
-                Event::Key(key) if key.kind == KeyEventKind::Press => app.on_key(key),
-                _ => {}
+            if let Some(key) = read_key()? {
+                app.on_key(key);
             }
         }
         app.poll_jobs();
@@ -144,8 +144,15 @@ fn event_loop(terminal: &mut term::Tui, app: &mut App) -> Result<()> {
     Ok(())
 }
 
-/// The interactive views are the one thing that cannot fall back to plain
-/// output. `hint` says what to do instead.
+fn read_key() -> Result<Option<KeyEvent>> {
+    let event = event::read().map_err(|e| ConfedError::io("reading input", e))?;
+    Ok(match event {
+        // Windows reports the release of a key as well as the press (SPEC-0005#s23)
+        Event::Key(key) if key.kind == KeyEventKind::Press => Some(key),
+        _ => None,
+    })
+}
+
 fn require_terminal(what: &str, hint: &str) -> Result<()> {
     if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
         return Ok(());
@@ -163,7 +170,6 @@ mod tests {
 
     #[test]
     fn without_a_terminal_the_tui_exits_with_the_usage_code() {
-        // The test harness never has a TTY on stdin, so this is the real path.
         let error = require_terminal("`confed tui`", "use `confed resolve` instead")
             .expect_err("no terminal in a test process");
         assert_eq!(error.exit_code(), ExitCode::Usage);

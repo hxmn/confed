@@ -1,10 +1,3 @@
-//! The page tree: a hierarchy derived from a worktree scan plus the state DB.
-//!
-//! `worktree::scan` reports one flat status per page; parent links and sibling
-//! order live in the state DB (base records, or the last fetched remote state for
-//! pages that were never materialized). Building the tree is a pure function of
-//! those three inputs so it can be tested without a workspace.
-
 use confed_core::state::{PageRecord, RemotePage};
 use confed_core::worktree::{PageState, Scan};
 use std::collections::HashMap;
@@ -22,7 +15,7 @@ pub struct Node {
 }
 
 impl Node {
-    /// What the tree shows when a page has no file yet.
+    /// What the tree calls the page: its title, or its path when it has none.
     pub fn label(&self) -> &str {
         if self.title.is_empty() {
             &self.path
@@ -35,8 +28,7 @@ impl Node {
         self.title.to_lowercase().contains(needle) || self.path.to_lowercase().contains(needle)
     }
 
-    /// Whether the title holds every one of `words`, which are lowercase.
-    fn title_has(&self, words: &[String]) -> bool {
+    fn title_has_all(&self, words: &[String]) -> bool {
         let title = self.label().to_lowercase();
         words.iter().all(|word| title.contains(word))
     }
@@ -56,6 +48,8 @@ pub struct Row {
 }
 
 impl Tree {
+    /// The hierarchy of the scanned pages. A new file sits under the page whose
+    /// folder it is in, and a page whose parent was never pulled at the top.
     pub fn build(scan: &Scan, base: &[PageRecord], remote: &[RemotePage]) -> Self {
         let base_by_id: HashMap<&str, &PageRecord> =
             base.iter().map(|r| (r.page_id.as_str(), r)).collect();
@@ -65,7 +59,6 @@ impl Tree {
         let mut nodes: Vec<Node> = Vec::with_capacity(scan.pages.len());
         let mut by_id: HashMap<String, usize> = HashMap::new();
         let mut by_path: HashMap<String, usize> = HashMap::new();
-        // Parent as recorded by confed, resolved to an index in a second pass.
         let mut parent_ids: Vec<Option<String>> = Vec::with_capacity(scan.pages.len());
 
         for page in &scan.pages {
@@ -108,25 +101,20 @@ impl Tree {
         for index in 0..nodes.len() {
             let parent = match &parent_ids[index] {
                 Some(id) => by_id.get(id.as_str()).copied(),
-                // A page confed has no record of (a brand new file) is placed by
-                // its path: `Handbook/Onboarding.md` sits under `Handbook.md`.
-                None => parent_by_path(&nodes[index].path).and_then(|p| by_path.get(&p).copied()),
+                None => parent_path(&nodes[index].path).and_then(|p| by_path.get(&p).copied()),
             };
             match parent {
                 Some(parent) if parent != index => nodes[parent].children.push(index),
-                // An unknown parent means the parent was not pulled: show it at
-                // the top level rather than hiding the page.
                 _ => roots.push(index),
             }
         }
 
         let mut tree = Self { nodes, roots };
-        tree.sort();
+        tree.sort_siblings();
         tree
     }
 
-    /// Confluence order: explicit position first, then title, then path.
-    fn sort(&mut self) {
+    fn sort_siblings(&mut self) {
         fn key(node: &Node) -> (i64, String, String) {
             (
                 node.position.unwrap_or(i64::MAX),
@@ -145,10 +133,8 @@ impl Tree {
         }
     }
 
-    /// The visible rows, honoring collapse state and the search filter.
-    ///
-    /// While a filter is active, collapse state is ignored: a match deep in the
-    /// tree is useless if its ancestors are folded.
+    /// The visible rows. A `filter` lists the pages whose title or path holds it
+    /// and their ancestors, collapsed or not.
     pub fn rows(&self, filter: &str) -> Vec<Row> {
         let needle = filter.trim().to_lowercase();
         let mut rows = Vec::new();
@@ -179,9 +165,7 @@ impl Tree {
     }
 
     /// Pages whose title holds every word of `query`, in tree order.
-    ///
-    /// Unlike [`rows`](Self::rows) this is a flat list with no ancestors: it is
-    /// a set of answers to choose from, so every row has to be one.
+    /// A flat list: unlike in [`rows`](Self::rows), every row is a match.
     pub fn search_titles(&self, query: &str) -> Vec<Row> {
         let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
         let mut rows = Vec::new();
@@ -192,7 +176,7 @@ impl Tree {
     }
 
     fn collect_titles(&self, index: usize, words: &[String], rows: &mut Vec<Row>) {
-        if self.nodes[index].title_has(words) {
+        if self.nodes[index].title_has_all(words) {
             rows.push(Row {
                 node: index,
                 depth: 0,
@@ -217,7 +201,7 @@ impl Tree {
         }
     }
 
-    /// Restore collapse state across a refresh, keyed by page id then path.
+    /// Collapse the pages that were collapsed in `previous`, the tree this one replaces.
     pub fn carry_over(&mut self, previous: &Tree) {
         let mut collapsed: Vec<&str> = Vec::new();
         for node in &previous.nodes {
@@ -234,8 +218,7 @@ impl Tree {
     }
 }
 
-/// `Handbook/Onboarding.md` → `Handbook.md`.
-fn parent_by_path(path: &str) -> Option<String> {
+fn parent_path(path: &str) -> Option<String> {
     let (dir, _) = path.rsplit_once('/')?;
     Some(format!("{dir}.md"))
 }
@@ -297,7 +280,6 @@ pub(crate) mod fixtures {
         }
     }
 
-    /// A file that has never been pushed: no page id at all.
     pub fn draft(path: &str, title: &str) -> PageStatus {
         PageStatus {
             page_id: None,
@@ -312,7 +294,6 @@ pub(crate) mod fixtures {
         }
     }
 
-    /// A three-level space: Handbook → Onboarding → Week One, plus a sibling.
     pub fn sample() -> (Scan, Vec<PageRecord>) {
         let scan = scan_of(vec![
             status("1", "Handbook.md", "Handbook", PageState::Unchanged),
@@ -379,7 +360,6 @@ mod tests {
         ]);
         let records = vec![
             record("1", "Root.md", None, None),
-            // Zulu is pinned first on the server, so it wins over alphabetical.
             record("2", "Root/Zulu.md", Some("1"), Some(0)),
             record("3", "Root/Alpha.md", Some("1"), None),
             record("4", "Root/Mike.md", Some("1"), None),
@@ -407,7 +387,7 @@ mod tests {
             labels(&tree, "week"),
             ["Handbook", "  Onboarding", "    Week One"]
         );
-        assert!(tree.rows("nothing here").is_empty());
+        assert_eq!(tree.rows("nothing here"), []);
     }
 
     #[test]
@@ -416,8 +396,6 @@ mod tests {
         let mut tree = Tree::build(&scan, &records, &[]);
         tree.set_all_expanded(false);
 
-        // No ancestors, and no match on the path: `Handbook/Onboarding.md` is
-        // not a page called "handbook".
         assert_eq!(
             labels(&tree, "book"),
             ["Handbook", "  Onboarding", "    Week One", "Runbook"]

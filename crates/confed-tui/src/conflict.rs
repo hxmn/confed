@@ -1,9 +1,3 @@
-//! The three-pane conflict resolver.
-//!
-//! The marker parsing lives in `commands::resolve`, shared with the headless
-//! `confed resolve`; this module only tracks which side the user picked for each
-//! hunk and renders the file back out.
-
 use confed_core::resolve::{ConflictHunk, Segment};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,15 +18,14 @@ impl Choice {
     }
 }
 
-/// One page being resolved.
+/// One page being resolved: the side picked for each of its conflicts so far.
 pub struct Resolver {
     pub page_id: String,
     pub path: String,
     /// The file as it was read, so an unchanged resolution writes nothing.
     pub original: String,
     segments: Vec<Segment>,
-    /// Indices into `segments` that are conflicts, and the choice for each.
-    hunks: Vec<usize>,
+    hunks: Vec<ConflictHunk>,
     choices: Vec<Choice>,
     pub current: usize,
     pub scroll: u16,
@@ -42,11 +35,12 @@ impl Resolver {
     /// `None` when the file has no conflict markers left.
     pub fn new(page_id: &str, path: &str, content: &str) -> Option<Self> {
         let segments = confed_core::resolve::split_conflicts(content);
-        let hunks: Vec<usize> = segments
+        let hunks: Vec<ConflictHunk> = segments
             .iter()
-            .enumerate()
-            .filter(|(_, s)| matches!(s, Segment::Conflict(_)))
-            .map(|(i, _)| i)
+            .filter_map(|segment| match segment {
+                Segment::Conflict(hunk) => Some(hunk.clone()),
+                Segment::Text(_) => None,
+            })
             .collect();
         if hunks.is_empty() {
             return None;
@@ -70,10 +64,7 @@ impl Resolver {
     }
 
     pub fn hunk(&self) -> &ConflictHunk {
-        match &self.segments[self.hunks[self.current]] {
-            Segment::Conflict(hunk) => hunk,
-            Segment::Text(_) => unreachable!("hunks only ever index conflicts"),
-        }
+        &self.hunks[self.current]
     }
 
     pub fn choice(&self) -> Choice {
@@ -122,9 +113,7 @@ impl Resolver {
     }
 
     /// The file with every resolved hunk collapsed to the chosen side.
-    ///
-    /// Unresolved hunks keep their markers, so writing the file out and running
-    /// `confed resolve` afterwards reports exactly the same thing.
+    /// Unresolved hunks keep their markers.
     pub fn render(&self) -> String {
         let mut out = String::with_capacity(self.original.len());
         let mut hunk_number = 0;
@@ -135,7 +124,7 @@ impl Resolver {
                     match self.choices[hunk_number] {
                         Choice::Ours => out.push_str(&hunk.ours),
                         Choice::Theirs => out.push_str(&hunk.theirs),
-                        Choice::Unresolved => out.push_str(&markers(hunk)),
+                        Choice::Unresolved => out.push_str(&conflict_block(hunk)),
                     }
                     hunk_number += 1;
                 }
@@ -145,8 +134,7 @@ impl Resolver {
     }
 }
 
-/// Re-emit a conflict block in confed's marker style.
-fn markers(hunk: &ConflictHunk) -> String {
+fn conflict_block(hunk: &ConflictHunk) -> String {
     let label = if hunk.label.is_empty() {
         "remote"
     } else {
@@ -158,7 +146,7 @@ fn markers(hunk: &ConflictHunk) -> String {
     )
 }
 
-/// Split a side into display lines, keeping empty sides visible.
+/// The display lines of one side; an empty side reads `(empty)`.
 pub fn side_lines(text: &str) -> Vec<String> {
     if text.is_empty() {
         return vec!["(empty)".to_string()];

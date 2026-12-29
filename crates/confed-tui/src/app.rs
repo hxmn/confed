@@ -1,10 +1,3 @@
-//! Application state and key handling.
-//!
-//! Everything here is synchronous and testable: keys go in, state changes come
-//! out. The only asynchronous part is [`Job`], which hands the workspace to the
-//! tokio runtime for the duration of a fetch/pull/push and takes it back when the
-//! operation finishes — so a slow server never blocks the event loop.
-
 use crate::conflict::{Choice, Resolver};
 use crate::pane::{self, DiffSide, Line as PaneLine, LineKind};
 use crate::tree::{Row, Tree};
@@ -37,12 +30,8 @@ pub enum View {
     Diff,
 }
 
-/// A long operation running on the tokio runtime.
-///
-/// The sync engine's futures are not `Send` — they borrow the SQLite connection
-/// across awaits — so a job runs on its own thread that drives the runtime
-/// through a handle, rather than as a spawned task. Cancellation is a `select!`
-/// against a oneshot: the workspace always comes back, cancelled or not.
+/// A fetch, pull or push in progress. It holds the workspace until it ends,
+/// cancelled or not.
 pub struct Job {
     pub label: &'static str,
     pub started: Instant,
@@ -62,6 +51,7 @@ enum Work {
     Push(Box<PushOptions>),
 }
 
+/// Everything `confed tui` shows, and what its keys change.
 pub struct App {
     pub space: String,
     pub tree: Tree,
@@ -75,15 +65,14 @@ pub struct App {
     pub scroll: u16,
     pub status: String,
     pub plan: Option<PushPlan>,
-    /// How far the push plan is scrolled: a long plan must not hide the
-    /// line that says how to confirm it.
+    /// How many lines the push plan is scrolled down.
     pub plan_scroll: u16,
     pub resolver: Option<Resolver>,
     pub job: Option<Job>,
     pub should_quit: bool,
     /// Ticks since start, for the spinner.
-    pub frames: u64,
-    /// Height of the content pane, so PageUp/PageDown can move a screenful.
+    pub frames: usize,
+    /// Lines the content pane last had room for: how far a page key scrolls.
     pub page_height: u16,
 
     root: PathBuf,
@@ -94,6 +83,8 @@ pub struct App {
 }
 
 impl App {
+    /// The UI over `ws`. Without `engine` and `runtime` it is offline: fetch, pull
+    /// and push only explain that there are no credentials.
     pub fn new(
         ws: Workspace,
         engine: Option<Arc<SyncEngine>>,
@@ -193,7 +184,7 @@ impl App {
         }
     }
 
-    /// Counts for the header: how much is waiting to move in each direction.
+    /// How many pages have work to push, work to pull, and conflicts, in that order.
     pub fn counts(&self) -> (usize, usize, usize) {
         let mut outgoing = 0;
         let mut incoming = 0;
@@ -212,6 +203,7 @@ impl App {
         (outgoing, incoming, conflicted)
     }
 
+    /// Show the selected page in the content pane, from its first line.
     pub fn refresh_content(&mut self) {
         self.scroll = 0;
         let (Some(ws), Some(node)) = (self.ws.as_ref(), self.selected_node()) else {
@@ -229,10 +221,7 @@ impl App {
         };
     }
 
-    // ---- keys -------------------------------------------------------------
-
     pub fn on_key(&mut self, key: KeyEvent) {
-        // Ctrl-C always wins, whatever mode we are in.
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             self.should_quit = true;
             return;
@@ -261,12 +250,10 @@ impl App {
                 }
             }
             KeyCode::Char('?') => self.mode = Mode::Help,
-            KeyCode::Char('j') | KeyCode::Down => self.move_cursor(1),
-            KeyCode::Char('k') | KeyCode::Up => self.move_cursor(-1),
-            KeyCode::Home => self.set_cursor(0),
-            KeyCode::End => self.set_cursor(isize::MAX),
-            KeyCode::Char('g') => self.set_cursor(0),
-            KeyCode::Char('G') => self.set_cursor(isize::MAX),
+            KeyCode::Char('j') | KeyCode::Down => self.set_cursor(self.cursor.saturating_add(1)),
+            KeyCode::Char('k') | KeyCode::Up => self.set_cursor(self.cursor.saturating_sub(1)),
+            KeyCode::Char('g') | KeyCode::Home => self.set_cursor(0),
+            KeyCode::Char('G') | KeyCode::End => self.set_cursor(usize::MAX),
             KeyCode::Enter | KeyCode::Char(' ') => self.toggle_expand(),
             KeyCode::Right | KeyCode::Char('l') => self.set_expanded(true),
             KeyCode::Left | KeyCode::Char('h') => self.set_expanded(false),
@@ -293,8 +280,8 @@ impl App {
                 self.view = View::Diff;
                 self.refresh_content();
             }
-            KeyCode::PageDown => self.scroll_content(self.page_height as i32),
-            KeyCode::PageUp => self.scroll_content(-(self.page_height as i32)),
+            KeyCode::PageDown => self.scroll_to(self.scroll.saturating_add(self.page_height)),
+            KeyCode::PageUp => self.scroll_to(self.scroll.saturating_sub(self.page_height)),
             KeyCode::Char('n') => self.jump_hunk(true),
             KeyCode::Char('N') => self.jump_hunk(false),
             KeyCode::Char('R') => self.status = self.reload_status(),
@@ -344,7 +331,7 @@ impl App {
             }
             KeyCode::PageDown => self.plan_scroll = self.plan_scroll.saturating_add(10),
             KeyCode::PageUp => self.plan_scroll = self.plan_scroll.saturating_sub(10),
-            KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('q') => {
+            KeyCode::Esc | KeyCode::Char('n' | 'q') => {
                 self.plan = None;
                 self.mode = Mode::Browse;
                 self.status = "Push cancelled.".into();
@@ -364,8 +351,8 @@ impl App {
                 self.mode = Mode::Browse;
                 self.status = "Left the resolver; nothing was written.".into();
             }
-            KeyCode::Char('u') | KeyCode::Char('1') => resolver.choose(Choice::Ours),
-            KeyCode::Char('t') | KeyCode::Char('2') => resolver.choose(Choice::Theirs),
+            KeyCode::Char('u' | '1') => resolver.choose(Choice::Ours),
+            KeyCode::Char('t' | '2') => resolver.choose(Choice::Theirs),
             KeyCode::Char('U') => resolver.choose_all(Choice::Ours),
             KeyCode::Char('T') => resolver.choose_all(Choice::Theirs),
             KeyCode::Char('n') | KeyCode::Tab => resolver.next(),
@@ -380,32 +367,26 @@ impl App {
         }
     }
 
-    fn move_cursor(&mut self, delta: isize) {
-        self.set_cursor(self.cursor as isize + delta);
-    }
-
-    fn set_cursor(&mut self, target: isize) {
-        let len = self.rows().len() as isize;
-        if len == 0 {
+    fn set_cursor(&mut self, target: usize) {
+        let Some(last) = self.rows().len().checked_sub(1) else {
             return;
-        }
-        self.cursor = target.clamp(0, len - 1) as usize;
+        };
+        self.cursor = target.min(last);
         self.refresh_content();
     }
 
-    fn scroll_content(&mut self, delta: i32) {
-        let max = self.content.len().saturating_sub(1) as i32;
-        self.scroll = (self.scroll as i32 + delta).clamp(0, max.max(0)) as u16;
+    fn scroll_to(&mut self, target: u16) {
+        let last = self.content.len().saturating_sub(1);
+        self.scroll = target.min(u16::try_from(last).unwrap_or(u16::MAX));
     }
 
-    /// Scroll to the next `@@` header, wrapping at the end of the diff.
     fn jump_hunk(&mut self, forward: bool) {
         let headers: Vec<u16> = self
             .content
             .iter()
             .enumerate()
             .filter(|(_, line)| line.kind == LineKind::Hunk)
-            .map(|(index, _)| index as u16)
+            .filter_map(|(index, _)| u16::try_from(index).ok())
             .collect();
         let (Some(&first), Some(&last)) = (headers.first(), headers.last()) else {
             self.status = "No hunks here — press d for the diff.".into();
@@ -454,8 +435,6 @@ impl App {
         }
     }
 
-    // ---- actions ----------------------------------------------------------
-
     fn open_in_browser(&mut self) {
         let Some(node) = self.selected_node() else {
             return;
@@ -466,7 +445,6 @@ impl App {
         };
         let url = match (&self.client, self.ws.as_ref()) {
             (Some(client), _) => client.page_url(&confed_api::PageId::new(&page_id), &self.space),
-            // Without credentials confed still knows where the site lives.
             (None, Some(ws)) => {
                 let base = ws.base_url().ok().flatten().unwrap_or_default();
                 format!("{base}/spaces/{}/pages/{page_id}", self.space)
@@ -521,7 +499,7 @@ impl App {
             );
             return;
         }
-        let resolved = resolver.render();
+        let content = resolver.render();
         let (page_id, path, original) = (
             resolver.page_id.clone(),
             resolver.path.clone(),
@@ -541,7 +519,7 @@ impl App {
             }
         };
 
-        match confed_core::resolve::finish_resolution(ws, &record, &original, &resolved) {
+        match confed_core::resolve::finish_resolution(ws, &record, &original, &content) {
             Ok(markers) if markers.is_empty() => {
                 self.resolver = None;
                 self.mode = Mode::Browse;
@@ -576,9 +554,8 @@ impl App {
         }
     }
 
-    /// Push is scoped to the selected page when one is highlighted; that keeps
-    /// an accidental keypress from uploading the whole space.
     fn push_options(&self) -> PushOptions {
+        // The selected page alone, so a stray key cannot upload the space (ADR-0021#d169)
         let scope = self
             .selected_node()
             .filter(|node| !node.path.is_empty() && node.state != PageState::RemoteNew)
@@ -616,11 +593,9 @@ impl App {
         self.spawn("pull", Work::Pull(Box::new(options)));
     }
 
-    // ---- the async side ---------------------------------------------------
-
     fn spawn(&mut self, label: &'static str, work: Work) {
-        if self.busy() {
-            self.status = format!("Already running {}.", self.job.as_ref().unwrap().label);
+        if let Some(job) = &self.job {
+            self.status = format!("Already running {}.", job.label);
             return;
         }
         let (Some(engine), Some(runtime)) = (self.engine.clone(), self.runtime.clone()) else {
@@ -634,13 +609,11 @@ impl App {
 
         let (tx, rx) = std::sync::mpsc::channel();
         let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
+        // The engine's futures are not Send, so a thread of their own runs them (ADR-0021#d167)
         let spawned = std::thread::Builder::new()
             .name(format!("confed-tui-{label}"))
             .spawn(move || {
-                // A cancel asks the engine to stop at its next page boundary,
-                // as Ctrl-C does in the CLI. Dropping the work instead could
-                // land between a page's request and its base record, leaving
-                // the page pushed with nothing here knowing it.
+                // A cancel only asks for a stop, as dropping could lose a push (ADR-0021#d168)
                 let outcome = runtime.block_on(async {
                     let work = run_work(&engine, &mut ws, work);
                     tokio::pin!(work);
@@ -668,8 +641,7 @@ impl App {
 
         if let Err(e) = spawned {
             self.status = format!("Could not start {label}: {e}");
-            // The workspace never left, so put it back where it came from.
-            self.ws = Workspace::open(&self.root).ok();
+            self.reopen_workspace();
             return;
         }
         self.status = format!("Running {label}…");
@@ -682,8 +654,6 @@ impl App {
         });
     }
 
-    /// Ask the operation to stop at its next page boundary. Whatever it
-    /// already did stays done and recorded.
     fn cancel_job(&mut self) {
         if let Some(job) = &mut self.job {
             if let Some(cancel) = job.cancel.take() {
@@ -694,7 +664,21 @@ impl App {
         }
     }
 
-    /// Called once per event-loop tick: collect a finished job, if any.
+    fn reopen_workspace(&mut self) {
+        self.ws = Workspace::open(&self.root).ok();
+    }
+
+    fn refresh_rules(&mut self) {
+        let Some(ws) = &self.ws else { return };
+        let note = match confed_core::agent_docs::sync_rules(ws) {
+            Ok(sync) if sync.written.is_empty() => return,
+            Ok(sync) => format!(" The rules in {} were updated.", sync.written.join(" and ")),
+            Err(e) => format!(" (rules not refreshed: {e})"),
+        };
+        self.status.push_str(&note);
+    }
+
+    /// Collect the job if it has finished. Call it once per event-loop tick.
     pub fn poll_jobs(&mut self) {
         self.frames += 1;
         let Some(job) = &self.job else { return };
@@ -708,41 +692,26 @@ impl App {
                     Ok(message) => message,
                     Err(e) => format!("{label} failed: {e}"),
                 };
-                // A pull or a push may have moved the rules page, as it would
-                // have from the command line.
-                if let Some(ws) = &self.ws {
-                    match confed_core::agent_docs::sync_rules(ws) {
-                        Ok(sync) if sync.written.is_empty() => {}
-                        Ok(sync) => self.status.push_str(&format!(
-                            " The rules in {} were updated.",
-                            sync.written.join(" and ")
-                        )),
-                        Err(e) => self
-                            .status
-                            .push_str(&format!(" (rules not refreshed: {e})")),
-                    }
-                }
+                self.refresh_rules();
                 if let Err(e) = self.reload() {
                     self.status = format!("{} (refresh failed: {e})", self.status);
                 }
             }
             Err(TryRecvError::Empty) => {}
-            // The worker died without reporting: re-open the workspace so the
-            // TUI stays usable instead of freezing with no state.
             Err(TryRecvError::Disconnected) => {
                 self.job = None;
                 self.status = match crate::term::take_worker_panic() {
                     Some(why) => format!("{label} stopped unexpectedly: {why}"),
                     None => format!("{label} stopped unexpectedly."),
                 };
-                self.ws = Workspace::open(&self.root).ok();
+                self.reopen_workspace();
                 let _ = self.reload();
             }
         }
     }
 
-    /// Stop a running job and wait briefly for the workspace to come back, so
-    /// the runtime is not torn down underneath a live SQLite transaction.
+    /// Stop a running job and wait briefly for the workspace to come back. Call it
+    /// before the runtime goes away.
     pub fn shutdown(&mut self) {
         if !self.busy() {
             return;
@@ -857,19 +826,16 @@ mod tests {
     use confed_core::worktree::PageState;
     use std::time::Duration;
 
-    /// A real workspace against the stateful mock server, driven only by key
-    /// presses — the same path a person takes.
     struct Harness {
         app: App,
         mock: Arc<MockClient>,
         runtime: tokio::runtime::Runtime,
         _dir: tempfile::TempDir,
-        // Last, so it is released after everything above.
+        // Declared last, so it is released last (ADR-0021#d168)
         _serial: std::sync::MutexGuard<'static, ()>,
     }
 
-    /// Held by every harness: a cancel sets the process-wide stop request, and
-    /// a pull in a test running beside it would take it for its own.
+    // A cancel sets a process-wide stop request, so harnesses take turns (ADR-0021#d168)
     static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn key(code: KeyCode) -> KeyEvent {
@@ -933,7 +899,6 @@ mod tests {
             self.app.on_key(key(code));
         }
 
-        /// Wait for the running job, the way the event loop would.
         fn settle(&mut self) {
             let deadline = Instant::now() + Duration::from_secs(30);
             while self.app.busy() && Instant::now() < deadline {
@@ -1019,11 +984,10 @@ mod tests {
     #[test]
     fn hunk_navigation_walks_the_diff_and_wraps() {
         let mut harness = Harness::new();
-        // Two edits far enough apart to produce two hunks.
         let file = harness.path("Runbook/Failover.md");
         let content = std::fs::read_to_string(&file).unwrap();
-        let body: String = (0..40).map(|i| format!("line {i}\n")).collect();
-        std::fs::write(&file, format!("{content}{body}")).unwrap();
+        let body: Vec<String> = (0..40).map(|i| format!("line {i}")).collect();
+        std::fs::write(&file, format!("{content}{}\n", body.join("\n"))).unwrap();
         harness.app.reload().unwrap();
         harness.select("Runbook/Failover.md");
         harness.press(KeyCode::Char('d'));
@@ -1048,14 +1012,12 @@ mod tests {
         );
     }
 
-    /// The acceptance test for the whole action path: plan, confirm, upload.
     #[test]
     fn pushing_from_the_tui_reaches_the_server_and_leaves_the_page_clean() {
         let mut harness = Harness::new();
         harness.edit("Runbook.md", "\nA new paragraph.\n");
         harness.select("Runbook.md");
 
-        // Push always shows the plan first; nothing has been uploaded yet.
         harness.press(KeyCode::Char('P'));
         assert_eq!(harness.app.mode, Mode::PushPlan);
         let plan = harness.app.plan.as_ref().expect("a plan");
@@ -1088,8 +1050,6 @@ mod tests {
         assert_eq!(harness.state_of("Runbook.md"), PageState::Unchanged);
     }
 
-    /// Cancelling a running push stops it between pages: whatever reached the
-    /// server is recorded here too, and the stop request does not outlive it.
     #[test]
     fn cancelling_a_running_push_leaves_the_base_where_the_server_is() {
         let mut harness = Harness::new();
@@ -1160,7 +1120,6 @@ mod tests {
         );
         assert!(!harness.path("Runbook/Escalation.md").exists());
 
-        // Pull is scoped to the selection, so select the page that is missing.
         let index = harness
             .app
             .rows()
@@ -1182,8 +1141,6 @@ mod tests {
         );
     }
 
-    /// A diverged page merges into conflict markers; the resolver clears them
-    /// and the page ends up clean, exactly like `confed resolve`.
     #[test]
     fn a_conflicted_page_is_resolved_from_the_three_pane_view() {
         let mut harness = Harness::new();
@@ -1209,7 +1166,6 @@ mod tests {
         assert!(resolver.hunk_count() >= 1);
         assert!(!resolver.hunk().ours.is_empty() || !resolver.hunk().theirs.is_empty());
 
-        // Writing with hunks still open is refused.
         harness.press(KeyCode::Char('w'));
         assert_eq!(harness.app.mode, Mode::Conflict);
         assert!(
@@ -1218,7 +1174,7 @@ mod tests {
             harness.app.status
         );
 
-        harness.press(KeyCode::Char('U')); // take ours everywhere
+        harness.press(KeyCode::Char('U'));
         harness.press(KeyCode::Char('w'));
 
         assert_eq!(harness.app.mode, Mode::Browse);
@@ -1232,7 +1188,6 @@ mod tests {
         assert!(!confed_core::merge::has_conflict_markers(&file));
         assert!(file.contains("Our addition."));
 
-        // And the resolved page pushes like any other.
         harness.select("Runbook.md");
         harness.press(KeyCode::Char('P'));
         assert_eq!(harness.app.mode, Mode::PushPlan);
@@ -1245,8 +1200,6 @@ mod tests {
             .contains("Our addition"));
     }
 
-    /// A pull from the TUI moves the rules page like one from the command
-    /// line, so the copy in the agent files follows it here too.
     #[test]
     fn pulling_a_new_version_of_the_rules_page_refreshes_the_agent_files() {
         let mut harness = Harness::new();
@@ -1334,7 +1287,7 @@ mod tests {
         harness.press(KeyCode::Char('k'));
         assert_eq!(harness.app.cursor, 0);
 
-        harness.press(KeyCode::Char('h')); // collapse Runbook
+        harness.press(KeyCode::Char('h'));
         assert_eq!(harness.app.rows().len(), 1);
         harness.press(KeyCode::Char('l'));
         assert_eq!(harness.app.rows().len(), 2);
@@ -1357,7 +1310,7 @@ mod tests {
         );
         harness.press(KeyCode::Esc);
         assert_eq!(harness.app.mode, Mode::Browse);
-        assert!(harness.app.filter.is_empty());
+        assert_eq!(harness.app.filter, "");
 
         harness.press(KeyCode::Char('?'));
         assert_eq!(harness.app.mode, Mode::Help);

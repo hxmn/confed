@@ -1,9 +1,3 @@
-//! Content for the right-hand pane: a Markdown preview, or a diff.
-//!
-//! The diff is built exactly the way `confed diff` builds it — base storage
-//! rendered back to Markdown, then a line diff against the working file — so the
-//! TUI and the CLI can never disagree about what changed.
-
 use confed_core::error::Result;
 use confed_core::workspace::Workspace;
 use similar::{ChangeTag, TextDiff};
@@ -53,9 +47,8 @@ impl DiffSide {
     }
 }
 
-/// The working file, with its frontmatter dimmed and headings highlighted.
+/// The working file for the preview, or one line saying why it cannot be shown.
 pub fn preview(ws: &Workspace, path: &str) -> Vec<Line> {
-    // A page fetch found but pull has not written has a path, but no file yet.
     if path.is_empty() || !ws.absolute(path).exists() {
         return vec![Line::new(
             LineKind::Warn,
@@ -70,9 +63,9 @@ pub fn preview(ws: &Workspace, path: &str) -> Vec<Line> {
     render_markdown(&content)
 }
 
+/// The lines of a page file, each with the kind that decides its colour.
 pub fn render_markdown(content: &str) -> Vec<Line> {
     let mut lines = Vec::new();
-    // Frontmatter runs from a leading `---` to the next one.
     let mut in_frontmatter = content.starts_with("---");
     for (number, text) in content.lines().enumerate() {
         if in_frontmatter {
@@ -114,8 +107,7 @@ fn build_diff(ws: &Workspace, page_id: &str, path: &str, side: DiffSide) -> Resu
         )]);
     };
 
-    // The same context the file on disk was rendered with, so the diff shows
-    // real changes rather than a difference in how the two sides were rendered.
+    // Rendered as the file was, so the diff shows only real changes (ADR-0021#d166)
     let options = confed_core::sync::page_convert_options(ws, path)?;
 
     let storage = match side {
@@ -216,10 +208,9 @@ mod tests {
         assert_eq!(lines[1].kind, LineKind::Warn);
     }
 
-    /// A 10k-line page must render in well under a frame.
     #[test]
     fn large_pages_render_quickly() {
-        let big: String = (0..10_000).map(|i| format!("line {i}\n")).collect();
+        let big = "line\n".repeat(10_000);
         let started = std::time::Instant::now();
         let lines = render_markdown(&big);
         assert_eq!(lines.len(), 10_000);

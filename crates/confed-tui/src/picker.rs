@@ -1,10 +1,3 @@
-//! Choosing one page of the space.
-//!
-//! The picker behind `confed config --set rules_page_id`: the page tree, a
-//! search box that narrows it by title as you type, and a preview of the page
-//! under the cursor. Like the rest of the TUI it reads the workspace and nothing
-//! else, so the pages on offer are the ones the last fetch saw.
-
 use crate::pane::{self, Line as PaneLine, LineKind};
 use crate::tree::{Row, Tree};
 use crate::ui::pane_line;
@@ -27,6 +20,7 @@ pub enum Outcome {
     Cancelled,
 }
 
+/// The state of the page picker: the tree, the search box and the preview.
 pub struct Picker<'a> {
     pub space: String,
     pub tree: Tree,
@@ -40,7 +34,7 @@ pub struct Picker<'a> {
     pub status: String,
     /// Set once the user has chosen or backed out, which ends the loop.
     pub outcome: Option<Outcome>,
-    /// Height of the list, so PageUp/PageDown can move a screenful.
+    /// Rows the list last had room for: how far a page key moves.
     pub list_height: u16,
 
     ws: Option<&'a Workspace>,
@@ -94,26 +88,24 @@ impl<'a> Picker<'a> {
         self.current.is_some() && self.tree.nodes[node].page_id == self.current
     }
 
-    // ---- keys -------------------------------------------------------------
-
-    /// Every printable key goes into the search box, so the list is moved with
-    /// the arrow keys alone.
+    /// Handle one key. Every printable one goes into the search box, so only the
+    /// arrow and page keys move the list.
     pub fn on_key(&mut self, key: KeyEvent) {
         self.status.clear();
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let page = self.list_height.max(1) as isize;
+        let page = usize::from(self.list_height.max(1));
         match key.code {
             KeyCode::Char('c') if ctrl => self.outcome = Some(Outcome::Cancelled),
             KeyCode::Char('u') if ctrl => self.set_query(String::new()),
             KeyCode::Esc if self.query.is_empty() => self.outcome = Some(Outcome::Cancelled),
             KeyCode::Esc => self.set_query(String::new()),
             KeyCode::Enter => self.choose(),
-            KeyCode::Up => self.move_cursor(-1),
-            KeyCode::Down => self.move_cursor(1),
-            KeyCode::PageUp => self.move_cursor(-page),
-            KeyCode::PageDown => self.move_cursor(page),
+            KeyCode::Up => self.set_cursor(self.cursor.saturating_sub(1)),
+            KeyCode::Down => self.set_cursor(self.cursor.saturating_add(1)),
+            KeyCode::PageUp => self.set_cursor(self.cursor.saturating_sub(page)),
+            KeyCode::PageDown => self.set_cursor(self.cursor.saturating_add(page)),
             KeyCode::Home => self.set_cursor(0),
-            KeyCode::End => self.set_cursor(isize::MAX),
+            KeyCode::End => self.set_cursor(usize::MAX),
             KeyCode::Backspace => {
                 let mut query = self.query.clone();
                 query.pop();
@@ -133,8 +125,6 @@ impl<'a> Picker<'a> {
         let selected = self.selected().map(|row| row.node);
         self.query = query;
 
-        // Typing goes to the first answer; taking it back stays on the page the
-        // cursor was on, now shown where it sits in the tree.
         let rows = self.rows();
         self.cursor = match selected {
             Some(node) if !narrowing => rows.iter().position(|row| row.node == node).unwrap_or(0),
@@ -143,16 +133,11 @@ impl<'a> Picker<'a> {
         self.refresh_preview();
     }
 
-    fn move_cursor(&mut self, delta: isize) {
-        self.set_cursor((self.cursor as isize).saturating_add(delta));
-    }
-
-    fn set_cursor(&mut self, target: isize) {
-        let len = self.rows().len() as isize;
-        if len == 0 {
+    fn set_cursor(&mut self, target: usize) {
+        let Some(last) = self.rows().len().checked_sub(1) else {
             return;
-        }
-        self.cursor = target.clamp(0, len - 1) as usize;
+        };
+        self.cursor = target.min(last);
         self.refresh_preview();
     }
 
@@ -168,8 +153,6 @@ impl<'a> Picker<'a> {
     }
 
     fn refresh_preview(&mut self) {
-        // Without a workspace there is nothing to read: a render test supplies
-        // the content itself.
         let Some(ws) = self.ws else { return };
         let Some(row) = self.selected() else {
             self.content = Vec::new();
@@ -183,8 +166,6 @@ impl<'a> Picker<'a> {
             )];
             return;
         }
-        // The body alone: it is what the page says that is being chosen, and
-        // the frontmatter would fill the pane before it.
         self.content = match std::fs::read_to_string(ws.absolute(path)) {
             Ok(content) => {
                 let body = frontmatter::split(&content).map_or(content.as_str(), |(_, body)| body);
@@ -213,8 +194,6 @@ impl Picker<'static> {
         }
     }
 }
-
-// ---- drawing ----------------------------------------------------------------
 
 pub fn draw(frame: &mut Frame<'_>, picker: &mut Picker<'_>) {
     let chunks = Layout::default()
@@ -251,9 +230,7 @@ pub fn draw(frame: &mut Frame<'_>, picker: &mut Picker<'_>) {
     draw_list(frame, picker, left[1]);
     draw_preview(frame, picker, panes[1]);
 
-    let footer = if !picker.status.is_empty() {
-        Span::raw(format!(" {}", picker.status))
-    } else {
+    let footer = if picker.status.is_empty() {
         let esc = if picker.query.is_empty() {
             "cancel"
         } else {
@@ -263,17 +240,18 @@ pub fn draw(frame: &mut Frame<'_>, picker: &mut Picker<'_>) {
             format!(" type to search by title  ↑ ↓ move  Enter choose  Esc {esc}"),
             Style::default().fg(Color::DarkGray),
         )
+    } else {
+        Span::raw(format!(" {}", picker.status))
     };
     frame.render_widget(Paragraph::new(Line::from(footer)), chunks[2]);
 }
 
 fn draw_search(frame: &mut Frame<'_>, picker: &Picker<'_>, area: Rect) {
     let query = Line::from(picker.query.as_str());
-    // The terminal's own cursor marks where the next character goes.
     let column = area
         .x
         .saturating_add(1)
-        .saturating_add(query.width() as u16);
+        .saturating_add(u16::try_from(query.width()).unwrap_or(u16::MAX));
     frame.set_cursor_position(Position::new(
         column.min(area.right().saturating_sub(2)),
         area.y.saturating_add(1),
@@ -298,7 +276,6 @@ fn draw_list(frame: &mut Frame<'_>, picker: &mut Picker<'_>, area: Rect) {
         .iter()
         .map(|row| {
             let node = &picker.tree.nodes[row.node];
-            // A page with no id cannot be named by a setting.
             let style = if node.page_id.is_some() {
                 Style::default()
             } else {
@@ -311,7 +288,6 @@ fn draw_list(frame: &mut Frame<'_>, picker: &mut Picker<'_>, area: Rect) {
             if picker.is_current(row.node) {
                 spans.push(Span::styled("  current", Style::default().fg(Color::Cyan)));
             }
-            // A match has lost its place in the tree, so say where it lives.
             if let (true, Some((parent, _))) = (searching, node.path.rsplit_once('/')) {
                 spans.push(Span::styled(format!("  {parent}"), dim));
             }
@@ -370,7 +346,6 @@ mod tests {
     use ratatui::Terminal;
     use std::sync::Arc;
 
-    /// A pulled three-page space: Runbook, its child Failover, and Team rules.
     struct Space {
         ws: Workspace,
         mock: Arc<MockClient>,
@@ -466,7 +441,7 @@ mod tests {
         type_text(&mut picker, "jq");
         assert_eq!(picker.query, "jq");
         assert_eq!(picker.outcome, None, "q types a q; it does not quit");
-        assert!(titles(&picker).is_empty());
+        assert_eq!(titles(&picker), [""; 0]);
 
         press(&mut picker, KeyCode::Enter);
         assert_eq!(picker.outcome, None);
@@ -486,7 +461,7 @@ mod tests {
 
         press(&mut picker, KeyCode::Esc);
         assert_eq!(picker.outcome, None);
-        assert!(picker.query.is_empty());
+        assert_eq!(picker.query, "");
         let selected = picker.selected().expect("a row");
         assert_eq!(
             picker.tree.nodes[selected.node].label(),
@@ -508,8 +483,6 @@ mod tests {
         assert_eq!(picker.outcome, Some(Outcome::Chosen("1002".into())));
     }
 
-    /// "All pages in the space" includes one a fetch has seen and no pull has
-    /// written yet.
     #[test]
     fn a_page_that_was_fetched_but_not_pulled_can_be_chosen() {
         let mut space = Space::new();

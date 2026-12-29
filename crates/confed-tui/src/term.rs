@@ -1,10 +1,3 @@
-//! Terminal setup and teardown.
-//!
-//! Two things must hold no matter how the TUI ends: raw mode is disabled and the
-//! alternate screen is left. A guard covers the normal and error paths, and a
-//! panic hook covers the rest — a stack trace printed into a raw-mode terminal
-//! leaves a shell the user has to `reset`.
-
 use confed_core::error::{ConfedError, Result};
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
@@ -13,6 +6,7 @@ use crossterm::{execute, ExecutableCommand};
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 use std::io::{stdout, Stdout};
+use std::sync::{Mutex, PoisonError};
 
 pub type Tui = Terminal<CrosstermBackend<Stdout>>;
 
@@ -27,8 +21,7 @@ impl TerminalGuard {
         install_panic_hook(restore_terminal);
 
         enable_raw_mode().map_err(|e| ConfedError::io("switching the terminal to raw mode", e))?;
-        // The mouse is deliberately not captured: the terminal's own selection
-        // and copy keep working, which matters more here than click handling.
+        // The mouse is left to the terminal's own selection and copy (ADR-0021#d165)
         execute!(stdout(), EnterAlternateScreen)
             .map_err(|e| ConfedError::io("entering the alternate screen", e))?;
 
@@ -52,26 +45,20 @@ impl Drop for TerminalGuard {
     }
 }
 
-/// Every step is best-effort: during a panic there is nobody left to tell.
 fn restore_terminal() {
-    // Raw mode first — if anything below fails, the shell is at least usable.
+    // Raw mode first, so a failure below still leaves a usable shell (ADR-0021#d164)
     let _ = disable_raw_mode();
     let _ = stdout().execute(LeaveAlternateScreen);
     let _ = stdout().execute(crossterm::cursor::Show);
 }
 
-/// Chain a restore step in front of the current panic hook, so the panic message
-/// lands on a terminal that can display it.
-///
-/// Only for a panic on the thread that installed it — the UI's. A worker
-/// that panics is reported by the UI, which is still drawing: restoring the
-/// terminal under it, or printing a backtrace over it, would leave a live UI
-/// on a terminal in cooked mode. The worker's message is kept instead, for
-/// [`take_worker_panic`].
+/// Call `restore` before the panic message when the calling thread, the UI's,
+/// panics. What a panicking worker said is kept for [`take_worker_panic`].
 pub fn install_panic_hook(restore: impl Fn() + Send + Sync + 'static) {
     let ui = std::thread::current().id();
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        // A worker's panic leaves the UI drawing, so its terminal stays as it is (ADR-0021#d164)
         if std::thread::current().id() == ui {
             restore();
             previous(info);
@@ -79,21 +66,21 @@ pub fn install_panic_hook(restore: impl Fn() + Send + Sync + 'static) {
             let payload = info.payload();
             let message = payload
                 .downcast_ref::<&str>()
-                .map(|s| s.to_string())
+                .map(ToString::to_string)
                 .or_else(|| payload.downcast_ref::<String>().cloned())
                 .unwrap_or_else(|| "a panic".to_string());
-            *WORKER_PANIC.lock().unwrap_or_else(|e| e.into_inner()) = Some(message);
+            *WORKER_PANIC.lock().unwrap_or_else(PoisonError::into_inner) = Some(message);
         }
     }));
 }
 
-static WORKER_PANIC: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static WORKER_PANIC: Mutex<Option<String>> = Mutex::new(None);
 
 /// What the last worker thread that panicked said, once.
 pub fn take_worker_panic() -> Option<String> {
     WORKER_PANIC
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(PoisonError::into_inner)
         .take()
 }
 
@@ -103,15 +90,14 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
 
-    /// The hook is process-global, so this test installs a silent one, induces a
-    /// panic, and puts the previous hook back.
     #[test]
-    fn a_panic_restores_the_terminal_before_it_unwinds() {
+    fn only_a_panic_of_the_ui_thread_restores_the_terminal() {
         let restored = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&restored);
 
+        // The hook is process-wide, so both threads are tried in one test (ADR-0021#d164)
         let previous = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|_| {})); // keep the test output clean
+        std::panic::set_hook(Box::new(|_| {}));
         install_panic_hook(move || flag.store(true, Ordering::SeqCst));
 
         let outcome = std::panic::catch_unwind(|| panic!("simulated TUI panic"));
@@ -121,9 +107,6 @@ mod tests {
             "the terminal must be restored first"
         );
 
-        // A worker's panic leaves the terminal to the UI, which is still on
-        // it, and is kept for the UI to report. In the same test: the hook is
-        // process-wide.
         restored.store(false, Ordering::SeqCst);
         let worker = std::thread::spawn(|| panic!("simulated worker panic")).join();
         std::panic::set_hook(previous);
@@ -144,6 +127,6 @@ mod tests {
         let mut guard = TerminalGuard { restored: false };
         guard.restore();
         assert!(guard.restored);
-        guard.restore(); // must not panic or double-restore
+        guard.restore();
     }
 }

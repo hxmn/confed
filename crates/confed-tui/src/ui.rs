@@ -1,6 +1,3 @@
-//! Drawing. Every widget is a pure function of [`App`], so the golden-frame
-//! tests below render real frames through `TestBackend` rather than mocking.
-
 use crate::app::{App, Mode, View};
 use crate::conflict::side_lines;
 use crate::pane::{Line as PaneLine, LineKind};
@@ -145,7 +142,7 @@ fn draw_content(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
 fn draw_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let mut spans = Vec::new();
     if app.busy() {
-        let spinner = SPINNER[(app.frames as usize) % SPINNER.len()];
+        let spinner = SPINNER[app.frames % SPINNER.len()];
         spans.push(Span::styled(
             format!(" {spinner} {:.0}s ", app.job_elapsed().as_secs_f32()),
             Style::default()
@@ -228,14 +225,13 @@ fn draw_plan(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let block = Block::default().borders(Borders::ALL).title(" Push plan ");
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
-    // The plan scrolls; the line saying how to confirm it never does.
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Min(1), Constraint::Length(1)])
         .split(inner);
-    let visible = rows[0].height as usize;
+    let visible = usize::from(rows[0].height);
     let overflow = lines.len() > visible;
-    let max_scroll = lines.len().saturating_sub(visible) as u16;
+    let max_scroll = u16::try_from(lines.len().saturating_sub(visible)).unwrap_or(u16::MAX);
     frame.render_widget(
         Paragraph::new(lines).scroll((app.plan_scroll.min(max_scroll), 0)),
         rows[0],
@@ -346,22 +342,21 @@ fn display_path<'a>(path: &'a str, fallback: &'a str) -> &'a str {
     }
 }
 
-/// A popup covering `width`%×`height`% of the screen.
-fn centered(width: u16, height: u16, area: Rect) -> Rect {
+fn centered(width_percent: u16, height_percent: u16, area: Rect) -> Rect {
     let vertical = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Percentage((100 - height) / 2),
-            Constraint::Percentage(height),
-            Constraint::Percentage((100 - height) / 2),
+            Constraint::Percentage((100 - height_percent) / 2),
+            Constraint::Percentage(height_percent),
+            Constraint::Percentage((100 - height_percent) / 2),
         ])
         .split(area);
     Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
-            Constraint::Percentage((100 - width) / 2),
-            Constraint::Percentage(width),
-            Constraint::Percentage((100 - width) / 2),
+            Constraint::Percentage((100 - width_percent) / 2),
+            Constraint::Percentage(width_percent),
+            Constraint::Percentage((100 - width_percent) / 2),
         ])
         .split(vertical[1])[1]
 }
@@ -376,8 +371,6 @@ mod tests {
     use ratatui::buffer::Buffer;
     use ratatui::Terminal;
 
-    /// Render one frame and return it as text, so a golden test reads like the
-    /// screen it describes.
     fn frame(app: &mut App, width: u16, height: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
         terminal.draw(|f| draw(f, app)).expect("draw");
@@ -413,8 +406,6 @@ mod tests {
         )
     }
 
-    /// The badge column is `confed status --short`, one page per line, and the
-    /// hierarchy comes from the state DB rather than the file paths.
     #[test]
     fn the_tree_renders_with_status_badges_in_position_order() {
         let mut app = sample_app();
@@ -436,8 +427,6 @@ mod tests {
         );
     }
 
-    /// A plan longer than the popup scrolls, and the line saying how to
-    /// confirm it stays in sight.
     #[test]
     fn a_long_push_plan_keeps_its_confirm_line_in_sight() {
         let mut app = sample_app();
