@@ -1,75 +1,29 @@
-//! Live Cloud tests of page and inline comments (#115, under #119): page
-//! comments added, replied to, edited, resolved and deleted; inline comments
-//! on the right one of several occurrences of Cyrillic text with a
-//! non-breaking space; a comment whose text a push deletes; and a comment
-//! someone else adds, found by the next fetch.
-//!
-//! `#[ignore]`d and skipped unless `CONFED_LIVE_CLOUD_*` names the site; see
-//! `docs/scenarios/SCENARIO-0001-live-cloud.md`.
-
-mod env;
-mod live;
-
-use live::*;
+use crate::checker::{report, Raw};
+use crate::failure::Result;
+use crate::page_files::{find_named, read, relative_path};
+use crate::site::{run_json, Site};
+use crate::test_space::TestSpace;
 use serde_json::{json, Value};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
-fn read(file: &Path) -> String {
-    std::fs::read_to_string(file).unwrap_or_else(|e| panic!("{}: {e}", file.display()))
-}
-
-/// The comments of a page as `comment list --json` gives them.
-fn comments(site: &Site, ws: &Path, page: &str) -> Vec<Value> {
-    ok(site, ws, &["comment", "list", page, "--refresh"])["comments"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
-}
-
-fn by_body<'a>(list: &'a [Value], body: &str) -> Option<&'a Value> {
-    list.iter().find(|c| {
-        c["body_markdown"]
-            .as_str()
-            .is_some_and(|b| b.contains(body))
-    })
-}
-
-/// A page's footer comments on the server, with their replies.
-async fn footer_comments(raw: &Raw, id: &str) -> Vec<Value> {
-    raw.ok(&format!(
-        "api/v2/pages/{id}/footer-comments?body-format=storage&limit=100"
-    ))
-    .await["results"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
-}
-
-fn storage_text(comment: &Value) -> String {
-    comment["body"]["storage"]["value"]
-        .as_str()
-        .unwrap_or("")
-        .to_string()
-}
-
-/// A page comment: added, replied to, edited, resolved, deleted with its
-/// reply — each checked on the server.
 #[tokio::test]
-#[ignore = "live: needs CONFED_LIVE_CLOUD_*; run with `make test-live-cloud`"]
+#[ignore = "slow"]
 async fn a_page_comment_is_added_replied_to_edited_resolved_and_deleted() {
-    let Some(site) = site() else { return };
+    let Some(site) = Site::from_env() else { return };
     let dir = tempfile::tempdir().unwrap();
-    let space = TestSpace::create(&site, dir.path());
-    let ws = space.clone_into(dir.path(), "ws");
-    let raw = Raw::new(&site);
-    ok(&site, &ws, &["new", "Discussed", "--push"]);
+    let space = TestSpace::create(&site, dir.path()).unwrap();
+    let ws = space.clone_into(dir.path(), "ws").unwrap();
+    let raw = Raw::new(&site).unwrap();
+    run_json(&site, &ws, &["new", "Discussed", "--push"]).unwrap();
     let page = raw
-        .find_page(&raw.space_id(&space.key).await, "Discussed")
+        .find_page(&raw.read_space_id(&space.key).await.unwrap(), "Discussed")
         .await
+        .unwrap()
         .expect("the page");
     let id = page["id"].as_str().unwrap().to_string();
 
-    ok(
+    run_json(
         &site,
         &ws,
         &[
@@ -80,58 +34,63 @@ async fn a_page_comment_is_added_replied_to_edited_resolved_and_deleted() {
             "First thought.",
             "--push",
         ],
-    );
-    let on_server = footer_comments(&raw, &id).await;
+    )
+    .unwrap();
+    let on_server = read_footer_comments(&raw, &id).await.unwrap();
     let first = on_server
         .iter()
         .find(|c| storage_text(c).contains("First thought."))
         .expect("posted");
     let first_id = first["id"].as_str().unwrap().to_string();
 
-    ok(
+    run_json(
         &site,
         &ws,
         &["comment", "reply", &first_id, "-m", "A reply.", "--push"],
-    );
+    )
+    .unwrap();
     let (status, replies) = raw
         .get(&format!(
             "api/v2/footer-comments/{first_id}/children?body-format=storage"
         ))
-        .await;
+        .await
+        .unwrap();
     assert_eq!(status, 200, "{replies}");
     let replies = replies["results"].as_array().cloned().unwrap_or_default();
     assert!(
         replies.iter().any(|r| storage_text(r).contains("A reply.")),
         "the reply is under it: {replies:?}"
     );
-    let listed = comments(&site, &ws, "Discussed.md");
+    let listed = list_comments(&site, &ws, "Discussed.md").unwrap();
     let reply = by_body(&listed, "A reply.").expect("the reply is read back");
     assert_eq!(reply["reply_to"], json!(first_id), "{reply}");
 
-    ok(
+    run_json(
         &site,
         &ws,
         &["comment", "edit", &first_id, "-m", "First thought, edited."],
-    );
+    )
+    .unwrap();
     let (_, edited) = raw
         .get(&format!(
             "api/v2/footer-comments/{first_id}?body-format=storage"
         ))
-        .await;
+        .await
+        .unwrap();
     assert!(
         storage_text(&edited).contains("First thought, edited."),
         "{edited}"
     );
 
-    ok(&site, &ws, &["comment", "resolve", &first_id, "--push"]);
-    let listed = comments(&site, &ws, "Discussed.md");
+    run_json(&site, &ws, &["comment", "resolve", &first_id, "--push"]).unwrap();
+    let listed = list_comments(&site, &ws, "Discussed.md").unwrap();
     assert_eq!(
         by_body(&listed, "First thought, edited.").expect("still listed")["resolved"],
         json!(true)
     );
 
-    ok(&site, &ws, &["--yes", "comment", "rm", &first_id]);
-    let left = footer_comments(&raw, &id).await;
+    run_json(&site, &ws, &["--yes", "comment", "rm", &first_id]).unwrap();
+    let left = read_footer_comments(&raw, &id).await.unwrap();
     assert!(
         left.is_empty(),
         "the comment and its reply are gone: {left:?}"
@@ -139,17 +98,14 @@ async fn a_page_comment_is_added_replied_to_edited_resolved_and_deleted() {
     report();
 }
 
-/// An inline comment on the second of two occurrences of Cyrillic text with
-/// a non-breaking space lands on the second; a comment whose text a push
-/// deletes is orphaned, not moved to the other occurrence.
 #[tokio::test]
-#[ignore = "live: needs CONFED_LIVE_CLOUD_*; run with `make test-live-cloud`"]
+#[ignore = "slow"]
 async fn inline_comments_land_on_the_occurrence_asked_for() {
-    let Some(site) = site() else { return };
+    let Some(site) = Site::from_env() else { return };
     let dir = tempfile::tempdir().unwrap();
-    let space = TestSpace::create(&site, dir.path());
-    let raw = Raw::new(&site);
-    let space_id = raw.space_id(&space.key).await;
+    let space = TestSpace::create(&site, dir.path()).unwrap();
+    let raw = Raw::new(&site).unwrap();
+    let space_id = raw.read_space_id(&space.key).await.unwrap();
     let id = raw
         .create_page(
             &space_id,
@@ -159,16 +115,13 @@ async fn inline_comments_land_on_the_occurrence_asked_for() {
             "<p>Фраза&nbsp;один открывает.</p><p>Фраза&nbsp;один закрывает.</p>\
              <p>Repeated words.</p><p>Repeated words.</p>",
         )
-        .await;
-    let ws = space.clone_into(dir.path(), "ws");
-    let file = find_named(&ws, "Phrases.md");
-    let page = file
-        .strip_prefix(&ws)
-        .unwrap()
-        .to_string_lossy()
-        .into_owned();
+        .await
+        .unwrap();
+    let ws = space.clone_into(dir.path(), "ws").unwrap();
+    let file = find_named(&ws, "Phrases.md").unwrap();
+    let page = relative_path(&ws, &file).unwrap();
 
-    ok(
+    run_json(
         &site,
         &ws,
         &[
@@ -183,11 +136,9 @@ async fn inline_comments_land_on_the_occurrence_asked_for() {
             "2",
             "--push",
         ],
-    );
-    let stored = raw.page(&id).await["body"]["storage"]["value"]
-        .as_str()
-        .unwrap_or("")
-        .to_string();
+    )
+    .unwrap();
+    let stored = raw.read_storage(&id).await.unwrap();
     let marker = stored
         .find("<ac:inline-comment-marker")
         .expect("a marker on the page");
@@ -198,7 +149,7 @@ async fn inline_comments_land_on_the_occurrence_asked_for() {
         "the marker is on the second occurrence: {stored}"
     );
 
-    ok(
+    run_json(
         &site,
         &ws,
         &[
@@ -213,11 +164,11 @@ async fn inline_comments_land_on_the_occurrence_asked_for() {
             "2",
             "--push",
         ],
-    );
-    ok(&site, &ws, &["pull"]);
-    let text = read(&file);
-    // The paragraph the second comment is on, mark and all. (A mark at a
-    // line's start is written one character in: `R<!--c …-->epeated`.)
+    )
+    .unwrap();
+    run_json(&site, &ws, &["pull"]).unwrap();
+    let text = read(&file).unwrap();
+    // A mark at a line's start goes in after its first letter, so match the rest (ADR-0021#d173)
     let edited: String = text
         .split_inclusive('\n')
         .filter(|line| !line.contains("On the last words."))
@@ -228,17 +179,14 @@ async fn inline_comments_land_on_the_occurrence_asked_for() {
         "one paragraph gone:\n{edited}"
     );
     std::fs::write(&file, edited).unwrap();
-    let pushed = ok(&site, &ws, &["push"]);
+    let pushed = run_json(&site, &ws, &["push"]).unwrap();
     assert_eq!(
         pushed["pushed"].as_array().map(Vec::len),
         Some(1),
         "{pushed}"
     );
 
-    let stored = raw.page(&id).await["body"]["storage"]["value"]
-        .as_str()
-        .unwrap_or("")
-        .to_string();
+    let stored = raw.read_storage(&id).await.unwrap();
     assert_eq!(stored.matches("Repeated words.").count(), 1, "{stored}");
     let kept = stored.find("Repeated words.").unwrap();
     let before = &stored[..kept];
@@ -248,23 +196,20 @@ async fn inline_comments_land_on_the_occurrence_asked_for() {
         open_markers, closed_markers,
         "the comment was not moved onto the first: {stored}"
     );
-    let listed = comments(&site, &ws, &page);
+    let listed = list_comments(&site, &ws, &page).unwrap();
     let orphan = by_body(&listed, "On the last words.").expect("the comment is kept");
     assert_eq!(orphan["anchor"]["orphaned"], json!(true), "{orphan}");
     report();
 }
 
-/// A comment someone else adds — a page comment and a reply — is found by
-/// the next fetch, though the page's version did not move, and shows with
-/// its author's name.
 #[tokio::test]
-#[ignore = "live: needs CONFED_LIVE_CLOUD_*; run with `make test-live-cloud`"]
+#[ignore = "slow"]
 async fn a_comment_someone_else_adds_is_found_by_the_next_fetch() {
-    let Some(site) = site() else { return };
+    let Some(site) = Site::from_env() else { return };
     let dir = tempfile::tempdir().unwrap();
-    let space = TestSpace::create(&site, dir.path());
-    let raw = Raw::new(&site);
-    let space_id = raw.space_id(&space.key).await;
+    let space = TestSpace::create(&site, dir.path()).unwrap();
+    let raw = Raw::new(&site).unwrap();
+    let space_id = raw.read_space_id(&space.key).await.unwrap();
     let id = raw
         .create_page(
             &space_id,
@@ -273,35 +218,34 @@ async fn a_comment_someone_else_adds_is_found_by_the_next_fetch() {
             "storage",
             "<p>Watched page.</p>",
         )
-        .await;
-    let ws = space.clone_into(dir.path(), "ws");
-    let version = raw.version(&id).await;
+        .await
+        .unwrap();
+    let ws = space.clone_into(dir.path(), "ws").unwrap();
+    let version = raw.read_version(&id).await.unwrap();
 
     let (status, made) = raw
         .post(
             "api/v2/footer-comments",
             json!({ "pageId": id, "body": { "representation": "storage", "value": "<p>From elsewhere.</p>" } }),
         )
-        .await;
+        .await.unwrap();
     assert!(status < 300, "{status} {made}");
     assert_eq!(
-        raw.version(&id).await,
+        raw.read_version(&id).await.unwrap(),
         version,
         "a comment leaves the page's version alone"
     );
 
-    // Cloud's search index takes a while to see a new comment — from 12 s
-    // to over three minutes, seen 2026-12-01; each fetch reaches back 15
-    // minutes past its last check for that, so a later one finds it.
-    let started = std::time::Instant::now();
+    // Cloud's search shows a new comment only after seconds or minutes (SPEC-0002#s47)
+    let started = Instant::now();
     let mut seen = false;
-    while !seen && started.elapsed() < std::time::Duration::from_secs(600) {
-        let fetched = ok(&site, &ws, &["fetch"]);
+    while !seen && started.elapsed() < Duration::from_secs(600) {
+        let fetched = run_json(&site, &ws, &["fetch"]).unwrap();
         seen = fetched["comments_changed"]
             .as_array()
             .is_some_and(|c| !c.is_empty());
         if !seen {
-            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+            tokio::time::sleep(Duration::from_secs(10)).await;
         }
     }
     assert!(seen, "no fetch within ten minutes saw the comment");
@@ -309,20 +253,42 @@ async fn a_comment_someone_else_adds_is_found_by_the_next_fetch() {
         "a fetch saw the comment after {} s",
         started.elapsed().as_secs()
     );
-    let pulled = ok(&site, &ws, &["pull"]);
-    let watched = find_named(&ws, "Watched.md");
-    let watched = watched
-        .strip_prefix(&ws)
-        .unwrap()
-        .to_string_lossy()
-        .into_owned();
-    let listed = ok(&site, &ws, &["comment", "list", &watched])["comments"]
+    let pulled = run_json(&site, &ws, &["pull"]).unwrap();
+    let watched = find_named(&ws, "Watched.md").unwrap();
+    let watched = relative_path(&ws, &watched).unwrap();
+    let listed = run_json(&site, &ws, &["comment", "list", &watched]).unwrap()["comments"]
         .as_array()
         .cloned()
         .unwrap_or_default();
     let found = by_body(&listed, "From elsewhere.")
         .unwrap_or_else(|| panic!("pulled: {pulled}\nlisted: {listed:?}"));
-    let me = raw.ok("rest/api/user/current").await;
+    let me = raw.read("rest/api/user/current").await.unwrap();
     assert_eq!(found["author"], me["displayName"], "by name: {found}");
     report();
+}
+
+fn list_comments(site: &Site, ws: &Path, page: &str) -> Result<Vec<Value>> {
+    let listed = run_json(site, ws, &["comment", "list", page, "--refresh"])?;
+    Ok(listed["comments"].as_array().cloned().unwrap_or_default())
+}
+
+fn by_body<'a>(list: &'a [Value], body: &str) -> Option<&'a Value> {
+    list.iter().find(|c| {
+        c["body_markdown"]
+            .as_str()
+            .is_some_and(|b| b.contains(body))
+    })
+}
+
+async fn read_footer_comments(raw: &Raw, id: &str) -> Result<Vec<Value>> {
+    let route = format!("api/v2/pages/{id}/footer-comments?body-format=storage&limit=100");
+    let found = raw.read(&route).await?;
+    Ok(found["results"].as_array().cloned().unwrap_or_default())
+}
+
+fn storage_text(comment: &Value) -> String {
+    comment["body"]["storage"]["value"]
+        .as_str()
+        .unwrap_or("")
+        .to_string()
 }
