@@ -23,7 +23,9 @@ use confed_core::instance::{Instance, Member};
 use confed_core::session::{AuthMethod, Session, SessionStore};
 use futures::StreamExt;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::fmt::Write;
+use std::path::Path;
 use std::sync::Arc;
 
 /// What [`prepare`] gathered before the runtime started.
@@ -53,14 +55,14 @@ pub struct Connection {
     /// Members that keep a credential of their own, which — below a flag or
     /// `CONFED_TOKEN` — wins over the root's, as it does when the workspace
     /// is used alone. An `Err` is a credential that could not be read.
-    pub members: std::collections::BTreeMap<String, std::result::Result<Connection, String>>,
+    pub members: BTreeMap<String, std::result::Result<Connection, String>>,
 }
 
 /// The clients a fan-out uses: the instance's, and one per member with a
 /// credential of its own, all drawing on one request ceiling.
 pub struct Clients {
     pub shared: Arc<dyn ConfluenceClient>,
-    own: std::collections::BTreeMap<String, std::result::Result<Arc<dyn ConfluenceClient>, String>>,
+    own: BTreeMap<String, std::result::Result<Arc<dyn ConfluenceClient>, String>>,
 }
 
 impl Clients {
@@ -102,7 +104,7 @@ impl Connection {
         ));
         let shared =
             ctx.client_with_limit(self.flavor, &self.base_url, self.auth(), limit.clone())?;
-        let mut own = std::collections::BTreeMap::new();
+        let mut own = BTreeMap::new();
         for (key, member) in &self.members {
             let client = match member {
                 Ok(c) => {
@@ -128,7 +130,7 @@ pub fn prepare(ctx: &mut Context, command: &InstanceCommand) -> Result<Prepared>
         I::Tree(args) if !args.remote => Prepared::Offline,
         I::Add(_) | I::Remove(_) | I::Journal(_) => Prepared::Offline,
         I::Doctor(args) if args.offline => Prepared::Offline,
-        _ => Prepared::Connection(connection(ctx, &ctx.instance()?)?),
+        _ => Prepared::Connection(read_connection(ctx, &ctx.instance()?)?),
     })
 }
 
@@ -142,58 +144,60 @@ pub async fn run(
     let connection = match prepared {
         Prepared::Init(input) => {
             let I::Init(args) = &command else {
-                unreachable!("prepared for init")
+                unreachable!("prepare returns Init for init alone")
             };
-            return tag(setup::init(ctx, args, input).await?, action);
+            return Ok(tag(setup::init(ctx, args, input).await?, action));
         }
         Prepared::Adopt(connection) => {
             let I::Adopt(args) = &command else {
-                unreachable!("prepared for adopt")
+                unreachable!("prepare returns Adopt for adopt alone")
             };
-            return tag(setup::adopt(ctx, args, connection).await?, action);
+            return Ok(tag(setup::adopt(ctx, args, connection).await?, action));
         }
         Prepared::Connection(connection) => Some(connection),
         Prepared::Offline => None,
     };
     let output = match &command {
-        I::Init(_) | I::Adopt(_) => unreachable!("handled above"),
+        I::Init(_) | I::Adopt(_) => {
+            unreachable!("prepare gives init and adopt their own input, taken above")
+        }
         I::Spaces(args) => setup::spaces(ctx, args, connection).await?,
-        I::Clone(args) => setup::clone(ctx, args, need(connection)?).await?,
-        I::Create(args) => create::run(ctx, args, need(connection)?).await?,
+        I::Clone(args) => setup::clone(ctx, args, require_connection(connection)?).await?,
+        I::Create(args) => create::run(ctx, args, require_connection(connection)?).await?,
         I::Add(args) => setup::add(ctx, args)?,
         I::Remove(args) => setup::remove(ctx, args)?,
         I::Status(args) => fanout::status(ctx, args, connection).await?,
-        I::Fetch(args) => fanout::fetch(ctx, args, need(connection)?).await?,
-        I::Pull(args) => fanout::pull(ctx, args, need(connection)?).await?,
-        I::Push(args) => fanout::push(ctx, args, need(connection)?).await?,
+        I::Fetch(args) => fanout::fetch(ctx, args, require_connection(connection)?).await?,
+        I::Pull(args) => fanout::pull(ctx, args, require_connection(connection)?).await?,
+        I::Push(args) => fanout::push(ctx, args, require_connection(connection)?).await?,
         I::Doctor(args) => fanout::doctor(ctx, args, connection).await?,
-        I::Search(args) => fanout::search(ctx, args, need(connection)?).await?,
-        I::Mv(args) => mv::run(ctx, args, need(connection)?).await?,
+        I::Search(args) => fanout::search(ctx, args, require_connection(connection)?).await?,
+        I::Mv(args) => mv::run(ctx, args, require_connection(connection)?).await?,
         I::Locate(args) => locate::run(ctx, args, connection).await?,
         I::Tree(args) => locate::tree(ctx, args, connection).await?,
-        I::Resume(args) => mv::resume(ctx, args, need(connection)?).await?,
-        I::Abort(args) => mv::abort(ctx, args, need(connection)?).await?,
+        I::Resume(args) => mv::resume(ctx, args, require_connection(connection)?).await?,
+        I::Abort(args) => mv::abort(ctx, args, require_connection(connection)?).await?,
         I::Journal(args) => mv::journal(ctx, args)?,
     };
-    tag(output, action)
+    Ok(tag(output, action))
 }
 
-fn need(connection: Option<Connection>) -> Result<Connection> {
+fn require_connection(connection: Option<Connection>) -> Result<Connection> {
     connection.ok_or_else(|| ConfedError::Other("this command needs a connection".into()))
 }
 
 /// Name the subcommand in the result, beside the envelope's `instance`.
-fn tag(mut output: Output, action: &str) -> Result<Output> {
+fn tag(mut output: Output, action: &str) -> Output {
     if let Value::Object(map) = &mut output.result {
         map.insert("action".into(), json!(action));
     }
-    Ok(output)
+    output
 }
 
 /// Read the instance's credential: a flag or `CONFED_TOKEN` first, then the
 /// root's shared session, then — for a root whose workspaces still keep their
 /// own — the first of those, then a prompt.
-pub fn connection(ctx: &Context, instance: &Instance) -> Result<Connection> {
+pub fn read_connection(ctx: &Context, instance: &Instance) -> Result<Connection> {
     let base_url = instance.base_url()?.ok_or_else(|| {
         ConfedError::state("this instance root records no base URL; run `confed instance init`")
     })?;
@@ -254,43 +258,11 @@ pub fn connection(ctx: &Context, instance: &Instance) -> Result<Connection> {
     };
 
     // A workspace's own credential wins over the root's, below a flag.
-    let mut members = std::collections::BTreeMap::new();
-    if flagged.is_none() {
-        for member in instance.enabled_members()? {
-            let dir = instance.member_dir(&member);
-            if !SessionStore::exists(&dir) {
-                continue;
-            }
-            let own = (|| -> Result<Option<Connection>> {
-                let store = SessionStore::open(&dir)?;
-                let Some(session) = store.load()? else {
-                    return Ok(None);
-                };
-                let secret = store
-                    .load_secret(&session)?
-                    .ok_or_else(|| ConfedError::Auth("nothing is stored".into()))?;
-                Ok(Some(Connection {
-                    base_url: session.base_url.clone(),
-                    flavor: session.flavor,
-                    auth_method: session.auth_method,
-                    username: session.username.clone(),
-                    secret,
-                    source: format!("{}/.session.db", member.dir),
-                    session: Some(session),
-                    members: Default::default(),
-                }))
-            })();
-            match own {
-                Ok(Some(connection)) => {
-                    members.insert(member.space_key, Ok(connection));
-                }
-                Ok(None) => {}
-                Err(e) => {
-                    members.insert(member.space_key, Err(e.to_string()));
-                }
-            }
-        }
-    }
+    let members = if flagged.is_none() {
+        member_connections(instance)?
+    } else {
+        BTreeMap::new()
+    };
     Ok(Connection {
         base_url,
         flavor,
@@ -301,6 +273,48 @@ pub fn connection(ctx: &Context, instance: &Instance) -> Result<Connection> {
         session,
         members,
     })
+}
+
+fn member_connections(
+    instance: &Instance,
+) -> Result<BTreeMap<String, std::result::Result<Connection, String>>> {
+    let mut members = BTreeMap::new();
+    for member in instance.enabled_members()? {
+        let dir = instance.member_dir(&member);
+        if !SessionStore::exists(&dir) {
+            continue;
+        }
+        match member_connection(&member, &dir) {
+            Ok(Some(connection)) => {
+                members.insert(member.space_key, Ok(connection));
+            }
+            Ok(None) => {}
+            Err(e) => {
+                members.insert(member.space_key, Err(e.to_string()));
+            }
+        }
+    }
+    Ok(members)
+}
+
+fn member_connection(member: &Member, dir: &Path) -> Result<Option<Connection>> {
+    let store = SessionStore::open(dir)?;
+    let Some(session) = store.load()? else {
+        return Ok(None);
+    };
+    let secret = store
+        .load_secret(&session)?
+        .ok_or_else(|| ConfedError::Auth("nothing is stored".into()))?;
+    Ok(Some(Connection {
+        base_url: session.base_url.clone(),
+        flavor: session.flavor,
+        auth_method: session.auth_method,
+        username: session.username.clone(),
+        secret,
+        source: format!("{}/.session.db", member.dir),
+        session: Some(session),
+        members: BTreeMap::new(),
+    }))
 }
 
 fn prompt_secret(ctx: &Context) -> Result<Secret> {
@@ -358,7 +372,7 @@ pub struct SpaceRun {
 
 /// Run a single-space command in each member, `parallel` at a time, each in
 /// its own context over the shared client. Results come back in key order.
-pub async fn each_space<F, Fut>(
+pub async fn run_each_space<F, Fut>(
     ctx: &Context,
     instance: &Instance,
     members: &[Member],
@@ -395,9 +409,7 @@ where
 /// requests in flight across all of them, so this only bounds the local work.
 fn parallelism(ctx: &Context, client: Option<&dyn ConfluenceClient>, spaces: usize) -> usize {
     let cap = match ctx.concurrency() {
-        0 => client
-            .map(|c| c.capabilities().max_request_concurrency)
-            .unwrap_or(4),
+        0 => client.map_or(4, |c| c.capabilities().max_request_concurrency),
         n => n,
     };
     cap.clamp(1, spaces.max(1))

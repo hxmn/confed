@@ -6,9 +6,9 @@ use super::locate::{locate, Found};
 use super::Connection;
 use crate::cli::{InstanceJournalArgs, InstanceMvArgs};
 use crate::context::Context;
-use crate::output::{plural, Output};
+use crate::output::{plural, Output, Style};
 use confed_api::{ConfluenceClient, MovePosition, SpaceId};
-use confed_core::crossmove::{self, MovePlan, MoveRequest, OnConflict, SpaceRef};
+use confed_core::crossmove::{self, MovePlan, MoveRequest, OnConflict, PlannedPage, SpaceRef};
 use confed_core::error::{ConfedError, Result};
 use confed_core::instance::{Instance, JournalEntry, Member, Step};
 use confed_core::lock::WorkspaceLock;
@@ -97,6 +97,18 @@ fn require_open(
     Ok(())
 }
 
+fn opened<'a>(spaces: &'a BTreeMap<String, Workspace>, key: &str) -> &'a Workspace {
+    spaces
+        .get(key)
+        .expect("require_open refuses a move whose spaces are not open")
+}
+
+fn opened_mut<'a>(spaces: &'a mut BTreeMap<String, Workspace>, key: &str) -> &'a mut Workspace {
+    spaces
+        .get_mut(key)
+        .expect("require_open refuses a move whose spaces are not open")
+}
+
 fn engine_for(
     ctx: &Context,
     client: &Arc<dyn ConfluenceClient>,
@@ -115,6 +127,10 @@ fn engine_for(
     .with_progress(ctx.progress_for(Some(key))))
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one move reads in order: what is named, the locks, the plan, the question, the move"
+)]
 pub async fn run(
     ctx: &mut Context,
     args: &InstanceMvArgs,
@@ -172,7 +188,7 @@ pub async fn run(
     let src_member = match (&children_of, sources.first()) {
         (Some((member, _)), _) => member.clone(),
         (None, Some(first)) => first.member().clone(),
-        (None, None) => unreachable!("refused above"),
+        (None, None) => unreachable!("a move that names no page is refused before this"),
     };
     if let Some(other) = sources
         .iter()
@@ -242,68 +258,27 @@ pub async fn run(
         &unopened,
         &[src_member.space_key.clone(), dest_member.space_key.clone()],
     )?;
-    let src_ref = space_ref(&src_member, &spaces[&src_member.space_key])?;
-    let dst_ref = space_ref(&dest_member, &spaces[&dest_member.space_key])?;
+    let src_ref = space_ref(&src_member, opened(&spaces, &src_member.space_key))?;
+    let dst_ref = space_ref(&dest_member, opened(&spaces, &dest_member.space_key))?;
 
     // Both sides locked and fetched before the plan.
     let mut locks = lock_all(&spaces, &[src_ref.key.clone(), dst_ref.key.clone()])?;
     if args.push_first {
-        let ws = spaces.get_mut(&src_ref.key).expect("opened");
+        let ws = opened_mut(&mut spaces, &src_ref.key);
         let roots = match &children_of {
             Some((_, parent)) => children(ws, parent)?,
             None => root_ids.clone(),
         };
-        let mut scope = Vec::new();
-        for root in &roots {
-            if let Some(page) = ws.state().get_page(root)? {
-                scope.push(page.local_path.clone());
-                // Its children, when it has a folder of them: a scope entry
-                // that matches nothing is refused (exit 6).
-                let children = paths::children_dir(&page.local_path);
-                if ws.absolute(&children).is_dir() {
-                    scope.push(format!("{children}/**"));
-                }
-            }
-        }
-        let engine = engine_for(ctx, &client, ws, concurrency)?;
-        let pushed = engine
-            .push(
-                ws,
-                &PushOptions {
-                    scope,
-                    message: args.message.clone(),
-                    with_attachments: true,
-                    with_comments: true,
-                    ..Default::default()
-                },
-            )
-            .await?;
-        if !pushed.failed.is_empty() || !pushed.skipped.is_empty() {
-            return Err(ConfedError::state(format!(
-                "--push-first could not push everything: {}",
-                pushed
-                    .failed
-                    .iter()
-                    .map(|f| format!("{}: {}", f.page_id, f.error))
-                    .chain(
-                        pushed
-                            .skipped
-                            .iter()
-                            .map(|s| format!("{}: {}", s.path, s.reason))
-                    )
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            )));
-        }
+        push_first(ctx, &client, ws, &roots, args.message.clone(), concurrency).await?;
     }
     for key in [&src_ref.key, &dst_ref.key] {
-        let ws = spaces.get_mut(key).expect("opened");
+        let ws = opened_mut(&mut spaces, key);
         engine_for(ctx, &client, ws, concurrency)?
             .fetch(ws, &FetchOptions::default())
             .await?;
     }
     if let Some((_, parent)) = &children_of {
-        root_ids = children(&spaces[&src_ref.key], parent)?;
+        root_ids = children(opened(&spaces, &src_ref.key), parent)?;
         if root_ids.is_empty() {
             return Err(ConfedError::NotFound(format!(
                 "page {parent} has no pages under it in space {}",
@@ -316,7 +291,7 @@ pub async fn run(
     // move, the destination and the pages beside it. Pulled, and only them.
     let mut pulled = Vec::new();
     {
-        let ws = spaces.get_mut(&src_ref.key).expect("opened");
+        let ws = opened_mut(&mut spaces, &src_ref.key);
         let wanted = with_subtrees(ws, &root_ids)?;
         pulled.extend(pull_missing(ctx, &client, ws, wanted, concurrency).await?);
     }
@@ -345,13 +320,20 @@ pub async fn run(
                 named_there.push(page_id);
             }
         }
-        let ws = spaces.get_mut(&dst_ref.key).expect("opened");
+        let ws = opened_mut(&mut spaces, &dst_ref.key);
         let wanted = with_ancestors(ws, &named_there)?;
         pulled.extend(pull_missing(ctx, &client, ws, wanted, concurrency).await?);
     }
 
-    let (position, target_id, new_parent_id) =
-        placement(ctx, &instance, &client, &spaces[&dst_ref.key], &dest, args).await?;
+    let (position, target_id, new_parent_id) = placement(
+        ctx,
+        &instance,
+        &client,
+        opened(&spaces, &dst_ref.key),
+        &dest,
+        args,
+    )
+    .await?;
     let request = MoveRequest {
         roots: root_ids,
         source: src_ref,
@@ -472,9 +454,62 @@ pub async fn run(
     )
     .await
     .map_err(|e| with_resume_hint(e, &id))?;
-    after_move(&mut spaces, &plan)?;
+    drop_rules_page(&mut spaces, &plan)?;
     drop(locks);
     Ok(with_pulled(describe(ctx, &plan, Some(&id), false)))
+}
+
+async fn push_first(
+    ctx: &Context,
+    client: &Arc<dyn ConfluenceClient>,
+    ws: &mut Workspace,
+    roots: &[String],
+    message: Option<String>,
+    concurrency: usize,
+) -> Result<()> {
+    let mut scope = Vec::new();
+    for root in roots {
+        if let Some(page) = ws.state().get_page(root)? {
+            scope.push(page.local_path.clone());
+            // Its children, when it has a folder of them: a scope entry
+            // that matches nothing is refused (exit 6).
+            let children = paths::children_dir(&page.local_path);
+            if ws.absolute(&children).is_dir() {
+                scope.push(format!("{children}/**"));
+            }
+        }
+    }
+    let engine = engine_for(ctx, client, ws, concurrency)?;
+    let pushed = engine
+        .push(
+            ws,
+            &PushOptions {
+                scope,
+                message,
+                with_attachments: true,
+                with_comments: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+    if !pushed.failed.is_empty() || !pushed.skipped.is_empty() {
+        return Err(ConfedError::state(format!(
+            "--push-first could not push everything: {}",
+            pushed
+                .failed
+                .iter()
+                .map(|f| format!("{}: {}", f.page_id, f.error))
+                .chain(
+                    pushed
+                        .skipped
+                        .iter()
+                        .map(|s| format!("{}: {}", s.path, s.reason))
+                )
+                .collect::<Vec<_>>()
+                .join("; ")
+        )));
+    }
+    Ok(())
 }
 
 /// The pages directly under `parent`, in their order, as the last fetch listed them.
@@ -574,7 +609,7 @@ async fn pull_missing(
 
 /// The source loses its rules page with the move: unset it there, and take
 /// the rules out of its agent docs.
-fn after_move(spaces: &mut BTreeMap<String, Workspace>, plan: &MovePlan) -> Result<()> {
+fn drop_rules_page(spaces: &mut BTreeMap<String, Workspace>, plan: &MovePlan) -> Result<()> {
     if plan.rules_page.is_some() {
         if let Some(ws) = spaces.get(&plan.source.key) {
             ws.state()
@@ -674,12 +709,12 @@ async fn placement(
     ctx: &Context,
     instance: &Instance,
     client: &Arc<dyn ConfluenceClient>,
-    dst: &Workspace,
+    ws: &Workspace,
     dest: &Found,
     args: &InstanceMvArgs,
 ) -> Result<(MovePosition, String, Option<String>)> {
     let parent_of = |id: &str| -> Result<Option<String>> {
-        Ok(dst.state().get_remote(id)?.and_then(|r| r.parent_id))
+        Ok(ws.state().get_remote(id)?.and_then(|r| r.parent_id))
     };
     for (sibling, position) in [
         (&args.before, MovePosition::Before),
@@ -697,20 +732,20 @@ async fn placement(
     }
 
     // The parent the page goes under, or `None` for the top of the space.
-    let parent: Option<String> = match dest {
-        Found::Page { page_id, .. } => Some(page_id.clone()),
+    let parent = match dest {
+        Found::Page { page_id, .. } => page_id.clone(),
         Found::NewPath {
             parent: Some(parent),
             ..
-        } => Some(parent.clone()),
+        } => parent.clone(),
         Found::SpaceTop { .. } | Found::NewPath { parent: None, .. } => {
-            let key = dst.space_key()?;
+            let key = ws.space_key()?;
             let home = client.get_space(&key).await?.homepage_id.map(|h| h.0);
             match (home, args.root) {
-                (Some(home), false) => Some(home),
+                (Some(home), false) => home,
                 (home, _) => {
                     // A top-level page: beside the home page, or the last root page.
-                    let roots: Vec<_> = dst
+                    let roots: Vec<_> = ws
                         .state()
                         .all_remote()?
                         .into_iter()
@@ -728,24 +763,12 @@ async fn placement(
                 }
             }
         }
-        Found::LocalOnly { .. } => unreachable!("refused before"),
+        Found::LocalOnly { .. } => unreachable!("run refuses an unpushed destination"),
     };
-    let parent = parent.expect("set above");
 
     if let Some(index) = args.position {
-        let mut siblings: Vec<_> = dst
-            .state()
-            .all_remote()?
-            .into_iter()
-            .filter(|r| !r.deleted && r.parent_id.as_deref() == Some(parent.as_str()))
-            .collect();
-        siblings.sort_by(|a, b| {
-            a.position
-                .cmp(&b.position)
-                .then_with(|| a.title.cmp(&b.title))
-        });
-        if let Some(sibling) = siblings.get(index) {
-            return Ok((MovePosition::Before, sibling.page_id.clone(), Some(parent)));
+        if let Some(sibling) = children(ws, &parent)?.into_iter().nth(index) {
+            return Ok((MovePosition::Before, sibling, Some(parent)));
         }
     }
     Ok((MovePosition::Append, parent.clone(), Some(parent)))
@@ -761,13 +784,13 @@ fn move_local_file(
     dest: &Found,
     dry_run: bool,
 ) -> Result<Output> {
-    let src = instance.open_workspace(member)?;
+    let from_ws = instance.open_workspace(member)?;
     let dest_member = dest.member().clone();
-    let dst = instance.open_workspace(&dest_member)?;
+    let to_ws = instance.open_workspace(&dest_member)?;
     let name = path.rsplit('/').next().unwrap_or(path).to_string();
     let target = match dest {
         Found::Page { page_id, .. } => {
-            let parent = dst.state().get_page(page_id)?.ok_or_else(|| {
+            let parent = to_ws.state().get_page(page_id)?.ok_or_else(|| {
                 ConfedError::NotFound(format!(
                     "page {page_id} is not tracked in {}",
                     dest_member.dir
@@ -785,15 +808,15 @@ fn move_local_file(
     };
     let _locks = {
         let mut both = [
-            (member.space_key.clone(), &src),
-            (dest_member.space_key.clone(), &dst),
+            (member.space_key.clone(), &from_ws),
+            (dest_member.space_key.clone(), &to_ws),
         ];
         both.sort_by(|a, b| a.0.cmp(&b.0));
         both.iter()
             .map(|(_, ws)| ws.lock())
             .collect::<Result<Vec<_>>>()?
     };
-    if dst.absolute(&target).exists() {
+    if to_ws.absolute(&target).exists() {
         return Err(ConfedError::state(format!(
             "{}:{target} already exists",
             dest_member.space_key
@@ -836,16 +859,27 @@ fn move_local_file(
             return Ok(Output::new(json!({ "cancelled": true }), "Cancelled.\n"));
         }
     }
+    move_files(&from_ws, &to_ws, path, &target)?;
+    Ok(Output::new(
+        report(false),
+        format!(
+            "Moved {what} (a new page: `confed -C {} push` creates it)\n",
+            dest_member.dir
+        ),
+    ))
+}
+
+fn move_files(from_ws: &Workspace, to_ws: &Workspace, path: &str, target: &str) -> Result<()> {
     for (from, to) in [
-        (path.to_string(), target.clone()),
-        (paths::children_dir(path), paths::children_dir(&target)),
-        (paths::sidecar_for(path), paths::sidecar_for(&target)),
+        (path.to_string(), target.to_string()),
+        (paths::children_dir(path), paths::children_dir(target)),
+        (paths::sidecar_for(path), paths::sidecar_for(target)),
     ] {
-        let from_abs = src.absolute(&from);
+        let from_abs = from_ws.absolute(&from);
         if !from_abs.exists() {
             continue;
         }
-        let to_abs = dst.absolute(&to);
+        let to_abs = to_ws.absolute(&to);
         if let Some(parent) = to_abs.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|e| ConfedError::io(format!("creating {}", parent.display()), e))?;
@@ -854,22 +888,16 @@ fn move_local_file(
             .map_err(|e| ConfedError::io(format!("moving {from}"), e))?;
     }
     // A parent named by id belonged to the other space.
-    let text = std::fs::read_to_string(dst.absolute(&target))
+    let text = std::fs::read_to_string(to_ws.absolute(target))
         .map_err(|e| ConfedError::io(format!("reading {target}"), e))?;
-    let mut file = confed_core::frontmatter::parse(&text, &target)?;
+    let mut file = confed_core::frontmatter::parse(&text, target)?;
     if file.frontmatter.parent_id.take().is_some() {
-        confed_core::sync::write_atomic(&dst.absolute(&target), &file.render()?)?;
+        confed_core::sync::write_atomic(&to_ws.absolute(target), &file.render()?)?;
     }
     if let Some(dir) = Path::new(path).parent() {
-        confed_core::sync::prune_empty_dirs(src.root(), &src.root().join(dir));
+        confed_core::sync::prune_empty_dirs(from_ws.root(), &from_ws.root().join(dir));
     }
-    Ok(Output::new(
-        report(false),
-        format!(
-            "Moved {what} (a new page: `confed -C {} push` creates it)\n",
-            dest_member.dir
-        ),
-    ))
+    Ok(())
 }
 
 /// Plans with more pages than this are shown by their roots, unless -v.
@@ -902,16 +930,71 @@ fn describe(ctx: &Context, plan: &MovePlan, journal_id: Option<&str>, dry_run: b
         style.bold(&plan.source.key),
         style.bold(&plan.dest.key)
     );
-    let to_path = |page: &crossmove::PlannedPage| {
+    write_trees(&mut human, ctx, plan, &roots);
+    let renames = plan.renames();
+    if !renames.is_empty() {
+        let _ = writeln!(
+            human,
+            "\n{}:",
+            if dry_run {
+                "Titles that change"
+            } else {
+                "Renamed"
+            }
+        );
+        for (page, to) in &renames {
+            let why = match page.rename_reason.as_deref() {
+                Some("conflict_suffix") => "taken in the destination",
+                Some("title_map") => "--title-map",
+                Some("destination_path") => "the destination path",
+                _ => "",
+            };
+            let _ = writeln!(human, "  \"{}\" → \"{to}\"  {}", page.title, style.dim(why));
+        }
+    }
+    write_links(&mut human, style, plan, dry_run);
+    if !plan.blocking.is_empty() {
+        let _ = writeln!(human, "\n{}", style.red("What stops it:"));
+        for blocker in &plan.blocking {
+            let suggestion = blocker
+                .suggested_title
+                .as_ref()
+                .map(|t| style.dim(&format!("  (--on-conflict suffix: \"{t}\")")))
+                .unwrap_or_default();
+            let _ = writeln!(human, "  - {}{suggestion}", blocker.message);
+        }
+    }
+    write_verified(&mut human, style, plan);
+    if let Some(id) = journal_id {
+        let _ = writeln!(human, "\n{}", style.dim(&format!("journal: {id}")));
+    }
+
+    let mut output =
+        Output::new(plan_json(plan, journal_id, dry_run), human).warn_all(plan.warnings.clone());
+    // A link that reached a page before the move and reaches nothing now,
+    // which confed could not repair: the move is done, but not well.
+    if !plan.links_lost.is_empty() {
+        output = output.warn(format!(
+            "{} that reached a page before the move reach nothing now, and could not be \
+             repaired; fix them by hand (see links_lost), then `confed pull` both spaces",
+            plural(plan.links_lost.len(), "link", "links")
+        ));
+        output.exit = confed_core::error::ExitCode::Partial;
+    }
+    output
+}
+
+fn write_trees(human: &mut String, ctx: &Context, plan: &MovePlan, roots: &[&PlannedPage]) {
+    let style = &ctx.style;
+    let to_path = |page: &PlannedPage| {
         plan.moved
             .iter()
             .find(|m| m.page_id == page.page_id)
-            .map(|m| m.to.path.clone())
-            .unwrap_or_else(|| page.to_path.clone())
+            .map_or_else(|| page.to_path.clone(), |m| m.to.path.clone())
     };
     if plan.pages.len() > LISTED_PAGES && ctx.global.verbose == 0 {
         // Each root, and how many pages go with it.
-        for root in &roots {
+        for root in roots {
             let under = plan.subtree_of(&root.page_id).len() - 1;
             let with = if under > 0 {
                 style.dim(&format!("  (+{} under it)", plural(under, "page", "pages")))
@@ -950,27 +1033,9 @@ fn describe(ctx: &Context, plan: &MovePlan, journal_id: Option<&str>, dry_run: b
             );
         }
     }
-    let renames = plan.renames();
-    if !renames.is_empty() {
-        let _ = writeln!(
-            human,
-            "\n{}:",
-            if dry_run {
-                "Titles that change"
-            } else {
-                "Renamed"
-            }
-        );
-        for (page, to) in &renames {
-            let why = match page.rename_reason.as_deref() {
-                Some("conflict_suffix") => "taken in the destination",
-                Some("title_map") => "--title-map",
-                Some("destination_path") => "the destination path",
-                _ => "",
-            };
-            let _ = writeln!(human, "  \"{}\" → \"{to}\"  {}", page.title, style.dim(why));
-        }
-    }
+}
+
+fn write_links(human: &mut String, style: &Style, plan: &MovePlan, dry_run: bool) {
     if !plan.links.is_empty() {
         let verb = match (dry_run, plan.rewrite_links) {
             (_, false) => "Links left as they are (--no-rewrite-links)",
@@ -1013,17 +1078,9 @@ fn describe(ctx: &Context, plan: &MovePlan, journal_id: Option<&str>, dry_run: b
             );
         }
     }
-    if !plan.blocking.is_empty() {
-        let _ = writeln!(human, "\n{}", style.red("What stops it:"));
-        for blocker in &plan.blocking {
-            let suggestion = blocker
-                .suggested_title
-                .as_ref()
-                .map(|t| style.dim(&format!("  (--on-conflict suffix: \"{t}\")")))
-                .unwrap_or_default();
-            let _ = writeln!(human, "  - {}{suggestion}", blocker.message);
-        }
-    }
+}
+
+fn write_verified(human: &mut String, style: &Style, plan: &MovePlan) {
     if let Some(verified) = &plan.verified {
         let left = match verified.source_remaining_count {
             0 => format!("nothing is left in {}", plan.source.key),
@@ -1042,10 +1099,10 @@ fn describe(ctx: &Context, plan: &MovePlan, journal_id: Option<&str>, dry_run: b
             plan.dest.key
         );
     }
-    if let Some(id) = journal_id {
-        let _ = writeln!(human, "\n{}", style.dim(&format!("journal: {id}")));
-    }
+}
 
+fn plan_json(plan: &MovePlan, journal_id: Option<&str>, dry_run: bool) -> serde_json::Value {
+    let titles = plan.renames();
     let moved: Vec<_> = if plan.moved.is_empty() {
         plan.pages
             .iter()
@@ -1070,7 +1127,7 @@ fn describe(ctx: &Context, plan: &MovePlan, journal_id: Option<&str>, dry_run: b
         .iter()
         .map(|r| json!({ "page_id": r.page_id, "space": r.space, "count": r.count, "version": r.version }))
         .collect();
-    let renamed: Vec<_> = renames
+    let renamed: Vec<_> = titles
         .iter()
         .map(|(page, to)| {
             json!({
@@ -1081,51 +1138,36 @@ fn describe(ctx: &Context, plan: &MovePlan, journal_id: Option<&str>, dry_run: b
             })
         })
         .collect();
-    let mut output = Output::new(
-        json!({
-            "dry_run": dry_run,
-            "journal_id": journal_id,
-            "source": plan.source.key,
-            "dest": plan.dest.key,
-            "roots": plan.root_ids(),
-            "position": plan.position,
-            "target_id": plan.target_id,
-            "new_parent_id": plan.new_parent_id,
-            "summary": {
-                "pages": plan.pages.len(),
-                "roots": roots.len(),
-                "attachments": plan.pages.iter().map(|p| p.attachments).sum::<usize>(),
-                "comments": plan.pages.iter().map(|p| p.comments).sum::<usize>(),
-                "renamed": renames.len(),
-                "links": plan.links.len(),
-                "blocking": plan.blocking.len(),
-            },
-            "pages": plan.pages,
-            "renamed": renamed,
-            "blocking": plan.blocking,
-            "links": plan.links,
-            "moved": moved,
-            "links_rewritten": rewritten,
-            "links_by_server": plan.links_by_server,
-            "links_broken": plan.links_broken,
-            "links_lost": plan.links_lost,
-            "verified": plan.verified,
-            "warnings": plan.warnings,
-        }),
-        human,
-    )
-    .warn_all(plan.warnings.clone());
-    // A link that reached a page before the move and reaches nothing now,
-    // which confed could not repair: the move is done, but not well.
-    if !plan.links_lost.is_empty() {
-        output = output.warn(format!(
-            "{} that reached a page before the move reach nothing now, and could not be \
-             repaired; fix them by hand (see links_lost), then `confed pull` both spaces",
-            plural(plan.links_lost.len(), "link", "links")
-        ));
-        output.exit = confed_core::error::ExitCode::Partial;
-    }
-    output
+    json!({
+        "dry_run": dry_run,
+        "journal_id": journal_id,
+        "source": plan.source.key,
+        "dest": plan.dest.key,
+        "roots": plan.root_ids(),
+        "position": plan.position,
+        "target_id": plan.target_id,
+        "new_parent_id": plan.new_parent_id,
+        "summary": {
+            "pages": plan.pages.len(),
+            "roots": plan.pages.iter().filter(|p| p.depth == 0).count(),
+            "attachments": plan.pages.iter().map(|p| p.attachments).sum::<usize>(),
+            "comments": plan.pages.iter().map(|p| p.comments).sum::<usize>(),
+            "renamed": titles.len(),
+            "links": plan.links.len(),
+            "blocking": plan.blocking.len(),
+        },
+        "pages": plan.pages,
+        "renamed": renamed,
+        "blocking": plan.blocking,
+        "links": plan.links,
+        "moved": moved,
+        "links_rewritten": rewritten,
+        "links_by_server": plan.links_by_server,
+        "links_broken": plan.links_broken,
+        "links_lost": plan.links_lost,
+        "verified": plan.verified,
+        "warnings": plan.warnings,
+    })
 }
 
 /// The journal entry a resume or abort means: the one named, or the only
@@ -1189,7 +1231,7 @@ pub async fn resume(
     )
     .await
     .map_err(|e| with_resume_hint(e, &entry.id))?;
-    after_move(&mut spaces, &plan)?;
+    drop_rules_page(&mut spaces, &plan)?;
     drop(locks);
     let mut output = describe(ctx, &plan, Some(&entry.id), false);
     output.result["resumed_from"] = json!(entry.state);

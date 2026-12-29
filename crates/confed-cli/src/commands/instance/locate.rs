@@ -14,7 +14,7 @@ use confed_core::error::{ConfedError, ExitCode, Result};
 use confed_core::instance::{Instance, Member};
 use confed_core::worktree;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::btree_map::{BTreeMap, Entry};
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -79,7 +79,7 @@ pub async fn locate(
         }
         match parsed.target {
             UrlRef::Page { id, space } => {
-                return by_id(instance, client, &members, &id, space.as_deref()).await
+                return find_by_id(instance, client, &members, &id, space.as_deref()).await
             }
             UrlRef::Space { space } => {
                 let member = instance
@@ -91,7 +91,7 @@ pub async fn locate(
                 let member = instance
                     .member(&space)?
                     .ok_or_else(|| unregistered(&space, &members))?;
-                let page_id = by_title(instance, client, &member, &title).await?;
+                let page_id = find_by_title(instance, client, &member, &title).await?;
                 return Ok(Found::Page { member, page_id });
             }
         }
@@ -103,7 +103,7 @@ pub async fn locate(
             .ok_or_else(|| unregistered(key, &members))?;
         (member, path.trim_start_matches('/').to_string())
     } else if !reference.is_empty() && reference.chars().all(|c| c.is_ascii_digit()) {
-        return by_id(instance, client, &members, reference, None).await;
+        return find_by_id(instance, client, &members, reference, None).await;
     } else {
         let absolute = normalize(&ctx.cwd.join(reference));
         let member = instance.member_for_path(&absolute)?.ok_or_else(|| {
@@ -132,7 +132,20 @@ pub async fn locate(
         )));
     }
 
+    find_in_space(instance, member, path, as_destination)
+}
+
+fn find_in_space(
+    instance: &Instance,
+    member: Member,
+    path: String,
+    as_destination: bool,
+) -> Result<Found> {
     let ws = instance.open_workspace(&member)?;
+    #[expect(
+        clippy::case_sensitive_file_extension_comparisons,
+        reason = "a page file ends in a lowercase .md, on every platform"
+    )]
     let with_md = if path.ends_with(".md") {
         path.clone()
     } else {
@@ -198,7 +211,7 @@ pub async fn locate(
 
 /// A page by id: tracked or listed in a registered workspace (the one its
 /// URL names first), or else wherever the server says it is.
-async fn by_id(
+async fn find_by_id(
     instance: &Instance,
     client: Option<&Arc<dyn ConfluenceClient>>,
     members: &[Member],
@@ -256,7 +269,7 @@ async fn by_id(
 
 /// A page by its exact title in one space: what the workspace knows, then
 /// what the server answers.
-async fn by_title(
+async fn find_by_title(
     instance: &Instance,
     client: Option<&Arc<dyn ConfluenceClient>>,
     member: &Member,
@@ -427,11 +440,11 @@ async fn describe(
     }
     let state = match &path {
         Some(path) => {
-            if !scans.contains_key(&member.space_key) {
-                scans.insert(member.space_key.clone(), worktree::scan(&ws)?);
-            }
-            scans[&member.space_key]
-                .pages
+            let scan = match scans.entry(member.space_key.clone()) {
+                Entry::Occupied(known) => known.into_mut(),
+                Entry::Vacant(slot) => slot.insert(worktree::scan(&ws)?),
+            };
+            scan.pages
                 .iter()
                 .find(|s| &s.path == path || (page_id.is_some() && s.page_id == page_id))
                 .map(|s| s.state.as_str())
@@ -493,14 +506,8 @@ pub async fn tree(
     };
     let mut output = tree::render(ctx, &nodes, root.as_deref(), args.depth, &member.space_key)?;
     output.result["dir"] = json!(member.dir);
-    if output.result["pages"]
-        .as_array()
-        .is_some_and(|p| p.is_empty())
-        && root.is_some()
-    {
-        output
-            .human
-            .push_str(&format!("{}\n", ctx.style.dim("(no pages under it)")));
+    if output.result["pages"].as_array().is_some_and(Vec::is_empty) && root.is_some() {
+        let _ = writeln!(output.human, "{}", ctx.style.dim("(no pages under it)"));
     }
     Ok(output)
 }

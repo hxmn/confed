@@ -5,7 +5,7 @@
 //! reports the results side by side ([`super::report`]): a space's `result`
 //! is exactly what the command prints there on its own.
 
-use super::{each_space, report, selected, Connection};
+use super::{report, run_each_space, selected, Connection};
 use crate::cli::{
     DoctorArgs, FetchArgs, InstanceDoctorArgs, InstanceFetchArgs, InstancePullArgs,
     InstancePushArgs, InstanceSearchArgs, InstanceStatusArgs, PullArgs, PushArgs, StatusArgs,
@@ -15,14 +15,16 @@ use crate::commands::{agent_docs, status};
 use crate::commands::{fetch as fetch_cmd, pull as pull_cmd, push as push_cmd};
 use crate::context::Context;
 use crate::output::{plural, Output};
-use confed_api::{BodyFormat, PageId};
+use confed_api::{BodyFormat, ConfluenceClient, PageId};
 use confed_core::crossmove;
 use confed_core::error::{ConfedError, ExitCode, Result};
 use confed_core::instance;
 use confed_core::session::SessionStore;
+use confed_core::workspace::Workspace;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fmt::Write;
+use std::path::Path;
 
 pub async fn status(
     ctx: &mut Context,
@@ -39,7 +41,7 @@ pub async fn status(
         summary: args.summary,
     };
     let single = &single;
-    let runs = each_space(
+    let runs = run_each_space(
         ctx,
         &instance,
         &members,
@@ -70,7 +72,7 @@ pub async fn fetch(
         allow_mass_delete: false,
     };
     let single = &single;
-    let runs = each_space(
+    let runs = run_each_space(
         ctx,
         &instance,
         &members,
@@ -104,7 +106,7 @@ pub async fn pull(
         allow_mass_delete: false,
     };
     let single = &single;
-    let runs = each_space(
+    let runs = run_each_space(
         ctx,
         &instance,
         &members,
@@ -160,7 +162,7 @@ pub async fn push(
 
     let preview = single(true);
     let preview = &preview;
-    let planned = each_space(
+    let planned = run_each_space(
         ctx,
         &instance,
         &members,
@@ -199,39 +201,28 @@ pub async fn push(
     // Show it all, then ask — or be told.
     let mut preview = report(ctx, planned, json!({ "dry_run": true }));
     for run in &refused {
-        preview.human.push_str(&format!(
-            "{}\n",
+        let _ = writeln!(
+            preview.human,
+            "{}",
             ctx.style
                 .red(&format!("{}: refused, not pushed", run.member.space_key))
-        ));
-    }
-    if !ctx.global.yes {
-        if !ctx.is_interactive() {
-            return Err(ConfedError::usage_with_hint(
-                format!(
-                    "{} would push; `confed instance push` asks before sending",
-                    plural(with_work.len(), "space", "spaces")
-                ),
-                "review with `confed instance push --dry-run`, then pass --yes",
-            ));
-        }
-        eprintln!("{}", preview.human.trim_end());
-        let question = format!(
-            "Push {} with \"{}\"?",
-            plural(with_work.len(), "space", "spaces"),
-            message.clone().unwrap_or_default()
         );
-        if !crate::prompt::confirm(&question, false)? {
-            return Ok(Output::new(
-                json!({ "cancelled": true, "spaces": [] }),
-                "Cancelled.\n",
-            ));
-        }
+    }
+    if !confirm_push(
+        ctx,
+        &preview.human,
+        with_work.len(),
+        message.as_deref().unwrap_or_default(),
+    )? {
+        return Ok(Output::new(
+            json!({ "cancelled": true, "spaces": [] }),
+            "Cancelled.\n",
+        ));
     }
 
     let real = single(false);
     let real = &real;
-    let mut runs = each_space(
+    let mut runs = run_each_space(
         ctx,
         &instance,
         &with_work,
@@ -244,6 +235,28 @@ pub async fn push(
     Ok(report(ctx, runs, json!({ "dry_run": false })))
 }
 
+fn confirm_push(ctx: &Context, preview: &str, spaces: usize, message: &str) -> Result<bool> {
+    if ctx.global.yes {
+        return Ok(true);
+    }
+    if !ctx.is_interactive() {
+        return Err(ConfedError::usage_with_hint(
+            format!(
+                "{} would push; `confed instance push` asks before sending",
+                plural(spaces, "space", "spaces")
+            ),
+            "review with `confed instance push --dry-run`, then pass --yes",
+        ));
+    }
+    eprintln!("{}", preview.trim_end());
+    let question = format!(
+        "Push {} with \"{}\"?",
+        plural(spaces, "space", "spaces"),
+        message
+    );
+    crate::prompt::confirm(&question, false)
+}
+
 pub async fn doctor(
     ctx: &mut Context,
     args: &InstanceDoctorArgs,
@@ -252,10 +265,57 @@ pub async fn doctor(
     let instance = ctx.instance()?;
     let members = selected(ctx, &instance)?;
     let root = instance.root().to_path_buf();
-    let mut checks: Vec<Check> = Vec::new();
-    checks.push(Check::pass("instance root", root.display().to_string()));
+    let mut checks = vec![
+        Check::pass("instance root", root.display().to_string()),
+        check_gitignore(&root, args.fix)?,
+        check_agent_docs(&instance, args.fix)?,
+        check_credential(&root),
+    ];
 
-    // --- the root's own files -------------------------------------------
+    let spaces = open_members(&instance, &mut checks)?;
+    checks.push(check_duplicates(&spaces)?);
+    checks.push(check_journal(&instance)?);
+
+    let clients = connection.map(|c| c.clients(ctx)).transpose()?;
+    if let Some(client) = clients.as_ref().map(|c| &c.shared) {
+        if args.probe_move {
+            let page = spaces
+                .values()
+                .find_map(|ws| ws.state().all_pages().ok()?.into_iter().next())
+                .map(|p| PageId::new(p.page_id));
+            checks.push(doctor::move_check(client.as_ref(), page.as_ref()).await);
+        }
+        check_page_spaces(client.as_ref(), &spaces, &mut checks).await?;
+    }
+    drop(spaces);
+
+    let root_report = doctor::report(ctx, checks);
+    let failed = root_report.exit != ExitCode::Ok;
+
+    // The probe is asked once, in the root; never in every space.
+    let single = DoctorArgs {
+        fix: args.fix,
+        offline: args.offline,
+        probe_move: false,
+    };
+    let single = &single;
+    let runs = run_each_space(
+        ctx,
+        &instance,
+        &members,
+        clients.as_ref(),
+        |mut child| async move { doctor::run(&mut child, single).await },
+    )
+    .await;
+    let mut output = report(ctx, runs, json!({ "instance": root_report.result }));
+    output.human = format!("{}\n{}", root_report.human.trim_end(), output.human);
+    if failed && output.exit == ExitCode::Ok {
+        output.exit = ExitCode::Error;
+    }
+    Ok(output)
+}
+
+fn check_gitignore(root: &Path, fix: bool) -> Result<Check> {
     let gitignore = std::fs::read_to_string(root.join(".gitignore")).unwrap_or_default();
     let missing: Vec<&str> = instance::IGNORED_PATTERNS
         .iter()
@@ -266,41 +326,43 @@ pub async fn doctor(
         })
         .copied()
         .collect();
-    if missing.is_empty() {
-        checks.push(Check::pass(
+    let check = if missing.is_empty() {
+        Check::pass(
             "root gitignore",
             "instance state and every space's state are ignored",
-        ));
-    } else if args.fix {
-        instance::ensure_gitignore(&root)?;
-        checks.push(
-            Check::warn(
-                "root gitignore",
-                format!("not ignored: {}", missing.join(", ")),
-            )
-            .fixed(),
-        );
+        )
+    } else if fix {
+        instance::ensure_gitignore(root)?;
+        Check::warn(
+            "root gitignore",
+            format!("not ignored: {}", missing.join(", ")),
+        )
+        .fixed()
     } else {
-        checks.push(Check::warn(
+        Check::warn(
             "root gitignore",
             format!("not ignored: {} (run with --fix)", missing.join(", ")),
-        ));
-    }
+        )
+    };
+    Ok(check)
+}
 
-    let (missing_docs, stale_docs) = agent_docs::audit(&root);
-    if missing_docs.is_empty() && stale_docs.is_empty() {
-        checks.push(Check::pass(
+fn check_agent_docs(instance: &instance::Instance, fix: bool) -> Result<Check> {
+    let root = instance.root();
+    let (missing_docs, stale_docs) = agent_docs::audit(root);
+    let check = if missing_docs.is_empty() && stale_docs.is_empty() {
+        Check::pass(
             "root agent docs",
             format!("written by confed {}", agent_docs::VERSION),
-        ));
-    } else if args.fix {
-        super::setup::refresh_root_docs(&instance).ok();
+        )
+    } else if fix {
+        super::setup::refresh_root_docs(instance).ok();
         if !missing_docs.is_empty() {
             let base_url = instance.base_url()?.unwrap_or_default();
             let flavor = instance.flavor()?.unwrap_or(confed_api::Flavor::DataCenter);
-            agent_docs::write_instance(&root, &base_url, flavor, &instance.members()?)?;
+            agent_docs::write_instance(root, &base_url, flavor, &instance.members()?)?;
         }
-        checks.push(Check::warn("root agent docs", "regenerated").fixed());
+        Check::warn("root agent docs", "regenerated").fixed()
     } else {
         let mut problems: Vec<String> = missing_docs
             .iter()
@@ -311,27 +373,34 @@ pub async fn doctor(
                 .iter()
                 .map(|(n, by)| format!("{n} was written by {}", agent_docs::writer(by))),
         );
-        checks.push(Check::warn(
+        Check::warn(
             "root agent docs",
             format!("{} (run with --fix)", problems.join("; ")),
-        ));
-    }
+        )
+    };
+    Ok(check)
+}
 
-    if SessionStore::instance_exists(&root) {
-        checks.push(Check::pass(
+fn check_credential(root: &Path) -> Check {
+    if SessionStore::instance_exists(root) {
+        Check::pass(
             "shared credential",
             confed_core::session::INSTANCE_SESSION_DB_FILENAME,
-        ));
+        )
     } else {
-        checks.push(Check::warn(
+        Check::warn(
             "shared credential",
             "none in the root; each workspace uses its own (`confed instance adopt \
              --move-credentials` shares one)",
-        ));
+        )
     }
+}
 
-    // --- every member --------------------------------------------------
-    let mut spaces: BTreeMap<String, confed_core::workspace::Workspace> = BTreeMap::new();
+fn open_members(
+    instance: &instance::Instance,
+    checks: &mut Vec<Check>,
+) -> Result<BTreeMap<String, Workspace>> {
+    let mut spaces: BTreeMap<String, Workspace> = BTreeMap::new();
     for member in instance.members()? {
         match instance.open_workspace(&member) {
             Ok(ws) => {
@@ -350,28 +419,31 @@ pub async fn doctor(
             Err(e) => checks.push(Check::fail("registration", e.to_string())),
         }
     }
+    Ok(spaces)
+}
 
-    let duplicates = crossmove::duplicates(&spaces)?;
-    if duplicates.is_empty() {
-        checks.push(Check::pass(
-            "pages tracked once",
-            "no page is in two workspaces",
-        ));
+fn check_duplicates(spaces: &BTreeMap<String, Workspace>) -> Result<Check> {
+    let duplicates = crossmove::duplicates(spaces)?;
+    let check = if duplicates.is_empty() {
+        Check::pass("pages tracked once", "no page is in two workspaces")
     } else {
         let list = duplicates
             .iter()
             .map(|d| format!("{} in {}", d.page_id, d.spaces.join(" and ")))
             .collect::<Vec<_>>()
             .join("; ");
-        checks.push(Check::fail(
+        Check::fail(
             "pages tracked once",
             format!("{list}; an interrupted move: `confed instance resume`"),
-        ));
-    }
+        )
+    };
+    Ok(check)
+}
 
+fn check_journal(instance: &instance::Instance) -> Result<Check> {
     let unfinished = instance.journal_unfinished()?;
-    if unfinished.is_empty() {
-        checks.push(Check::pass("journal", "no unfinished moves"));
+    let check = if unfinished.is_empty() {
+        Check::pass("journal", "no unfinished moves")
     } else {
         let list = unfinished
             .iter()
@@ -385,98 +457,68 @@ pub async fn doctor(
             })
             .collect::<Vec<_>>()
             .join("; ");
-        checks.push(Check::fail(
+        Check::fail(
             "journal",
             format!("{list}; `confed instance resume` finishes it"),
-        ));
-    }
+        )
+    };
+    Ok(check)
+}
 
-    // --- the server: where each tracked page really is ------------------
-    let clients = connection.map(|c| c.clients(ctx)).transpose()?;
-    if let Some(client) = clients.as_ref().map(|c| &c.shared) {
-        if args.probe_move {
-            let page = spaces
-                .values()
-                .find_map(|ws| ws.state().all_pages().ok()?.into_iter().next())
-                .map(|p| PageId::new(p.page_id));
-            checks.push(doctor::move_check(client.as_ref(), page.as_ref()).await);
-        }
-        let mut astray = Vec::new();
-        for (key, ws) in &spaces {
-            let numeric = ws.space_numeric_id()?;
-            let listed: std::collections::HashSet<String> = match client
-                .list_pages(&confed_api::SpaceId {
-                    key: key.clone(),
-                    numeric,
-                })
+async fn check_page_spaces(
+    client: &dyn ConfluenceClient,
+    spaces: &BTreeMap<String, Workspace>,
+    checks: &mut Vec<Check>,
+) -> Result<()> {
+    let mut astray = Vec::new();
+    for (key, ws) in spaces {
+        let numeric = ws.space_numeric_id()?;
+        let listed: std::collections::HashSet<String> = match client
+            .list_pages(&confed_api::SpaceId {
+                key: key.clone(),
+                numeric,
+            })
+            .await
+        {
+            Ok(pages) => pages.into_iter().map(|p| p.id.0).collect(),
+            Err(e) => {
+                checks.push(Check::warn("page spaces", format!("{key}: {e}")));
+                continue;
+            }
+        };
+        for page in ws.state().all_pages()? {
+            if listed.contains(&page.page_id) {
+                continue;
+            }
+            if let Ok(found) = client
+                .get_page(&PageId::new(&page.page_id), BodyFormat::Storage)
                 .await
             {
-                Ok(pages) => pages.into_iter().map(|p| p.id.0).collect(),
-                Err(e) => {
-                    checks.push(Check::warn("page spaces", format!("{key}: {e}")));
-                    continue;
-                }
-            };
-            for page in ws.state().all_pages()? {
-                if listed.contains(&page.page_id) {
-                    continue;
-                }
-                if let Ok(found) = client
-                    .get_page(&PageId::new(&page.page_id), BodyFormat::Storage)
-                    .await
-                {
-                    if !found.summary.space_key.is_empty() && &found.summary.space_key != key {
-                        astray.push(format!(
-                            "{key}:{} is in space {} on the server",
-                            page.local_path, found.summary.space_key
-                        ));
-                    }
+                if !found.summary.space_key.is_empty() && &found.summary.space_key != key {
+                    astray.push(format!(
+                        "{key}:{} is in space {} on the server",
+                        page.local_path, found.summary.space_key
+                    ));
                 }
             }
         }
-        if astray.is_empty() {
-            checks.push(Check::pass(
-                "page spaces",
-                "every tracked page is in its workspace's space",
-            ));
-        } else {
-            checks.push(Check::fail(
-                "page spaces",
-                format!(
-                    "{}; moved outside confed — pull the space it left, then pull the one \
-                     it is in now",
-                    astray.join("; ")
-                ),
-            ));
-        }
     }
-    drop(spaces);
-
-    let root_report = doctor::report(ctx, checks);
-    let failed = root_report.exit != ExitCode::Ok;
-
-    // --- and `doctor` in each space ---------------------------------------
-    // The probe is asked once, in the root; never in every space.
-    let single = DoctorArgs {
-        fix: args.fix,
-        offline: args.offline,
-        probe_move: false,
-    };
-    let single = &single;
-    let runs = each_space(
-        ctx,
-        &instance,
-        &members,
-        clients.as_ref(),
-        |mut child| async move { doctor::run(&mut child, single).await },
-    )
-    .await;
-    let mut output = report(ctx, runs, json!({ "instance": root_report.result }));
-    output.human = format!("{}\n{}", root_report.human.trim_end(), output.human);
-    if failed && output.exit == ExitCode::Ok {
-        output.exit = ExitCode::Error;
+    if astray.is_empty() {
+        checks.push(Check::pass(
+            "page spaces",
+            "every tracked page is in its workspace's space",
+        ));
+    } else {
+        checks.push(Check::fail(
+            "page spaces",
+            format!(
+                "{}; moved outside confed — pull the space it left, then pull the one \
+                 it is in now",
+                astray.join("; ")
+            ),
+        ));
     }
-    Ok(output)
+    Ok(())
 }
 
 /// CQL across every registered space; each result names its space, and the
@@ -528,7 +570,7 @@ pub async fn search(
                 .and_then(|s| members.iter().find(|m| &m.space_key == s))
                 .map(|m| m.dir.clone())
         });
-        let where_ = match local {
+        let place = match local {
             Some((_, dir, path)) => format!("{dir}/{path}"),
             None => result.url.clone(),
         };
@@ -537,7 +579,7 @@ pub async fn search(
             "{:<8} {:<40} {}",
             space.clone().unwrap_or_default(),
             result.title,
-            style.dim(&where_)
+            style.dim(&place)
         );
         rows.push(json!({
             "page_id": result.page_id.0,

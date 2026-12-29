@@ -35,7 +35,7 @@ pub fn prepare(ctx: &mut Context) -> Result<()> {
         .resolver
         .lookup(&config::BASE_URL, ctx.global.base_url.as_deref());
     if !ctx.has_workspace() && ctx.instance_root().is_some() && elsewhere.is_none() {
-        let connection = super::instance::connection(ctx, &ctx.instance()?)?;
+        let connection = super::instance::read_connection(ctx, &ctx.instance()?)?;
         let client = connection.client(ctx)?;
         ctx.set_client(client);
         return Ok(());
