@@ -1,27 +1,8 @@
-//! Moving a page, with the pages under it, to another space of the same
-//! instance (`confed instance mv`). Design note: docs/design/07-instance-roots.md.
-//!
-//! The server does the move: one call on the subtree's root, after which
-//! Confluence has moved every descendant with it, and ids, versions, history,
-//! comments, attachments and labels are what they were. What confed adds is
-//! everything around that call:
-//!
-//! - a **plan** ([`plan`]), made with every check done before anything is
-//!   written: the pages are in sync, no title collides in the destination,
-//!   the user may do it, nothing special is in the way, and which links will
-//!   need fixing;
-//! - the **local half**: each page's file, sidecar and state rows go from the
-//!   source workspace to the destination, re-keyed to their new paths, without
-//!   downloading anything again;
-//! - **links**: a link by title means "this space" when it names no space,
-//!   so moving a page breaks every such link to it from the space it left,
-//!   and every such link from it to a page left behind. [`rewrite_links`]
-//!   fixes them in storage, touching nothing but `ri:space-key` and
-//!   `ri:content-title`;
-//! - a **journal** (`.confed-instance.db`), written before each step, so an
-//!   interrupted move is finished by [`execute`] from where it stopped, every
-//!   step asking the server or the disk what is already done rather than
-//!   assuming.
+//! Moving pages, each with the pages under it, to another space of the same instance (`confed
+//! instance mv`, ADR-0018). [`plan`] or [`draft`] checks everything and works out the move
+//! without writing; [`execute`] makes it, step by step, recording each in the instance's
+//! journal so that an interrupted move can be resumed; [`abort`] undoes one the server has not
+//! started.
 
 use crate::error::{ConfedError, Result};
 use crate::frontmatter;
@@ -45,19 +26,18 @@ pub use links::{link_targets, rewrite_links, LinkContext, LinkTarget, PageExists
 /// The journal's name for this operation.
 pub const OP: &str = "mv";
 
-/// The version of [`MovePlan`] this confed writes. A plan in the journal
-/// with a higher one was written by a newer confed, and is refused rather
-/// than read with the fields this one does not know silently dropped.
+/// The version of [`MovePlan`] this confed writes. A journaled plan with a higher one is
+/// refused by [`plan_of`].
 pub const PLAN_VERSION: u32 = 1;
-
-// ------------------------------------------------------------------ plan ---
 
 /// A space taking part in a move.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpaceRef {
+    /// The space's key.
     pub key: String,
-    /// The member's directory, relative to the instance root.
+    /// The workspace's directory, relative to the instance root.
     pub dir: String,
+    /// The space's numeric id, where the server has one (Cloud).
     pub numeric: Option<String>,
 }
 
@@ -73,7 +53,9 @@ impl SpaceRef {
 /// One page of the moved subtree.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PlannedPage {
+    /// The page's id, which the move does not change.
     pub page_id: String,
+    /// The title it has in the source.
     pub title: String,
     /// The title it gets in the destination, when it has to change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -81,14 +63,17 @@ pub struct PlannedPage {
     /// Why it changes: `destination_path`, `title_map` or `conflict_suffix`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rename_reason: Option<String>,
+    /// Its parent in the source; `None` for a top-level page.
     pub parent_id: Option<String>,
-    /// 0 for a root of the move.
+    /// Levels below its root: 0 for a root of the move.
     pub depth: usize,
-    /// Where it is in the source workspace.
+    /// Its file in the source workspace, relative to that workspace's root.
     pub from_path: String,
-    /// Where it will be in the destination workspace.
+    /// The file it will have in the destination workspace.
     pub to_path: String,
+    /// How many comments move with it, replies included.
     pub comments: usize,
+    /// How many attachments move with it.
     pub attachments: usize,
     /// Operations restricted on the page itself; they move with it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -96,18 +81,23 @@ pub struct PlannedPage {
 }
 
 impl PlannedPage {
+    /// The title it has in the destination.
     pub fn final_title(&self) -> &str {
         self.new_title.as_deref().unwrap_or(&self.title)
     }
 }
 
-/// A page whose storage links to the moved pages in a way the move breaks,
-/// or that is moved and links to a page left behind.
+/// A page whose links need rewriting: one that stays and links to moved pages, or a moved one
+/// that links to pages left behind.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkFix {
+    /// The id of the page the links are in.
     pub page_id: String,
+    /// The key of the space whose workspace holds the page before the move.
     pub space: String,
+    /// The page's file in that workspace.
     pub path: String,
+    /// The page's title.
     pub title: String,
     /// Links in it that need changing.
     pub count: usize,
@@ -115,59 +105,76 @@ pub struct LinkFix {
     pub moved: bool,
 }
 
+/// Where a page's file is: a space and a path in its workspace.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Location {
+    /// The space's key.
     pub space: String,
+    /// The file, relative to the workspace root.
     pub path: String,
 }
 
 /// A page as the move left it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MovedPage {
+    /// The page's id.
     pub page_id: String,
+    /// The title it has in the destination.
     pub title: String,
+    /// Where it was.
     pub from: Location,
+    /// Where it is now.
     pub to: Location,
+    /// The version it has on the server.
     pub version: u32,
 }
 
 /// A link by title that reaches no page.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BrokenLink {
-    /// The page the link is in, and its space.
+    /// The id of the page the link is in.
     pub page_id: String,
+    /// The key of the space that page is in.
     pub space: String,
-    /// The title it names, and the space it looks for it in.
+    /// The title the link names.
     pub title: String,
+    /// The key of the space the link looks for that title in.
     pub reaches: String,
 }
 
 /// A page whose links confed rewrote, as a new version.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkRewrite {
+    /// The page's id.
     pub page_id: String,
+    /// The key of the space it is in.
     pub space: String,
+    /// How many links were changed.
     pub count: usize,
+    /// The version the rewrite was saved as.
     pub version: u32,
 }
 
-/// Something that stops a move, found before anything is written. The plan
-/// is complete beside it, so a dry run can show both.
+/// Something that stops a move, found before anything is written.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Blocker {
-    /// What kind of problem: `home_page`, `nested_source`, `not_pulled`,
-    /// `local_changes`, `comment_drafts`, `unpushed_page`,
-    /// `attachment_changes`, `destination_parent_not_tracked`,
-    /// `destination_parent_changed`, `title_taken`, `no_permission`,
-    /// `path_taken` or `linking_page_changed`.
+    /// What kind of problem: `home_page`, `nested_source`, `not_pulled`, `local_changes`,
+    /// `comment_drafts`, `unpushed_page`, `attachment_changes`,
+    /// `destination_parent_not_tracked`, `destination_parent_changed`, `title_taken`,
+    /// `no_permission`, `path_taken` or `linking_page_changed`.
     pub kind: String,
+    /// The problem, for a person.
     pub message: String,
+    /// The page it is about, if it is about one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page_id: Option<String>,
+    /// The key of the space `page_id` or `path` is in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space: Option<String>,
+    /// The file or sidecar it is about, in that space's workspace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// The title it is about: the one that is taken, or that of a page not pulled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     /// `title_taken`: the destination's page with that title.
@@ -200,8 +207,7 @@ impl Blocker {
     }
 }
 
-/// What the move left, read back once it was done: every moved page tracked
-/// once, in the destination, and both workspaces clean.
+/// What the move left, read back once it was done.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Verified {
     /// Pages the move planned.
@@ -210,10 +216,12 @@ pub struct Verified {
     pub at_destination: usize,
     /// Pages still tracked in the source, by path (the first 20).
     pub source_remaining: Vec<String>,
+    /// How many pages are still tracked in the source.
     pub source_remaining_count: usize,
     /// Every page in both workspaces is unchanged.
     pub workspaces_clean: bool,
-    /// No link that reached a page before the move reaches nothing after it.
+    /// No link that reached a page before the move reaches nothing after it. True in a journal
+    /// written before this was checked.
     #[serde(default = "yes")]
     pub links_resolve: bool,
 }
@@ -222,80 +230,92 @@ fn yes() -> bool {
     true
 }
 
-/// Everything a move needs, from the checks to the last step. It is what the
-/// journal stores, so a move can be resumed by a later process.
+/// Everything a move needs, from the checks to the last step. The journal stores it, so a later
+/// process can resume the move. The fields from `renamed` on are filled in as the steps run.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MovePlan {
     /// See [`PLAN_VERSION`]; 0 in a journal written before plans had one.
     #[serde(default)]
     pub plan_version: u32,
+    /// The space the pages leave.
     pub source: SpaceRef,
+    /// The space they go to.
     pub dest: SpaceRef,
     /// The first of `roots`.
     pub root_id: String,
-    /// Every page moved with the pages under it, in the order they end up
-    /// side by side under the destination. Empty in a journal written
-    /// before moves had several, where it means `[root_id]`.
+    /// Every page moved with the pages under it, in the order they end up side by side. Empty
+    /// in a journal written before moves had several, where it means `[root_id]`; see
+    /// [`MovePlan::root_ids`].
     #[serde(default)]
     pub roots: Vec<String>,
     /// How the roots are placed relative to `target_id` on the server.
     pub position: MovePosition,
+    /// The id of the destination page the roots are placed next to or under.
     pub target_id: String,
     /// The roots' parent afterwards: `None` for top-level pages.
     pub new_parent_id: Option<String>,
     /// Each root followed by the pages under it, parent first.
     pub pages: Vec<PlannedPage>,
+    /// The pages whose links the move breaks.
     pub links: Vec<LinkFix>,
+    /// Whether to fix those links on the server.
     pub rewrite_links: bool,
+    /// Whether a fixed link to a page in the linking page's own space drops the space key.
     pub relativize: bool,
+    /// The version comment for the updates the move makes.
     pub message: Option<String>,
     /// The source's rules page, when it is in the subtree.
     #[serde(default)]
     pub rules_page: Option<String>,
-    /// Why this server cannot make the move, when it cannot: everything else
-    /// checked out, and the plan is there to read, but it will not run.
+    /// Why this server cannot make the move, when it cannot. The rest of the plan is there to
+    /// read, but it will not run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked: Option<String>,
-    /// What stops the move, each problem once. A plan with any is shown, never run.
+    /// What stops the move, each problem once. A plan with any is not run.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocking: Vec<Blocker>,
-    /// How long to wait for the server to finish a move it has accepted.
+    /// Seconds to wait for the server to finish a move it has accepted.
     #[serde(default = "default_wait")]
     pub wait_secs: u64,
+    /// What the user should know, from the checks and from the steps run.
     #[serde(default)]
     pub warnings: Vec<String>,
 
-    // Filled in as the steps run.
-    /// Pages whose title change has been made on the server.
+    /// Ids of pages whose title change has been made on the server.
     #[serde(default)]
     pub renamed: Vec<String>,
-    /// The move of every root has been asked of the server; never twice.
+    /// Whether the move of every root has been asked of the server.
     #[serde(default)]
     pub move_requested: bool,
-    /// Roots whose move has been asked of the server, as they are.
+    /// Roots whose move has been asked of the server: none is asked for twice.
     #[serde(default)]
     pub requested: Vec<String>,
+    /// The pages now in the destination workspace.
     #[serde(default)]
     pub moved: Vec<MovedPage>,
+    /// The pages whose links confed rewrote.
     #[serde(default)]
     pub links_rewritten: Vec<LinkRewrite>,
-    /// Pages the plan expected to fix that the server had already fixed.
+    /// Ids of pages the plan expected to fix that the server had already fixed.
     #[serde(default)]
     pub links_by_server: Vec<String>,
     /// Links the move concerns that reach no page, which confed left alone.
     #[serde(default)]
     pub links_broken: Vec<BrokenLink>,
-    /// Of those, the links that reached a page before the move and that
-    /// confed could not make reach it again: the move did not end well, and
-    /// says so (exit 8).
+    /// Of those, the links that reached a page before the move: it did not end well, and says
+    /// so (exit 8).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links_lost: Vec<BrokenLink>,
-    /// What the move left, read back at its end.
+    /// What the move left; `None` until its last step is done.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verified: Option<Verified>,
 }
 
-/// The plan a journal entry holds, refused when a newer confed wrote it.
+/// Reads the plan a journal entry holds.
+///
+/// # Errors
+///
+/// A newer confed wrote the plan, or it is not a plan of this shape.
 pub fn plan_of(entry: &crate::instance::JournalEntry) -> Result<MovePlan> {
     let version = entry.plan["plan_version"].as_u64().unwrap_or(0);
     if version > u64::from(PLAN_VERSION) {
@@ -312,6 +332,7 @@ pub fn plan_of(entry: &crate::instance::JournalEntry) -> Result<MovePlan> {
 }
 
 impl MovePlan {
+    /// Ids of every page of the move, each root followed by the pages under it.
     pub fn page_ids(&self) -> Vec<String> {
         self.pages.iter().map(|p| p.page_id.clone()).collect()
     }
@@ -325,7 +346,7 @@ impl MovePlan {
         }
     }
 
-    /// The pages of one root's subtree: the root, then the pages under it.
+    /// Ids of one root's subtree: the root, then the pages under it.
     pub fn subtree_of(&self, root: &str) -> Vec<String> {
         let mut ids = Vec::new();
         let mut inside = false;
@@ -340,10 +361,8 @@ impl MovePlan {
         ids
     }
 
-    /// The server's moves, in the order to ask for them, each `(root,
-    /// position, target)`. All go next to the same target: in order before
-    /// it or appended under it, and in reverse after it, so they end up in
-    /// `roots` order and none depends on another having moved.
+    /// The server's moves, in the order to ask for them, each `(root, position, target)`. All
+    /// name the same target, so none depends on another having been made.
     pub fn server_moves(&self) -> Vec<(String, MovePosition, String)> {
         let mut roots = self.root_ids();
         if self.position == MovePosition::After {
@@ -355,13 +374,12 @@ impl MovePlan {
             .collect()
     }
 
-    /// Whether the server has been asked to move this root.
+    // A journal from before `requested` asked for its only root (ADR-0021#d107)
     fn was_requested(&self, root: &str) -> bool {
-        // A journal from before `requested` asked for its only root.
         self.requested.iter().any(|r| r == root) || (self.move_requested && self.roots.is_empty())
     }
 
-    /// The pages whose title the move changes: `(page, old, new, why)`.
+    /// The pages whose title the move changes, each with its new title.
     pub fn renames(&self) -> Vec<(&PlannedPage, &str)> {
         self.pages
             .iter()
@@ -370,7 +388,7 @@ impl MovePlan {
             .collect()
     }
 
-    /// The error a plan with blockers stands for.
+    /// The error a plan with blockers stands for; `None` when nothing blocks it.
     pub fn refusal(&self) -> Option<ConfedError> {
         if self.blocking.is_empty() {
             return None;
@@ -386,7 +404,7 @@ impl MovePlan {
         )))
     }
 
-    /// The roots, for a message: one path, or how many and the first.
+    /// The roots, for a message: one path, or the first and how many more.
     pub fn what(&self) -> String {
         let roots: Vec<&PlannedPage> = self.pages.iter().filter(|p| p.depth == 0).collect();
         match roots.as_slice() {
@@ -401,7 +419,7 @@ impl MovePlan {
         }
     }
 
-    /// Every space whose workspace the move writes to.
+    /// The keys of every space whose workspace the move writes to.
     pub fn spaces_written(&self) -> Vec<String> {
         let mut keys: Vec<String> = vec![self.source.key.clone(), self.dest.key.clone()];
         if self.rewrite_links {
@@ -426,8 +444,7 @@ impl MovePlan {
     }
 }
 
-/// Seconds to wait for a move the server accepted to show: Data Center's web
-/// move runs as a background task.
+/// Seconds to wait by default for a move the server accepted to show.
 pub const DEFAULT_WAIT_SECS: u64 = 120;
 
 fn default_wait() -> u64 {
@@ -446,31 +463,40 @@ pub enum OnConflict {
     Map(HashMap<String, String>),
 }
 
-/// What the user asked for, already resolved to ids.
+/// What the user asked to move and where, already resolved to ids.
 #[derive(Clone, Debug)]
 pub struct MoveRequest {
-    /// The pages to move, each with the pages under it, in the order they
-    /// should end up side by side. All in `source`.
+    /// Ids of the pages to move, each with the pages under it, in the order they should end up
+    /// side by side. All in `source`.
     pub roots: Vec<String>,
+    /// The space the pages are in.
     pub source: SpaceRef,
+    /// The space they go to, another than `source`.
     pub dest: SpaceRef,
+    /// How the roots are placed relative to `target_id`.
     pub position: MovePosition,
+    /// The id of the destination page they are placed next to or under.
     pub target_id: String,
-    /// The roots' parent afterwards, as the position implies it.
+    /// The roots' parent afterwards, as the position implies it; `None` for top-level pages.
     pub new_parent_id: Option<String>,
-    /// A new title for the only root (a destination given as a new path).
+    /// A new title for the only root, when the destination was given as a new path.
     pub new_title: Option<String>,
+    /// What to do about titles taken in the destination.
     pub on_conflict: OnConflict,
+    /// Whether to fix the links the move breaks.
     pub rewrite_links: bool,
+    /// Whether a fixed link to a page in the linking page's own space drops the space key.
     pub relativize: bool,
+    /// The version comment for the updates the move makes.
     pub message: Option<String>,
-    /// How long to wait for the server to finish a move it has accepted.
+    /// Seconds to wait for the server to finish a move it has accepted.
     pub wait_secs: u64,
 }
 
 /// Everything wrong with a move, found before anything is written.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Refusal {
+    /// One message per problem, for a person.
     pub problems: Vec<String>,
 }
 
@@ -488,8 +514,11 @@ impl Refusal {
     }
 }
 
-/// Check everything and work out the move, writing nothing; a move that
-/// cannot be made is an error naming every problem.
+/// Checks everything and works out the move, writing nothing.
+///
+/// # Errors
+///
+/// Anything stops the move, with every problem named, or [`draft`] fails.
 pub async fn plan(
     client: &Arc<dyn ConfluenceClient>,
     spaces: &BTreeMap<String, Workspace>,
@@ -502,12 +531,16 @@ pub async fn plan(
     }
 }
 
-/// Check everything and work out the move, writing nothing.
+/// Checks everything and works out the move, writing nothing, and collects what stops it in
+/// [`MovePlan::blocking`], so a dry run can show the whole move and everything in its way.
 ///
-/// `spaces` holds every registered workspace that is open, keyed by space
-/// key; both sides of the move must be among them, freshly fetched. Every
-/// problem is collected in [`MovePlan::blocking`], beside the plan it
-/// stops, so a dry run shows the whole move and everything in its way.
+/// `spaces` holds every registered workspace that is open, by space key, freshly fetched; both
+/// sides of the move must be among them.
+///
+/// # Errors
+///
+/// Either space is not in `spaces`, both are the same, no page is named or one is not tracked
+/// in the source, the server cannot be asked, or a workspace cannot be read.
 pub async fn draft(
     client: &Arc<dyn ConfluenceClient>,
     spaces: &BTreeMap<String, Workspace>,
@@ -561,7 +594,6 @@ pub async fn draft(
     checks.place(&mut pages)?;
 
     let warnings = std::mem::take(&mut checks.warnings);
-    // Links the move breaks, in every registered workspace.
     let mut plan = MovePlan {
         plan_version: PLAN_VERSION,
         source: req.source.clone(),
@@ -596,8 +628,7 @@ pub async fn draft(
         verified: None,
     };
     checks.find_links(&mut plan, &ids)?;
-    // Last, so that a server that cannot move does not hide everything else
-    // that is wrong with the move.
+    // Last, so a server that cannot move hides nothing else that is wrong (ADR-0021#d106)
     checks.probe_move(&mut plan, first).await;
     let mut blocking = checks.blocking;
     blocking.dedup();
@@ -605,8 +636,6 @@ pub async fn draft(
     Ok(plan)
 }
 
-/// What [`draft`] checks a move against, and what the checks find. Each
-/// check is a method that adds to `blocking` and `warnings`.
 struct Checks<'a> {
     client: &'a Arc<dyn ConfluenceClient>,
     spaces: &'a BTreeMap<String, Workspace>,
@@ -618,7 +647,6 @@ struct Checks<'a> {
 }
 
 impl Checks<'_> {
-    /// The pages named to move, as the source workspace tracks them.
     fn roots(&self) -> Result<Vec<PageRecord>> {
         let req = self.req;
         let src = self.src;
@@ -634,9 +662,6 @@ impl Checks<'_> {
         Ok(roots)
     }
 
-    /// Home pages stay where they are: a space without one is broken.
-    /// The space's home page cannot move, whether it is a root of the move
-    /// or anywhere below one: `ids` is the whole subtree.
     async fn check_home_pages(&mut self, ids: &HashSet<String>) -> Result<()> {
         let client = self.client;
         let req = self.req;
@@ -661,9 +686,6 @@ impl Checks<'_> {
         Ok(())
     }
 
-    /// The subtrees, as the server last listed them: each root, then the pages
-    /// under it, with their depth. A root under another one is already moved
-    /// with it.
     fn subtree(
         &mut self,
         roots: &[PageRecord],
@@ -710,7 +732,6 @@ impl Checks<'_> {
                         .iter()
                         .position(|(k, d)| k == &kid.page_id && *d == 0)
                     {
-                        // An earlier root is under this one.
                         let path = src
                             .state()
                             .get_page(&kid.page_id)?
@@ -737,8 +758,6 @@ impl Checks<'_> {
         Ok(subtree)
     }
 
-    /// Every page of the move in sync: nothing local to lose, nothing remote
-    /// not yet pulled. The planned pages, and the scan that said so.
     fn check_in_sync(
         &mut self,
         subtree: &[(String, usize)],
@@ -827,8 +846,6 @@ impl Checks<'_> {
         Ok((pages, scan))
     }
 
-    /// Work under the moved pages that was never pushed: new pages filed under
-    /// them, and attachments added, replaced or removed.
     fn check_unpushed(
         &mut self,
         pages: &[PlannedPage],
@@ -860,7 +877,6 @@ impl Checks<'_> {
             }
         }
 
-        // Attachments added, replaced or removed locally.
         let engine = SyncEngine::new(client.clone(), req.source.id(), 0);
         let attachment_work = engine.plan_push(
             src,
@@ -884,7 +900,6 @@ impl Checks<'_> {
         Ok(())
     }
 
-    /// The new parent is in sync too.
     fn check_destination_parent(&mut self) -> Result<()> {
         let req = self.req;
         let dst = self.dst;
@@ -933,8 +948,7 @@ impl Checks<'_> {
         Ok(())
     }
 
-    /// The title each page will have in the destination. Titles are unique per
-    /// space, so they are checked against the server, not the mirror.
+    // Checked against the server: its titles are unique, and the mirror may lag (ADR-0021#d106)
     async fn assign_titles(&mut self, pages: &mut [PlannedPage]) -> Result<()> {
         let client = self.client;
         let req = self.req;
@@ -1001,9 +1015,7 @@ impl Checks<'_> {
             }
         }
 
-        // A page that takes a new title is renamed in the source space, before
-        // it moves: the title must be free there too (but for the pages that
-        // are leaving), and no two moved pages may end up with one title.
+        // Renamed in the source first, so the title must be free there too (ADR-0021#d106)
         let moving: HashSet<&str> = pages.iter().map(|p| p.page_id.as_str()).collect();
         let source_taken: HashMap<String, String> = self
             .src
@@ -1049,7 +1061,6 @@ impl Checks<'_> {
         Ok(())
     }
 
-    /// Permissions, where the server says.
     async fn check_permissions(&mut self, roots: &[PageRecord]) {
         let client = self.client;
         let req = self.req;
@@ -1106,7 +1117,6 @@ impl Checks<'_> {
         }
     }
 
-    /// Restrictions move with the pages; say so.
     async fn note_restrictions(&mut self, pages: &mut [PlannedPage]) {
         let client = self.client;
         let warnings = &mut self.warnings;
@@ -1124,8 +1134,6 @@ impl Checks<'_> {
         }
     }
 
-    /// Where each page will be in the destination, and that nothing is in the
-    /// way there.
     fn place(&mut self, pages: &mut [PlannedPage]) -> Result<()> {
         let req = self.req;
         let src = self.src;
@@ -1156,7 +1164,6 @@ impl Checks<'_> {
         Ok(())
     }
 
-    /// Links the move breaks, in every registered workspace.
     fn find_links(&mut self, plan: &mut MovePlan, ids: &HashSet<String>) -> Result<()> {
         let spaces = self.spaces;
         let req = self.req;
@@ -1165,7 +1172,6 @@ impl Checks<'_> {
         let index = PageIndex::of(spaces, plan)?;
         let exists = |space: &str, title: &str| index.exists(space, title);
         for (key, ws) in spaces {
-            // Read the working tree only for a space that has a page to check.
             let mut scan: Option<worktree::Scan> = None;
             for page in ws.state().all_pages()? {
                 let moved = key == &req.source.key && ids.contains(&page.page_id);
@@ -1218,8 +1224,6 @@ impl Checks<'_> {
         Ok(())
     }
 
-    /// Can this server move a page between spaces at all? Asked about the
-    /// first root, without moving it.
     async fn probe_move(&mut self, plan: &mut MovePlan, first: &str) {
         let client = self.client;
         plan.blocked = match client.probe_move(&PageId::new(first)).await {
@@ -1261,7 +1265,6 @@ impl Checks<'_> {
     }
 }
 
-/// What a page's status means for a move, in a few words.
 fn describe_state(state: PageState) -> &'static str {
     match state {
         PageState::Unchanged => "frontmatter edited by hand",
@@ -1284,8 +1287,6 @@ fn missing_space(key: &str) -> ConfedError {
     )
 }
 
-/// Where the destination's own placement rules put each moved page: the
-/// same answer the transfer (and every later pull) will give.
 fn simulate_placements(
     src: &Workspace,
     dst: &Workspace,
@@ -1335,15 +1336,18 @@ fn simulate_placements(
         .collect())
 }
 
-// -------------------------------------------------------------- execute ---
-
-/// Run the move's remaining steps, from the one after `done` to the end,
-/// recording each in the journal as it finishes.
+/// Runs the move's remaining steps, from the one after `done` to the end, recording each in the
+/// journal. Every step checks what is already true before it acts, so a run after an
+/// interruption (`confed instance resume`) reaches the same end.
 ///
-/// `spaces` must hold every workspace in [`MovePlan::spaces_written`], each
-/// locked by the caller. Every step checks what is already true before it
-/// acts, so running this again after an interruption — `confed instance
-/// resume` — reaches the same end as an uninterrupted run.
+/// `spaces` must hold every workspace in [`MovePlan::spaces_written`], each locked by the
+/// caller.
+///
+/// # Errors
+///
+/// The plan is blocked, the server refuses or does not finish the move, a workspace cannot be
+/// read or written, or the journal cannot record a step. The journal keeps how far the move
+/// got.
 pub async fn execute(
     instance: &Instance,
     journal_id: &str,
@@ -1381,14 +1385,11 @@ pub async fn execute(
             _ => Ok(()),
         };
         if let Err(e) = result {
-            // The plan as it stands — a move already asked for, say — so a
-            // resume knows what was done.
+            // The plan as it stands, so a resume knows what was asked for (ADR-0021#d106)
             let plan_now = serde_json::to_value(&*plan).unwrap_or_default();
             if let Err(journal) =
                 instance.journal_fail_with_plan(journal_id, &e.to_string(), &plan_now)
             {
-                // Both are said: the failure, and that the record of how far
-                // the move got could not be kept.
                 return Err(ConfedError::Other(format!(
                     "{e}; and the move journal could not record it ({journal}), so `confed \
                      instance resume` may not know how far the move got"
@@ -1401,8 +1402,13 @@ pub async fn execute(
     Ok(())
 }
 
-/// Undo what can be undone before the server moved anything: the title
-/// changes made for the move. Allowed only before [`Step::ServerMoved`].
+/// Undoes what can be undone before the server moved anything: the title changes made for the
+/// move. Allowed only before [`Step::ServerMoved`].
+///
+/// # Errors
+///
+/// The server has moved a page or has been asked to, it cannot be asked where the pages are, it
+/// refuses to rename one back, or the journal cannot record the abort.
 pub async fn abort(
     instance: &Instance,
     journal_id: &str,
@@ -1420,8 +1426,7 @@ pub async fn abort(
              `confed instance mv`",
         ));
     }
-    // The journal can lag the server: a process killed between the move and
-    // recording it. Ask where the page is before undoing anything.
+    // A killed process can leave the journal behind the server (ADR-0021#d111)
     for id in plan.root_ids() {
         let root = client
             .get_page(&PageId::new(&id), BodyFormat::Storage)
@@ -1436,9 +1441,7 @@ pub async fn abort(
                 format!("finish the move with `confed instance resume {journal_id}`"),
             ));
         }
-        // Asked for, and not there yet: the server took the request and may
-        // still be at it. Aborting now would leave the pages to land in the
-        // destination with no journal entry left to finish the move.
+        // Accepted, not finished: the pages may yet land with no journal left (ADR-0021#d111)
         if plan.was_requested(&id) {
             return Err(ConfedError::state_with_hint(
                 format!(
@@ -1453,9 +1456,7 @@ pub async fn abort(
             ));
         }
     }
-    // The renames recorded, and any the move asked for whose answer never
-    // came back — renamed on the server all the same. A page that carries
-    // its new title is renamed back, whatever the journal says.
+    // A rename whose answer was lost was made all the same (ADR-0021#d111)
     let recorded = std::mem::take(&mut plan.renamed);
     let mut renamed: Vec<String> = recorded.clone();
     for page in &plan.pages {
@@ -1473,8 +1474,7 @@ pub async fn abort(
         if current.summary.title == page.title {
             continue;
         }
-        // Not recorded, and not carrying the title the move gave it: renamed
-        // by somebody else since, which is theirs, not the move's, to undo.
+        // Renamed by somebody else since, which is not the move's to undo (ADR-0021#d111)
         if !recorded.contains(id)
             && page.new_title.as_deref() != Some(current.summary.title.as_str())
         {
@@ -1498,7 +1498,6 @@ pub async fn abort(
     Ok(())
 }
 
-/// Rename what has to be renamed, then move each root, one after the other.
 async fn server_move(
     client: &Arc<dyn ConfluenceClient>,
     plan: &mut MovePlan,
@@ -1515,7 +1514,7 @@ async fn server_move(
         );
     }
 
-    // Titles first: the destination would refuse a duplicate.
+    // Titles first: the destination would refuse a duplicate (ADR-0021#d106)
     if !placed.iter().all(|p| *p) {
         let renames: Vec<(String, String)> = plan
             .pages
@@ -1553,8 +1552,7 @@ async fn server_move(
         let already = current.summary.space_key == plan.dest.key
             && current.summary.parent_id.as_ref().map(|p| p.0.clone()) == plan.new_parent_id;
 
-        // Asked once. A resume of a move the server is still working on waits
-        // for it rather than asking again.
+        // Asked once: a resume waits for a move still under way (ADR-0021#d107)
         if !already && !plan.was_requested(&root) {
             if let Err(e) = client
                 .move_page_to(&id, position, &PageId::new(&target))
@@ -1563,14 +1561,11 @@ async fn server_move(
                 return Err(move_error(client, plan, &root, e).await);
             }
             plan.requested.push(root.clone());
-            // What a resume reads to know the move was asked for. Unsaved, it
-            // would ask again; so not saving it stops the move here.
+            // Unsaved, a resume would ask again, so failing to save stops here (ADR-0021#d107)
             save(plan)?;
         }
 
-        // Trust nothing but the pages themselves: the web action Data Center
-        // falls back to answers with a web page whatever it did, and finishes
-        // the move in the background, after it has answered.
+        // Data Center's web action answers before the move, whatever it did (SPEC-0003#s25)
         let after = wait_for_move(client, plan, &root).await?;
         if after.summary.space_key != plan.dest.key {
             return Err(ConfedError::state_with_hint(
@@ -1587,8 +1582,6 @@ async fn server_move(
         let parent = after.summary.parent_id.as_ref().map(|p| p.0.clone());
         if parent != plan.new_parent_id {
             match &plan.new_parent_id {
-                // In the right space under the wrong parent: an ordinary move
-                // within the space puts it right.
                 Some(wanted) => {
                     client
                         .move_page(&id, &PageId::new(wanted), confed_api::Position::Append)
@@ -1636,9 +1629,6 @@ async fn server_move(
     Ok(())
 }
 
-/// Wait until the server shows one root's move done: the root and every page
-/// under it in the destination space. Polls with a growing interval, up to
-/// `plan.wait_secs`, and returns the root as last read.
 async fn wait_for_move(
     client: &Arc<dyn ConfluenceClient>,
     plan: &MovePlan,
@@ -1648,8 +1638,7 @@ async fn wait_for_move(
     let limit = std::time::Duration::from_secs(plan.wait_secs);
     let mut interval = std::time::Duration::from_millis(250);
     let mut waiting_on: Vec<String> = plan.subtree_of(root);
-    // Polled by summary: where a page is takes no body to say, and a
-    // subtree of hundreds would otherwise be read whole on every poll.
+    // By summary: a large subtree would be read whole on every poll (ADR-0021#d108)
     loop {
         let root_summary = client.get_page_summary(&PageId::new(root)).await?;
         if root_summary.space_key == plan.dest.key {
@@ -1677,7 +1666,6 @@ async fn wait_for_move(
     }
 }
 
-/// A failed move call, said plainly.
 async fn move_error(
     client: &Arc<dyn ConfluenceClient>,
     plan: &MovePlan,
@@ -1696,7 +1684,7 @@ async fn move_error(
             None,
         ),
         ApiError::NotFound(message) => {
-            // Gone pages, or a server without the endpoint?
+            // The same 404 says a page is gone or the endpoint is missing (SPEC-0003#s26)
             let root = client
                 .get_page(&PageId::new(root), BodyFormat::Storage)
                 .await;
@@ -1722,7 +1710,6 @@ async fn move_error(
     }
 }
 
-/// Bring the moved pages' state, files and cache into the destination.
 async fn write_destination(
     client: &Arc<dyn ConfluenceClient>,
     spaces: &mut BTreeMap<String, Workspace>,
@@ -1741,8 +1728,15 @@ async fn write_destination(
     result
 }
 
-/// Copy rows and move files from `src` to `dst`, in the order a resume can
-/// pick up from: whatever is already in the destination is left as it is.
+/// Brings the moved pages into `dst`: copies their state and cached bodies, and moves their
+/// files and sidecars there from `src`. What an earlier, interrupted run already brought is
+/// left as it is.
+///
+/// # Errors
+///
+/// The destination space does not list every page yet, a page has no place in it, or a file or
+/// either state database cannot be read or written. Nothing is written before all pages are
+/// known to have a place.
 pub async fn transfer(
     client: &Arc<dyn ConfluenceClient>,
     src: &mut Workspace,
@@ -1750,7 +1744,6 @@ pub async fn transfer(
     plan: &mut MovePlan,
 ) -> Result<()> {
     let ids = plan.page_ids();
-    // Where the server has each page now.
     let listed: HashMap<String, confed_api::PageSummary> = client
         .list_pages(&plan.dest.id())
         .await?
@@ -1759,9 +1752,7 @@ pub async fn transfer(
         .map(|p| (p.id.0.clone(), p))
         .collect();
 
-    // The destination must list every moved page: a server still moving them
-    // in the background, or not yet showing them, is waited out by a resume,
-    // not guessed at.
+    // Waited out by a resume, not guessed at (ADR-0021#d108)
     let unlisted: Vec<&str> = ids
         .iter()
         .filter(|id| !listed.contains_key(*id))
@@ -1778,18 +1769,12 @@ pub async fn transfer(
         ));
     }
 
-    // Every row first, in memory, and where each page's file will go — so
-    // that nothing is written unless all of it can be.
+    // Everything in memory first, so nothing is written unless all can be (ADR-0021#d109)
     let mut base_rows: Vec<(PageRecord, bool)> = Vec::new();
     let mut remote_rows: Vec<RemotePage> = Vec::new();
-    // Pages neither workspace tracks any more — a pull of the source after
-    // the server moved them dropped them as deleted there. The server has
-    // them: they are listed in the destination, and its closing pull writes
-    // them as new pages.
+    // Dropped by a pull of the source meanwhile; the closing pull writes them (ADR-0021#d109)
     let mut unheld: Vec<RemotePage> = Vec::new();
     for page in &plan.pages {
-        // A row an interrupted run already copied stands; one from the
-        // source is carried over.
         let (mut record, from_source) = match dst.state().get_page(&page.page_id)? {
             Some(record) => (record, false),
             None => match src.state().get_page(&page.page_id)? {
@@ -1820,12 +1805,11 @@ pub async fn transfer(
             record.parent_id = plan.new_parent_id.clone();
         }
         if from_source {
-            // Rendered again by the closing pull, in the destination's context.
+            // The closing pull renders it again, in the destination's context (ADR-0021#d109)
             record.render_key = String::new();
         }
         let summary = &listed[&page.page_id];
-        // The source's copy may say the page was deleted: a fetch there after
-        // the server moved it sees it gone. The server says where it is.
+        // The source may call it deleted, but the server lists it (ADR-0021#d109)
         let mut remote = src
             .state()
             .get_remote(&page.page_id)?
@@ -1855,7 +1839,6 @@ pub async fn transfer(
             remote.labels = labels.clone();
         }
         if summary.version != remote.version {
-            // Changed beyond the move: the closing pull fetches it.
             remote.storage_body = None;
             remote.storage_hash = None;
         }
@@ -1896,12 +1879,10 @@ pub async fn transfer(
         )));
     }
 
-    // The cache: it is never wrong to have more of it.
     if let (Ok(from), Ok(to)) = (src.page_store(), dst.page_store()) {
         from.copy_pages_to(&to, &ids)?;
     }
 
-    // Rows, in one transaction.
     let dst_state = dst.state();
     dst_state.conn().execute_batch("BEGIN IMMEDIATE")?;
     let copied: Result<()> = (|| {
@@ -1943,13 +1924,11 @@ pub async fn transfer(
         }
     }
 
-    // Files, where the destination's rules put them.
     let mut moved = Vec::new();
     for page in &mut plan.pages {
         let placement = &placements[&page.page_id];
         page.to_path = placement.path.clone();
         if unheld.iter().any(|r| r.page_id == page.page_id) {
-            // No file to carry: the closing pull writes it.
             moved.push(MovedPage {
                 page_id: page.page_id.clone(),
                 title: page.final_title().to_string(),
@@ -1970,16 +1949,11 @@ pub async fn transfer(
         }
         move_page_files(src, dst, &page.from_path, &placement.path)?;
 
-        // The tool-managed fields the move changed; nothing else.
         let path = dst.absolute(&placement.path);
         let text = std::fs::read_to_string(&path)
             .map_err(|e| ConfedError::io(format!("reading {}", path.display()), e))?;
         let mut file = frontmatter::parse(&text, &placement.path)?;
-        // The plan checked every page was in sync, but the file may have been
-        // edited since — at the confirmation prompt, during `--wait`, before a
-        // resume. Such an edit is local work: the page keeps its old base, so
-        // it arrives `Modified` rather than adopted as the base and then
-        // re-rendered away by the closing pull.
+        // A file edited since the plan keeps its old base, so the edit shows (ADR-0021#d110)
         let edited_since = dst
             .state()
             .get_page(&page.page_id)?
@@ -2023,8 +1997,6 @@ pub async fn transfer(
     Ok(())
 }
 
-/// Move a page's file and sidecar between workspaces. Already moved is fine;
-/// missing from both is not.
 fn move_page_files(src: &Workspace, dst: &Workspace, from: &str, to: &str) -> Result<()> {
     let pairs = [
         (from.to_string(), to.to_string(), true),
@@ -2034,8 +2006,7 @@ fn move_page_files(src: &Workspace, dst: &Workspace, from: &str, to: &str) -> Re
         let source = src.absolute(&from);
         let target = dst.absolute(&to);
         if !source.exists() {
-            // Moved already, by a run that was interrupted — or, for a
-            // sidecar, never there.
+            // Moved by an interrupted run, or a sidecar that never was (ADR-0021#d106)
             if target.exists() || !required {
                 continue;
             }
@@ -2058,7 +2029,7 @@ fn move_page_files(src: &Workspace, dst: &Workspace, from: &str, to: &str) -> Re
     Ok(())
 }
 
-/// `rename`, or a copy and delete where the two are on different filesystems.
+// A rename cannot cross filesystems (SPEC-0005#s16)
 fn rename_or_copy(from: &Path, to: &Path) -> Result<()> {
     if std::fs::rename(from, to).is_ok() {
         return Ok(());
@@ -2073,7 +2044,7 @@ fn rename_or_copy(from: &Path, to: &Path) -> Result<()> {
     }
 }
 
-/// Move everything in `from` into `to`, keeping what `to` already has.
+// What `to` has is from the run that was interrupted (ADR-0021#d106)
 fn merge_dir(from: &Path, to: &Path) -> Result<()> {
     std::fs::create_dir_all(to)
         .map_err(|e| ConfedError::io(format!("creating {}", to.display()), e))?;
@@ -2095,7 +2066,6 @@ fn merge_dir(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Forget the moved pages in the source, and tidy the directories they left.
 fn remove_from_source(spaces: &mut BTreeMap<String, Workspace>, plan: &MovePlan) -> Result<()> {
     let src = spaces
         .get_mut(&plan.source.key)
@@ -2137,7 +2107,6 @@ fn remove_from_source(spaces: &mut BTreeMap<String, Workspace>, plan: &MovePlan)
         store.forget_pages(&ids)?;
     }
     let root = src.root().to_path_buf();
-    // Deepest first, so a parent directory is empty by the time it is tried.
     let mut dirs: Vec<String> = plan
         .pages
         .iter()
@@ -2160,7 +2129,6 @@ fn parent_dir(path: &str) -> Option<String> {
     path.rsplit_once('/').map(|(d, _)| d.to_string())
 }
 
-/// Fix, on the server, the links the move broke that Confluence left broken.
 async fn fix_links(
     client: &Arc<dyn ConfluenceClient>,
     spaces: &BTreeMap<String, Workspace>,
@@ -2173,9 +2141,7 @@ async fn fix_links(
     let mut known = PageIndex::of(spaces, plan)?;
     let fixes = plan.links.clone();
     for fix in fixes {
-        // Done once rewritten, or left to the server. A dead link in the page
-        // is no reason to skip it: recorded before the update, it would keep a
-        // page whose update failed from ever being retried.
+        // Only an update made counts as done, or a failed one is never retried (ADR-0021#d112)
         if plan
             .links_rewritten
             .iter()
@@ -2192,8 +2158,6 @@ async fn fix_links(
         } else {
             own.clone()
         };
-        // The page as this workspace had it before the move, for what its
-        // links reached then.
         let ours = [&plan.dest.key, &plan.source.key, &fix.space]
             .into_iter()
             .filter_map(|key| spaces.get(key.as_str()))
@@ -2218,15 +2182,11 @@ async fn fix_links(
             .as_deref()
             .map(|o| link_targets(o, &as_it_was))
             .unwrap_or_default();
-        // What the server can say about spaces this instance does not hold.
         for link in links.iter().chain(&links_before) {
             known.look_up(client, &link.meant).await;
             known.look_up(client, &link.reaches).await;
         }
-        // A link the server rewrote during the move to reach nothing, though
-        // it reached a page before: it is pointed back at that page, wherever
-        // the move left it. Taken as a move of its own, from what it names
-        // now to where that page is.
+        // Pointed back at the page it reached before the server rewrote it (ADR-0021#d112)
         let mut repairs = moves.clone();
         let mut repaired_titles: Vec<String> = Vec::new();
         for link in &links {
@@ -2260,9 +2220,7 @@ async fn fix_links(
         };
         let (rewritten, count) = rewrite_links(&page.body_storage, &ctx);
 
-        // Links the move concerns that reach nothing, before or after.
         for link in &links {
-            // Every link of a moved page; another page's links to moved pages.
             let concerns_the_move = fix.moved
                 || link.named != link.meant
                 || moves.values().any(|to| to == &link.reaches);
@@ -2281,7 +2239,6 @@ async fn fix_links(
                     title: link.reaches.1.clone(),
                     reaches: link.reaches.0.clone(),
                 };
-                // Reached a page before the move: lost to it.
                 let lost = links_before
                     .iter()
                     .any(|b| b.reaches.1 == link.reaches.1 && exists(&b.reaches.0, &b.reaches.1));
@@ -2295,7 +2252,6 @@ async fn fix_links(
         }
 
         if count == 0 {
-            // Fixed by the server only if the server's copy is not ours.
             let ours = spaces
                 .get(if fix.moved {
                     &plan.dest.key
@@ -2349,9 +2305,6 @@ async fn fix_links(
     Ok(())
 }
 
-/// Which pages exist, by `(space, title)`: what the registered workspaces
-/// know — with the move's own pages where the move put them — and, for
-/// other spaces, what the server answers, asked once per page.
 struct PageIndex {
     registered: HashSet<String>,
     titles: HashSet<(String, String)>,
@@ -2384,8 +2337,7 @@ impl PageIndex {
         if self.registered.contains(&page.0) || self.asked.contains_key(page) {
             return;
         }
-        // An answer that is not "no" is taken for "yes": a link is not
-        // called broken on a guess.
+        // Only a plain "no" counts: no link is called broken on a guess (ADR-0021#d112)
         let found = !matches!(client.find_page_by_title(&page.0, &page.1).await, Ok(None));
         self.asked.insert(page.clone(), found);
     }
@@ -2399,8 +2351,7 @@ impl PageIndex {
     }
 }
 
-/// Pull what the move touched in every workspace it wrote to, so each file
-/// is rendered in its own space's context and matches the server.
+// Each file is rendered again in its own space's context (ADR-0021#d109)
 async fn settle(
     client: &Arc<dyn ConfluenceClient>,
     spaces: &mut BTreeMap<String, Workspace>,
@@ -2422,7 +2373,6 @@ async fn settle(
         scopes.entry(space).or_default().push(fix.page_id.clone());
     }
     for (key, mut scope) in scopes {
-        // A moved page that links to others is in the scope twice.
         scope.sort();
         scope.dedup();
         let Some(ws) = spaces.get_mut(&key) else {
@@ -2467,7 +2417,6 @@ async fn settle(
         }
     }
 
-    // Afterwards: each moved page is tracked once, in the destination, clean.
     let src = spaces
         .get(&plan.source.key)
         .ok_or_else(|| missing_space(&plan.source.key))?;
@@ -2511,7 +2460,6 @@ async fn settle(
         }
     }
 
-    // What a person would check by hand afterwards, so no one has to.
     let mut remaining: Vec<String> = src
         .state()
         .all_pages()?
@@ -2531,11 +2479,14 @@ async fn settle(
     Ok(())
 }
 
-/// Pages whose storage the server changed without saving a new version —
-/// what Confluence's link refactoring does after a move — taken in, so the
-/// next pull renders the server's text. A version check cannot see such a
-/// change: confed compares the bodies. Only clean pages are touched; the
-/// rest are left for an ordinary pull to merge when the page next changes.
+/// Takes in the pages whose storage the server changed without a new version, as Confluence's
+/// link refactoring does after a move, so the next pull renders the server's text. Pages with
+/// local changes are left alone. Returns the ids of those taken in.
+///
+/// # Errors
+///
+/// The working tree or the state database cannot be read or written. A page the server does not
+/// answer for is skipped.
 pub async fn take_in_silent_changes(
     client: &Arc<dyn ConfluenceClient>,
     ws: &mut Workspace,
@@ -2566,11 +2517,10 @@ pub async fn take_in_silent_changes(
             remote.storage_body = Some(server.body_storage.clone());
             ws.state().upsert_remote(&remote)?;
         }
-        // The cache keys bodies by version: same version, so it must be told.
+        // The cache keys bodies by version, and this one kept its version (SPEC-0003#s27)
         if let Ok(store) = ws.page_store() {
             store.put_body(id, server.summary.version, &server.body_storage)?;
         }
-        // Rendered again from the server's body by the pull that follows.
         base.render_key = String::new();
         ws.state().upsert_page(&base)?;
         changed.push(id.clone());
@@ -2578,17 +2528,21 @@ pub async fn take_in_silent_changes(
     Ok(changed)
 }
 
-// ----------------------------------------------------------------- doctor ---
-
 /// A page tracked by more than one registered workspace.
 #[derive(Clone, Debug, Serialize)]
 pub struct DuplicatePage {
+    /// The page's id.
     pub page_id: String,
+    /// The keys of the spaces whose workspaces track it.
     pub spaces: Vec<String>,
 }
 
-/// Pages tracked in two workspaces at once — what an interrupted move, or a
-/// workspace copied by hand, leaves behind.
+/// Pages tracked in two workspaces at once, as an interrupted move or a workspace copied by
+/// hand leaves them.
+///
+/// # Errors
+///
+/// A state database cannot be read.
 pub fn duplicates(spaces: &BTreeMap<String, Workspace>) -> Result<Vec<DuplicatePage>> {
     let mut seen: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (key, ws) in spaces {
@@ -2668,7 +2622,6 @@ mod tests {
             (comment.to_string(), 0)
         );
 
-        // A real link after them is still fixed.
         let both = format!(
             r#"{sample}<p><ac:link><ri:page ri:content-title="Onboarding" /></ac:link></p>"#
         );
@@ -2747,7 +2700,6 @@ mod tests {
         assert_eq!(n, 1);
         assert_eq!(dropped, r#"<ri:page ri:content-title="Onboarding"/>"#);
 
-        // From a third space, the key is all that changes.
         let (out, _) = rewrite(
             src,
             "OPS",
@@ -2793,7 +2745,6 @@ mod tests {
         assert_eq!(n, 0);
         assert_eq!(out, src);
 
-        // A link inside a macro changes; the macro and its id do not.
         let inside = src.replace("Other", "Onboarding");
         let (out, n) = rewrite(
             &inside,

@@ -1,46 +1,37 @@
-//! The link rewriter of a move between spaces: which `ri:page` links in a
-//! page's storage the move breaks, and the same storage with those links
-//! fixed. Pure — strings in, strings out, no workspace and no server — so it
-//! can be read, tested and fuzzed on its own.
-
 use std::collections::HashMap;
 
 /// How the links in one page are read and what they should become.
 pub struct LinkContext<'a> {
-    /// The space a link that names none meant before the move: the page's
-    /// space then.
+    /// The space a link that names none meant before the move: the page's own.
     pub space_before: &'a str,
     /// The page's space after the move.
     pub space_after: &'a str,
     /// Old `(space, title)` → new `(space, title)`.
     pub moves: &'a HashMap<(String, String), (String, String)>,
-    /// Drop `ri:space-key` from a link that ends up naming the page's own
-    /// space, rather than writing that space's key.
+    /// Drop `ri:space-key` from a link that ends up naming the page's own space, rather than
+    /// write that space's key.
     pub relativize: bool,
-    /// Whether a page `(space, title)` exists. With it, a link is changed
-    /// only when the page it meant exists and the link does not reach it
-    /// already; a link that meant nothing is left as it is. Without it, links
-    /// are judged by how they are written alone.
+    /// Whether a page exists. With it, a link is changed only when the page it meant exists and
+    /// the link does not reach it already. Without it, links are judged by how they are written
+    /// alone.
     pub exists: Option<&'a PageExists<'a>>,
 }
 
-/// Whether a page `(space, title)` exists.
+/// Whether a page with this space key and title exists.
 pub type PageExists<'a> = dyn Fn(&str, &str) -> bool + 'a;
 
 /// One link by title: what it reaches as written, and what it should.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LinkTarget {
-    /// `(space, title)` the link resolves to, written as it is, from the
-    /// page's space after the move.
+    /// `(space, title)` the link resolves to as written, from the page's space after the move.
     pub reaches: (String, String),
-    /// `(space, title)` of the page it meant: what it named before the move,
-    /// where that page is now.
+    /// `(space, title)` of the page it meant, where that page is now.
     pub meant: (String, String),
     /// `(space, title)` it named before the move.
     pub named: (String, String),
 }
 
-/// Every link by title in `storage`, resolved as [`rewrite_links`] sees it.
+/// Every link by title in `storage`, in order, resolved as [`rewrite_links`] sees it.
 pub fn link_targets(storage: &str, ctx: &LinkContext<'_>) -> Vec<LinkTarget> {
     let mut out = Vec::new();
     let mut rest = storage;
@@ -55,8 +46,7 @@ pub fn link_targets(storage: &str, ctx: &LinkContext<'_>) -> Vec<LinkTarget> {
     out
 }
 
-/// The parts of a link tag a rewrite needs: where it points and where it
-/// should.
+// A link that names no space means the page's own (SPEC-0004#s10)
 pub(super) fn resolve_tag(
     tag: &str,
     ctx: &LinkContext<'_>,
@@ -93,15 +83,12 @@ pub(super) fn resolve_tag(
     ))
 }
 
-/// Rewrite the `ri:page` links in `storage` so each one still names the page
-/// it named before the move. Returns the new storage and how many links
-/// changed.
+/// Rewrites the `ri:page` links in `storage` so each still names the page it named before the
+/// move. Returns the new storage and how many links changed.
 ///
-/// Only `ri:space-key` and `ri:content-title` are ever touched, and only on
-/// links that would otherwise resolve to the wrong page or none. A link by
-/// id (`ri:content-id`, which Cloud does not keep) survives a move as it is. The
-/// rest of the storage — macros, their `ac:macro-id`, and every byte between
-/// the links — comes out exactly as it went in.
+/// Only `ri:space-key` and `ri:content-title` are touched, and only on links that would
+/// otherwise reach the wrong page or none; every other byte stays. A link by id
+/// (`ri:content-id`) survives a move as it is.
 pub fn rewrite_links(storage: &str, ctx: &LinkContext<'_>) -> (String, usize) {
     let mut out = String::with_capacity(storage.len());
     let mut changed = 0;
@@ -129,16 +116,12 @@ pub fn rewrite_links(storage: &str, ctx: &LinkContext<'_>) -> (String, usize) {
 
 pub(super) const PAGE_TAG: &str = "<ri:page";
 
-/// The next `<ri:page` tag in `text` — outside CDATA sections and comments,
-/// where it is text: a code sample showing how a link is stored, which must
-/// stay byte for byte.
+// In CDATA and comments a tag is text, such as a code sample (SPEC-0004#s11)
 pub(super) fn find_page_tag(text: &str) -> Option<usize> {
     const OPAQUE: [(&str, &str); 2] = [("<![CDATA[", "]]>"), ("<!--", "-->")];
     let mut offset = 0;
     loop {
         let at = offset + text[offset..].find(PAGE_TAG)?;
-        // A CDATA section or comment that opens before it, and is not closed
-        // by then, hides it: skip past its end and look again.
         let hidden = OPAQUE
             .iter()
             .filter_map(|(open, close)| {
@@ -159,7 +142,6 @@ pub(super) fn find_page_tag(text: &str) -> Option<usize> {
     }
 }
 
-/// The length of the tag at the start of `text`, through its `>`.
 pub(super) fn tag_end(text: &str) -> Option<usize> {
     let mut quote: Option<char> = None;
     for (i, c) in text.char_indices() {
@@ -174,8 +156,6 @@ pub(super) fn tag_end(text: &str) -> Option<usize> {
     None
 }
 
-/// One attribute of a tag: where it is (with its leading whitespace) and its
-/// raw value.
 pub(super) struct Attr {
     name: String,
     value: String,
@@ -245,16 +225,13 @@ pub(super) fn rewrite_tag(tag: &str, ctx: &LinkContext<'_>) -> Option<String> {
     let (link, named_space) = resolve_tag(tag, ctx)?;
     let (target_space, target_title) = link.meant.clone();
 
-    // Judged by what exists, when that is known: a link to nothing is left
-    // as it is — rewriting it would only move where it fails — and one that
-    // reaches its page already needs nothing.
+    // Rewriting a link to nothing would only move where it fails (ADR-0021#d112)
     if let Some(exists) = ctx.exists {
         if !exists(&target_space, &target_title) || link.reaches == link.meant {
             return None;
         }
     }
 
-    // What the tag must say for the link to resolve to the target from here.
     let wanted_space: Option<String> = if target_space == ctx.space_after {
         match &named_space {
             Some(_) if ctx.relativize => None,
@@ -268,7 +245,6 @@ pub(super) fn rewrite_tag(tag: &str, ctx: &LinkContext<'_>) -> Option<String> {
         return None;
     }
 
-    // Edit from the end, so earlier spans stay valid.
     let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
     if target_title != title {
         edits.push((
@@ -353,8 +329,6 @@ mod properties {
     use super::*;
     use proptest::prelude::*;
 
-    /// Storage-ish text: tags, page links in their spellings, CDATA, comments,
-    /// entities, and noise — whatever a page might hold, and some it should not.
     fn storage() -> impl Strategy<Value = String> {
         prop::collection::vec(
             prop_oneof![
@@ -393,8 +367,6 @@ mod properties {
     proptest! {
         #![proptest_config(ProptestConfig { cases: 512, ..ProptestConfig::default() })]
 
-        /// Whatever it is given, the rewriter returns, changes only what it
-        /// counts, and leaves nothing for a second pass to change.
         #[test]
         fn the_rewriter_is_total_and_idempotent(storage in storage()) {
             let (once, n) = rewrite(&storage);
