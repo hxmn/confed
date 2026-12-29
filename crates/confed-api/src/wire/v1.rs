@@ -1,16 +1,23 @@
-//! Confluence REST v1 DTOs.
-//!
-//! Data Center speaks v1 for everything; Cloud still falls back to it for label
-//! writes, attachment upload, CQL search and page-at-version. One set of structs
-//! serves both.
+//! The REST v1 formats and calls that both flavors use: Data Center for everything, Cloud for what
+//! v2 does not have, such as search, label writes and attachment uploads.
 
 use super::{display_url_space, strip_highlight_markers, Id};
 use crate::error::{ApiError, ApiResult};
-use crate::types::*;
+use crate::http::Http;
+use crate::paginate::{collect_offset, OffsetPage};
+use crate::types::{
+    AttachmentId, CommentId, CommentKind, ContentActivity, Flavor, InlineAnchor, MovePosition,
+    PageId, PageStatus, PageSummary, PageVersion, Probe, SpaceId,
+};
 use serde::Deserialize;
 
-/// Attachment uploads answer with `{ "results": [ … ] }` when creating and with a
-/// bare attachment object when replacing the data of an existing one. Accept both.
+/// The attachment in the answer to an upload, whichever of the two shapes it has. `page` is the
+/// page it was uploaded to, for an answer that does not name it.
+///
+/// # Errors
+///
+/// [`ApiError::Decode`] when the answer holds no attachment.
+// One shape for a new file, another for a new version of one (SPEC-0002#s8)
 pub fn attachment_from_response(
     value: serde_json::Value,
     page: &PageId,
@@ -33,38 +40,48 @@ pub fn attachment_from_response(
     Ok(content.into_attachment(page))
 }
 
+/// A person, as v1 describes one.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct User {
+    /// The login name; Data Center only.
     #[serde(default)]
     pub username: Option<String>,
+    /// The user key a mention carries; Data Center only.
     #[serde(default)]
     pub user_key: Option<String>,
+    /// The Atlassian account id; Cloud only.
     #[serde(default)]
     pub account_id: Option<String>,
+    /// The name to show, when it was sent.
     #[serde(default)]
     pub display_name: Option<String>,
+    /// The name Cloud shows to people who may not see the display name.
     #[serde(default)]
     pub public_name: Option<String>,
+    /// The email address, when the site shows it.
     #[serde(default)]
     pub email: Option<String>,
 }
 
-/// One hit of `rest/api/search/user` (or `rest/api/search` with `type = user`).
+/// One hit of a search for people.
 #[derive(Debug, Default, Deserialize)]
 pub struct UserHit {
+    /// The person found, or `None` for a hit of another kind.
     #[serde(default)]
     pub user: Option<User>,
 }
 
-/// People whose full name or username matches `query`, through CQL. Tried as
-/// the user search endpoint first, then as a general search for `type = user`,
-/// which older Data Center releases answer instead.
+/// The people whose full name matches `query`, at most `limit` of them.
+///
+/// # Errors
+///
+/// Any failure of the request, except that a server with neither search endpoint finds nobody.
 pub async fn search_users(
-    http: &crate::http::Http,
+    http: &Http,
     query: &str,
     limit: usize,
-) -> crate::error::ApiResult<Vec<crate::types::User>> {
+) -> ApiResult<Vec<crate::types::User>> {
     let q = query.replace('\\', "\\\\").replace('"', "\\\"");
     let attempts = [
         ("rest/api/search/user", format!("user.fullname ~ \"{q}\"")),
@@ -74,7 +91,7 @@ pub async fn search_users(
         ),
     ];
     for (endpoint, cql) in attempts {
-        let found: crate::error::ApiResult<serde_json::Value> = http
+        let found: ApiResult<serde_json::Value> = http
             .get_json(
                 endpoint,
                 &[("cql", cql), ("limit", limit.max(1).to_string())],
@@ -90,10 +107,8 @@ pub async fn search_users(
                     .map(User::into_domain)
                     .collect());
             }
-            Err(
-                crate::error::ApiError::NotFound(_)
-                | crate::error::ApiError::Server { status: 400, .. },
-            ) => continue,
+            // Older releases answer only the general search (SPEC-0003#s6)
+            Err(ApiError::NotFound(_) | ApiError::Server { status: 400, .. }) => {}
             Err(e) => return Err(e),
         }
     }
@@ -101,6 +116,8 @@ pub async fn search_users(
 }
 
 impl User {
+    /// The person with the best name the answer has for them.
+    #[must_use]
     pub fn into_domain(self) -> crate::types::User {
         let display_name = self
             .display_name
@@ -118,20 +135,27 @@ impl User {
     }
 }
 
+/// A version of a page, comment or attachment.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Version {
+    /// The version number, starting at 1.
     #[serde(default)]
     pub number: Option<u32>,
+    /// Who saved it, when the server says.
     #[serde(default)]
     pub by: Option<User>,
+    /// When it was saved (ISO 8601).
     #[serde(default)]
     pub when: Option<String>,
+    /// The version comment; empty when none was given.
     #[serde(default)]
     pub message: Option<String>,
 }
 
 impl Version {
+    /// The version as an entry of a page's history.
+    #[must_use]
     pub fn into_domain(self) -> PageVersion {
         PageVersion {
             number: self.number.unwrap_or(1),
@@ -142,116 +166,157 @@ impl Version {
     }
 }
 
+/// A body in one representation.
 #[derive(Debug, Deserialize)]
 pub struct BodyValue {
+    /// The markup.
     #[serde(default)]
     pub value: Option<String>,
 }
 
+/// The representations of a body that were expanded.
 #[derive(Debug, Default, Deserialize)]
 pub struct Body {
+    /// The body in storage format, when `body.storage` was expanded.
     #[serde(default)]
     pub storage: Option<BodyValue>,
 }
 
+/// A label on a page.
 #[derive(Debug, Deserialize)]
 pub struct Label {
+    /// The label's text.
     #[serde(default)]
     pub name: Option<String>,
+    /// The label's namespace: `global` for an ordinary label.
     #[serde(default)]
     pub prefix: Option<String>,
 }
 
+/// The labels of a page, as an expansion gives them.
 #[derive(Debug, Default, Deserialize)]
 pub struct LabelPage {
+    /// The labels.
     #[serde(default)]
     pub results: Vec<Label>,
 }
 
+/// The `metadata` expansion of a page.
 #[derive(Debug, Default, Deserialize)]
 pub struct Metadata {
+    /// The labels, when `metadata.labels` was expanded.
     #[serde(default)]
     pub labels: Option<LabelPage>,
 }
 
+/// What an inline comment is attached to.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InlineProperties {
+    /// The text that was selected.
     #[serde(default)]
     pub original_selection: Option<String>,
+    /// The `ac:ref` of the comment's marker in the page storage.
     #[serde(default)]
     pub marker_ref: Option<String>,
+    /// The selected text, by the name some releases give it.
     #[serde(default)]
     pub original_text: Option<String>,
 }
 
+/// Whether a comment thread is settled.
 #[derive(Debug, Default, Deserialize)]
 pub struct Resolution {
+    /// `open`, `resolved` or `dangling`; dangling when the commented text is gone.
     #[serde(default)]
     pub status: Option<String>,
 }
 
+/// What only some kinds of content have.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Extensions {
+    /// An attachment's media type.
     #[serde(default)]
     pub media_type: Option<String>,
+    /// An attachment's size in bytes.
     #[serde(default)]
     pub file_size: Option<u64>,
-    /// Only present on inline comments — this is how DC identifies them.
+    /// What a comment is attached to; only an inline comment has it.
     #[serde(default)]
     pub inline_properties: Option<InlineProperties>,
+    /// Whether a comment's thread is settled.
     #[serde(default)]
     pub resolution: Option<Resolution>,
+    /// Where a comment is: `inline` or `footer`.
     #[serde(default)]
     pub location: Option<String>,
 }
 
+/// How content came to be.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct History {
+    /// Who created it.
     #[serde(default)]
     pub created_by: Option<User>,
+    /// When it was created (ISO 8601).
     #[serde(default)]
     pub created_date: Option<String>,
 }
 
+/// The `_links` of a piece of content.
 #[derive(Debug, Default, Deserialize)]
 pub struct Links {
+    /// Where to download an attachment.
     #[serde(default)]
     pub download: Option<String>,
+    /// The address for a browser, relative to `base`.
     #[serde(default)]
     pub webui: Option<String>,
+    /// The site address that the other links start from.
     #[serde(default)]
     pub base: Option<String>,
 }
 
+/// Content named inside other content: an ancestor or a container.
 #[derive(Debug, Deserialize)]
 pub struct Ref {
+    /// The content id.
     #[serde(default)]
     pub id: Option<Id>,
+    /// The content type, such as `page` or `comment`.
     #[serde(rename = "type", default)]
     pub kind: Option<String>,
 }
 
+/// A space, as v1 describes one.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Space {
+    /// The numeric id.
     #[serde(default)]
     pub id: Option<Id>,
+    /// The space key.
     #[serde(default)]
     pub key: Option<String>,
+    /// The display name.
     #[serde(default)]
     pub name: Option<String>,
+    /// The type, such as `global` or `personal`.
     #[serde(rename = "type", default)]
     pub kind: Option<String>,
+    /// The home page, when `homepage` was expanded.
     #[serde(default)]
     pub homepage: Option<Box<Content>>,
+    /// `current` or `archived`, in upper or lower case.
     #[serde(default)]
     pub status: Option<String>,
 }
 
 impl Space {
+    /// The space; its name falls back to the key.
+    #[must_use]
     pub fn into_domain(self) -> crate::types::Space {
         let key = self.key.unwrap_or_default();
         crate::types::Space {
@@ -267,33 +332,46 @@ impl Space {
     }
 }
 
-/// Anything addressable through `/rest/api/content`: pages, comments, attachments.
+/// Anything `rest/api/content` serves: a page, a comment or an attachment.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Content {
+    /// The content id.
     pub id: Id,
+    /// The content type: `page`, `comment` or `attachment`.
     #[serde(rename = "type", default)]
     pub kind: Option<String>,
+    /// `current`, `archived`, `draft` or `trashed`.
     #[serde(default)]
     pub status: Option<String>,
+    /// A page's title, or an attachment's file name.
     #[serde(default)]
     pub title: Option<String>,
+    /// The space it is in, when expanded.
     #[serde(default)]
     pub space: Option<Space>,
+    /// The current version, when expanded.
     #[serde(default)]
     pub version: Option<Version>,
+    /// What it sits under, topmost first, when expanded.
     #[serde(default)]
     pub ancestors: Option<Vec<Ref>>,
+    /// The body, when expanded.
     #[serde(default)]
     pub body: Option<Body>,
+    /// The labels, when expanded.
     #[serde(default)]
     pub metadata: Option<Metadata>,
+    /// What only this type of content has.
     #[serde(default)]
     pub extensions: Option<Extensions>,
+    /// Who created it and when, when expanded.
     #[serde(default)]
     pub history: Option<History>,
+    /// What a comment or an attachment is on, when expanded.
     #[serde(default)]
     pub container: Option<Ref>,
+    /// Its addresses.
     #[serde(rename = "_links", default)]
     pub links: Option<Links>,
 }
@@ -314,7 +392,6 @@ impl Content {
             .map(|l| l.results.iter().filter_map(|x| x.name.clone()).collect())
     }
 
-    /// The deepest ancestor is the direct parent; v1 lists them root-first.
     fn parent_id(&self) -> Option<PageId> {
         self.ancestors
             .as_ref()?
@@ -348,10 +425,14 @@ impl Content {
             })
     }
 
+    /// The key of the space it is in, when expanded.
+    #[must_use]
     pub fn space_key(&self) -> Option<String> {
         self.space.as_ref().and_then(|s| s.key.clone())
     }
 
+    /// The page without its body. `fallback_space` is the space asked about, for an answer that
+    /// does not name one.
     pub fn summary(&self, fallback_space: &str) -> PageSummary {
         PageSummary {
             id: PageId::new(self.id.as_string()),
@@ -365,8 +446,7 @@ impl Content {
             status: self
                 .status
                 .as_deref()
-                .map(PageStatus::parse)
-                .unwrap_or(PageStatus::Current),
+                .map_or(PageStatus::Current, PageStatus::parse),
             labels: self.labels(),
             author: self.author(),
             created_at: self.history.as_ref().and_then(|h| h.created_date.clone()),
@@ -376,6 +456,9 @@ impl Content {
         }
     }
 
+    /// The page with its body. `fallback_space` is the space asked about, for an answer that does
+    /// not name one.
+    #[must_use]
     pub fn into_page(self, fallback_space: &str) -> crate::types::Page {
         let summary = self.summary(fallback_space);
         crate::types::Page {
@@ -384,13 +467,15 @@ impl Content {
         }
     }
 
+    /// The attachment. `fallback_page` is the page asked about, for an answer that does not name
+    /// one.
+    #[must_use]
     pub fn into_attachment(self, fallback_page: &PageId) -> crate::types::Attachment {
         let ext = self.extensions.unwrap_or_default();
         let page_id = self
             .container
             .and_then(|c| c.id)
-            .map(|i| PageId::new(i.as_string()))
-            .unwrap_or_else(|| fallback_page.clone());
+            .map_or_else(|| fallback_page.clone(), |i| PageId::new(i.as_string()));
         crate::types::Attachment {
             id: AttachmentId::new(self.id.as_string()),
             page_id,
@@ -402,8 +487,8 @@ impl Content {
         }
     }
 
-    /// A v1 comment is *inline* exactly when `extensions.inlineProperties` is present;
-    /// there is no other discriminator on Data Center.
+    /// The comment. `fallback_page` is the page asked about, for an answer that does not name one.
+    #[must_use]
     pub fn into_comment(self, fallback_page: &PageId) -> crate::types::Comment {
         let author = self.author();
         let created_at = self
@@ -417,8 +502,7 @@ impl Content {
             .container
             .as_ref()
             .and_then(|c| c.id.as_ref())
-            .map(|i| PageId::new(i.as_string()))
-            .unwrap_or_else(|| fallback_page.clone());
+            .map_or_else(|| fallback_page.clone(), |i| PageId::new(i.as_string()));
 
         let ext = self.extensions.unwrap_or_default();
         let resolved = ext
@@ -427,8 +511,7 @@ impl Content {
             .and_then(|r| r.status.as_deref())
             .is_some_and(|s| s.eq_ignore_ascii_case("resolved"));
         let (kind, anchor) = match ext.inline_properties {
-            // A reply in an inline thread is inline too, but the anchor is the
-            // thread's: its own `inlineProperties` are empty.
+            // Only an inline comment has the properties, a reply's are empty (SPEC-0003#s7)
             Some(_) if parent_comment_id.is_some() => (CommentKind::Inline, None),
             Some(props) => {
                 let text = props
@@ -470,39 +553,48 @@ impl Content {
     }
 }
 
+/// What a search hit is in.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchContainer {
+    /// The container's title, such as the space's name.
     #[serde(default)]
     pub title: Option<String>,
+    /// The container's address on the site, which carries the space key.
     #[serde(default)]
     pub display_url: Option<String>,
 }
 
-/// What `rest/api/search` must expand for a result to carry its version,
-/// author and space — search returns a bare content stub otherwise.
+/// What a search must expand for a hit to carry its version, author and space.
 pub const SEARCH_EXPAND: &str = "content.version,content.space";
 
+/// One hit of a CQL search.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchResult {
+    /// The content found, or `None` for a hit of another kind, such as a person.
     #[serde(default)]
     pub content: Option<Content>,
+    /// The title, with the matched terms marked.
     #[serde(default)]
     pub title: Option<String>,
+    /// The text around the match, with the matched terms marked.
     #[serde(default)]
     pub excerpt: Option<String>,
+    /// The address, relative to the site.
     #[serde(default)]
     pub url: Option<String>,
-    /// Reported by search itself, so recency survives even unexpanded content.
+    /// When the content last changed; sent even when nothing is expanded.
     #[serde(default)]
     pub last_modified: Option<String>,
+    /// The space the content is in.
     #[serde(default)]
     pub result_global_container: Option<SearchContainer>,
 }
 
 impl SearchResult {
-    /// `resolve_url` turns the server-relative `url` into something a browser can open.
+    /// The page found, or `None` for a hit that is not content. `resolve_url` turns the hit's
+    /// relative address into one a browser can open.
     pub fn into_domain(
         self,
         resolve_url: impl Fn(&str) -> String,
@@ -541,22 +633,14 @@ impl SearchResult {
     }
 }
 
-/// What a comment or attachment search must expand for a hit to name the page
-/// it is on.
+/// What a search for comments or attachments must expand for a hit to name the page it is on.
 pub const COMMENT_SEARCH_EXPAND: &str = "content.container";
 
-/// Hits a search for recent changes is followed for. Past this many, the answer
-/// is "changed all over the space" rather than a list.
 const MAX_ACTIVITY_HITS: usize = 2_000;
 
-/// CQL for the content of one type in a space added or edited in the last
-/// `minutes`.
-///
-/// The age is relative to the server's own clock (`now("-90m")`). A date
-/// literal would be read in the time zone of whoever is searching, which the
-/// client has no way to know.
 fn recent_content_cql(space_key: &str, kind: &str, minutes: u64) -> String {
     let minutes = minutes.max(1);
+    // The age is on the server's clock; a date would be in the caller's zone (SPEC-0002#s9)
     let age = match minutes {
         m if m <= 2 * 24 * 60 => format!("-{m}m"),
         m if m <= 60 * 24 * 60 => format!("-{}h", m.div_ceil(60)),
@@ -566,53 +650,65 @@ fn recent_content_cql(space_key: &str, kind: &str, minutes: u64) -> String {
     format!("space = \"{space}\" and type = {kind} and lastmodified >= now(\"{age}\")")
 }
 
-/// CQL for the comments of a space added or edited in the last `minutes`.
+/// The CQL query for the comments of a space added or edited in the last `minutes`.
+#[must_use]
 pub fn recent_comments_cql(space_key: &str, minutes: u64) -> String {
     recent_content_cql(space_key, "comment", minutes)
 }
 
-/// CQL for the attachments of a space added, or given a new version, in the
-/// last `minutes`.
+/// The CQL query for the attachments of a space added or replaced in the last `minutes`.
+#[must_use]
 pub fn recent_attachments_cql(space_key: &str, minutes: u64) -> String {
     recent_content_cql(space_key, "attachment", minutes)
 }
 
-/// The pages of a space with a comment added or edited in the last `minutes`,
-/// through CQL — the one place both flavors report a comment's own changes
-/// without being asked page by page.
+/// The pages of a space with a comment added or edited in the last `minutes`.
+/// [`ContentActivity::Unbounded`] when there are too many to list, or one cannot be placed on a
+/// page.
 ///
-/// A hit that does not name its container is looked up through the content
-/// endpoint, and one that cannot be placed at all makes the answer "anywhere":
-/// an unattributed comment must not read as "nothing changed".
+/// # Errors
+///
+/// Any failure of the search, or of looking up what a hit is on.
 pub async fn recent_comment_activity(
-    http: &crate::http::Http,
+    http: &Http,
     space_key: &str,
     minutes: u64,
 ) -> ApiResult<ContentActivity> {
     recent_activity(http, space_key, "comment", minutes).await
 }
 
-/// The pages of a space with an attachment added, or given a new version, in
-/// the last `minutes` — found the way [`recent_comment_activity`] finds
-/// comments, and with the same care for a hit that does not say where it is.
+/// The pages of a space with an attachment added or replaced in the last `minutes`, a file uploaded
+/// with a comment included. [`ContentActivity::Unbounded`] when there are too many to list, or one
+/// cannot be placed on a page.
 ///
-/// A file uploaded while writing a comment is an attachment of the page the
-/// comment is on, so it is found here too.
+/// # Errors
+///
+/// Any failure of the search, or of looking up what a hit is on.
 pub async fn recent_attachment_activity(
-    http: &crate::http::Http,
+    http: &Http,
     space_key: &str,
     minutes: u64,
 ) -> ApiResult<ContentActivity> {
     recent_activity(http, space_key, "attachment", minutes).await
 }
 
+async fn look_up_container(http: &Http, id: &Id) -> ApiResult<Option<Ref>> {
+    let content: Content = http
+        .get_json(
+            &format!("rest/api/content/{id}"),
+            &[("expand", "container".to_string())],
+        )
+        .await?;
+    Ok(content.container)
+}
+
 async fn recent_activity(
-    http: &crate::http::Http,
+    http: &Http,
     space_key: &str,
     kind: &str,
     minutes: u64,
 ) -> ApiResult<ContentActivity> {
-    let hits: Vec<SearchResult> = crate::paginate::collect_offset(
+    let hits: Vec<SearchResult> = collect_offset(
         http,
         "rest/api/search",
         &[
@@ -629,42 +725,24 @@ async fn recent_activity(
 
     let mut pages: Vec<PageId> = Vec::new();
     for content in hits.into_iter().filter_map(|hit| hit.content) {
-        // A server that ignores the `type` clause must not have its pages
-        // mistaken for what was asked about.
         if content.kind.as_deref().is_some_and(|k| k != kind) {
             continue;
         }
         let container = match content.container {
             Some(container) => container,
-            None => {
-                let id = content.id.as_string();
-                let looked_up: ApiResult<Content> = http
-                    .get_json(
-                        &format!("rest/api/content/{id}"),
-                        &[("expand", "container".to_string())],
-                    )
-                    .await;
-                match looked_up {
-                    Ok(Content {
-                        container: Some(container),
-                        ..
-                    }) => container,
-                    // It changed somewhere, and nothing says where.
-                    Ok(_) => return Ok(ContentActivity::Unbounded),
-                    // Deleted since the search listed it.
-                    Err(ApiError::NotFound(_)) => continue,
-                    Err(e) => return Err(e),
-                }
-            }
+            None => match look_up_container(http, &content.id).await {
+                Ok(Some(container)) => container,
+                // A change that cannot be placed may be on any page (ADR-0021#d39)
+                Ok(None) => return Ok(ContentActivity::Unbounded),
+                Err(ApiError::NotFound(_)) => continue,
+                Err(e) => return Err(e),
+            },
         };
-        // Comments and files on blog posts, and comments on attachments, are
-        // not a page's.
-        if container.kind.as_deref().is_some_and(|k| k != "page") {
-            continue;
-        }
-        let Some(page) = container.id.map(|i| PageId::new(i.as_string())) else {
+        let on_page = container.kind.as_deref().is_none_or(|k| k == "page");
+        let Some(id) = container.id.filter(|_| on_page) else {
             continue;
         };
+        let page = PageId::new(id.as_string());
         if !pages.contains(&page) {
             pages.push(page);
         }
@@ -672,50 +750,46 @@ async fn recent_activity(
     Ok(ContentActivity::Pages(pages))
 }
 
-/// `PUT rest/api/content/{id}/move/{position}/{target}`: the move endpoint
-/// both flavors serve under REST v1. The target's space becomes the page's,
-/// and the page's descendants go with it.
+/// Moves a page and everything under it relative to `target`, into its space.
 ///
-/// A 405 is a server without the endpoint, which is exit 9 rather than a
-/// server error; a 404 is left as it is, since it may just as well be a page
-/// that is gone, and the caller is the one who can tell the two apart.
+/// # Errors
+///
+/// [`ApiError::Unsupported`] on a server without the endpoint, [`ApiError::NotFound`] when either
+/// page is gone, and any other failure of the request.
 pub async fn move_page_to(
-    http: &crate::http::Http,
+    http: &Http,
     flavor: Flavor,
     id: &PageId,
     position: MovePosition,
     target: &PageId,
 ) -> ApiResult<()> {
     let path = format!("rest/api/content/{id}/move/{}/{target}", position.as_str());
-    match http
+    let answer = http
         .put_json::<_, serde_json::Value>(&path, &serde_json::json!({}))
-        .await
-    {
-        Ok(_) => Ok(()),
-        Err(ApiError::Server { status: 405, .. }) => Err(ApiError::unsupported(
+        .await;
+    let missing = match &answer {
+        Err(ApiError::Server { status: 405, .. }) => true,
+        Err(ApiError::NotFound(body)) => is_route_miss(body),
+        _ => false,
+    };
+    if missing {
+        return Err(ApiError::unsupported(
             flavor,
             "move a page through rest/api/content/{id}/move",
-        )),
-        Err(ApiError::NotFound(body)) if is_route_miss(&body) => Err(ApiError::unsupported(
-            flavor,
-            "move a page through rest/api/content/{id}/move",
-        )),
-        Err(e) => Err(e),
+        ));
     }
+    answer.map(|_| ())
 }
 
-/// A target id no content has.
+/// A content id that nothing has.
 pub const PROBE_TARGET: &str = "0";
 
-/// Ask the move endpoint to move page 0 under page 0. Nothing has id 0, so
-/// nothing can move, and no real page is named in a write request.
+/// Whether the server has the endpoint of [`move_page_to`], asked without naming a real page.
 ///
-/// "No such page" and "no such route" are both a 404, so the status alone
-/// says nothing; the body does. A server with the endpoint routes the request
-/// to its resource, which answers in its JSON error format that it found no
-/// content; one without it never gets that far, and Jersey answers `null for
-/// uri` (or the request is a 405). An answer that is neither is `unknown`.
-pub async fn probe_move(http: &crate::http::Http) -> ApiResult<Probe> {
+/// # Errors
+///
+/// None: a failure means [`Probe::Unknown`].
+pub async fn probe_move(http: &Http) -> ApiResult<Probe> {
     let path = format!("rest/api/content/{PROBE_TARGET}/move/append/{PROBE_TARGET}");
     let answer = http
         .put_json::<_, serde_json::Value>(&path, &serde_json::json!({}))
@@ -723,15 +797,18 @@ pub async fn probe_move(http: &crate::http::Http) -> ApiResult<Probe> {
     Ok(classify_move_probe(answer))
 }
 
-/// `GET rest/api/content?spaceKey=…&title=…`: the page with exactly this
-/// title in this space, from the database rather than the search index — a
-/// page moved a moment ago is found where it is now.
+/// The page with exactly this title in a space. It reads the database, not the search index, so it
+/// finds a page where it is now even just after a move.
+///
+/// # Errors
+///
+/// Any failure of the request.
 pub async fn find_page_by_title(
-    http: &crate::http::Http,
+    http: &Http,
     space_key: &str,
     title: &str,
 ) -> ApiResult<Option<PageSummary>> {
-    let page: crate::paginate::OffsetPage<Content> = http
+    let page: OffsetPage<Content> = http
         .get_json(
             "rest/api/content",
             &[
@@ -746,34 +823,36 @@ pub async fn find_page_by_title(
     Ok(page.results.first().map(|c| c.summary(space_key)))
 }
 
+/// What the answer to [`probe_move`]'s request says about the endpoint.
+#[must_use]
 pub fn classify_move_probe(answer: ApiResult<serde_json::Value>) -> Probe {
     match answer {
-        // Nothing could have moved, but the route answered.
-        Ok(_) => Probe::Available,
+        Ok(_) | Err(ApiError::Conflict(_)) => Probe::Available,
         Err(ApiError::Server { status: 405, .. }) => Probe::Unavailable,
-        Err(ApiError::NotFound(body)) | Err(ApiError::Server { status: 400, body }) => {
+        Err(ApiError::NotFound(body) | ApiError::Server { status: 400, body }) => {
             if is_route_miss(&body) {
                 Probe::Unavailable
-            } else if body.contains("statusCode") {
-                Probe::Available
             } else {
-                Probe::Unknown
+                Probe::Available
             }
         }
-        // Refused by the resource itself: the route exists.
-        Err(ApiError::Conflict(_)) => Probe::Available,
         Err(_) => Probe::Unknown,
     }
 }
 
-/// Whether a 404 is "no such route" rather than "no such content".
+/// Whether the body of a 404 means "no such endpoint" rather than "no such content".
+// Confluence and its router word a 404 differently (SPEC-0003#s8)
+#[must_use]
 pub fn is_route_miss(body: &str) -> bool {
     body.contains("null for uri") || !body.contains("statusCode")
 }
 
-/// `GET rest/api/content/{id}/restriction/byOperation`: the operations whose
-/// restriction names at least one person or group.
-pub async fn page_restrictions(http: &crate::http::Http, id: &PageId) -> ApiResult<Vec<String>> {
+/// The operations that a page restricts to at least one person or group.
+///
+/// # Errors
+///
+/// Any failure of the request.
+pub async fn page_restrictions(http: &Http, id: &PageId) -> ApiResult<Vec<String>> {
     let raw: serde_json::Value = http
         .get_json(
             &format!("rest/api/content/{id}/restriction/byOperation"),
@@ -783,7 +862,8 @@ pub async fn page_restrictions(http: &crate::http::Http, id: &PageId) -> ApiResu
     Ok(restricted_operations(&raw))
 }
 
-/// The operations of a `restriction/byOperation` answer that restrict anyone.
+/// The operations that restrict anyone, from the answer to a `restriction/byOperation` request.
+#[must_use]
 pub fn restricted_operations(raw: &serde_json::Value) -> Vec<String> {
     let Some(map) = raw.as_object() else {
         return Vec::new();
@@ -804,12 +884,12 @@ pub fn restricted_operations(raw: &serde_json::Value) -> Vec<String> {
     out
 }
 
-/// `GET rest/api/content/{id}?expand=operations`: what the signed-in user may
-/// do. `None` when the server ignores the expansion.
-pub async fn page_operations(
-    http: &crate::http::Http,
-    id: &PageId,
-) -> ApiResult<Option<Vec<String>>> {
+/// What the signed-in user may do with a page, or `None` when the server ignores the question.
+///
+/// # Errors
+///
+/// Any failure of the request.
+pub async fn page_operations(http: &Http, id: &PageId) -> ApiResult<Option<Vec<String>>> {
     let raw: serde_json::Value = http
         .get_json(
             &format!("rest/api/content/{id}"),
@@ -819,7 +899,8 @@ pub async fn page_operations(
     Ok(operations_of(&raw))
 }
 
-/// The `operation` names of an `operations` expansion, or `None` without one.
+/// The operation names in an `operations` expansion, sorted, or `None` without one.
+#[must_use]
 pub fn operations_of(raw: &serde_json::Value) -> Option<Vec<String>> {
     let list = raw["operations"].as_array()?;
     let mut out: Vec<String> = list
@@ -881,7 +962,7 @@ mod tests {
                 "group": { "results": [], "size": 0 } } }
         });
         assert_eq!(restricted_operations(&raw), ["update"]);
-        assert!(restricted_operations(&serde_json::json!({})).is_empty());
+        assert_eq!(restricted_operations(&serde_json::json!({})), [""; 0]);
     }
 
     #[test]
@@ -902,7 +983,6 @@ mod tests {
             recent_comments_cql("DOCS", 90),
             r#"space = "DOCS" and type = comment and lastmodified >= now("-90m")"#
         );
-        // Long gaps use coarser units, always rounded towards "further back".
         assert!(recent_comments_cql("DOCS", 3 * 24 * 60 + 1).ends_with(r#"now("-73h")"#));
         assert!(recent_comments_cql("DOCS", 90 * 24 * 60 + 1).ends_with(r#"now("-91d")"#));
         assert!(recent_comments_cql("DOCS", 0).ends_with(r#"now("-1m")"#));
@@ -1118,6 +1198,6 @@ mod tests {
             "title": "a user", "url": "/people/1"
         }))
         .unwrap();
-        assert!(r.into_domain(|u| u.to_string()).is_none());
+        assert!(r.into_domain(str::to_string).is_none());
     }
 }

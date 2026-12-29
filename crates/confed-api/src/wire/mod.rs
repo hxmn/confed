@@ -1,26 +1,28 @@
-//! Serde DTOs for the Confluence wire formats, plus the small shared helpers both
-//! flavors need (id coercion, URL re-anchoring, search-result cleanup).
-//!
-//! Nothing here is part of the public API: the flavor clients convert these into
-//! [`crate::types`] before anything leaves the crate.
+//! The JSON that Confluence sends, and what both flavors need to read it. For the client crates,
+//! which turn these formats into [`crate::types`].
 
+/// The REST v1 formats, and the v1 calls both flavors make.
 pub mod v1;
 
 use crate::error::ApiResult;
+use crate::types::SpaceRefusal;
 use serde::Deserialize;
 use std::fmt;
 use url::Url;
 
-/// Confluence is inconsistent about whether ids arrive as JSON strings or numbers
-/// (v2 spaces, v1 space ids and `size` fields all differ). Accept both.
+/// An id that arrives as a JSON string on some endpoints and as a number on others.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(untagged)]
 pub enum Id {
+    /// Sent as a string.
     Str(String),
+    /// Sent as a number.
     Num(i64),
 }
 
 impl Id {
+    /// The id as text, however it was sent.
+    #[must_use]
     pub fn as_string(&self) -> String {
         match self {
             Id::Str(s) => s.clone(),
@@ -38,16 +40,12 @@ impl fmt::Display for Id {
     }
 }
 
-/// Resolve a server-supplied link against the API base URL.
+/// The full address of a link from a server's answer, which can be absolute, or relative to the
+/// site with or without the context path (`/wiki`, `/confluence`).
 ///
-/// Confluence hands out links in three shapes and we have to accept all of them:
+/// # Errors
 ///
-/// * absolute (`https://acme.atlassian.net/wiki/...`) — used verbatim;
-/// * rooted at the site and already carrying the context path
-///   (`/wiki/api/v2/pages?cursor=…`) — resolved against the origin;
-/// * rooted at the site but *missing* the context path
-///   (`/download/attachments/1/f.png`) — re-anchored under the base path, which is
-///   what Cloud attachment `downloadLink`s and v1 search `url`s need.
+/// [`ApiError::Url`](crate::ApiError::Url) when the link is not a valid address.
 pub fn resolve_under_base(base: &Url, link: &str) -> ApiResult<Url> {
     if link.starts_with("http://") || link.starts_with("https://") {
         return Ok(Url::parse(link)?);
@@ -57,18 +55,19 @@ pub fn resolve_under_base(base: &Url, link: &str) -> ApiResult<Url> {
     if prefix.is_empty() || joined.path().starts_with(prefix) {
         return Ok(joined);
     }
-    // The link dropped the context path (`/wiki`, `/confluence`, …); put it back.
+    // Attachment and search links can lack the context path (SPEC-0002#s7)
     Ok(base.join(link.trim_start_matches('/'))?)
 }
 
-/// CQL search wraps matched terms in `@@@hl@@@…@@@endhl@@@`. Strip the markers so
-/// titles and excerpts are readable.
+/// The text of a search hit without the marks CQL search puts around matched terms.
+#[must_use]
 pub fn strip_highlight_markers(s: &str) -> String {
     s.replace("@@@hl@@@", "").replace("@@@endhl@@@", "")
 }
 
-/// Pull a space key out of a search result's container URL: `/spaces/DOCS` on Cloud,
-/// `/display/DOCS` on Data Center.
+/// The space key in a search hit's container address: `/spaces/DOCS` on Cloud, `/display/DOCS` on
+/// Data Center.
+#[must_use]
 pub fn display_url_space(url: &str) -> Option<String> {
     let mut segments = url.split('/').filter(|s| !s.is_empty());
     let first = segments.next()?;
@@ -78,7 +77,58 @@ pub fn display_url_space(url: &str) -> Option<String> {
     segments
         .next()
         .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
+        .map(ToString::to_string)
+}
+
+/// What a refusal to create a space says, in the server's words.
+pub fn server_message(body: &str) -> String {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return body.trim().chars().take(400).collect();
+    };
+    let listed: Vec<String> = value["data"]["errors"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain(value["errors"].as_array().into_iter().flatten())
+        .filter_map(|e| {
+            e["message"]["translation"]
+                .as_str()
+                .or_else(|| e["message"].as_str())
+                .or_else(|| e["title"].as_str())
+                .or_else(|| e["detail"].as_str())
+        })
+        .map(str::to_string)
+        .collect();
+    if !listed.is_empty() {
+        return listed.join("; ");
+    }
+    value["message"]
+        .as_str()
+        .map_or_else(|| body.trim().chars().take(400).collect(), str::to_string)
+}
+
+/// Why a server refused to create a space, or `None` for a reason confed has no name for, which the
+/// caller reports as the server put it.
+#[must_use]
+pub fn space_refusal(status: u16, body: &str) -> Option<SpaceRefusal> {
+    let said = server_message(body).to_ascii_lowercase();
+    let unauthorized = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v["data"]["authorized"].as_bool())
+        == Some(false);
+    match status {
+        403 => Some(SpaceRefusal::NoPermission),
+        409 => Some(SpaceRefusal::KeyTaken),
+        400 if unauthorized || said.contains("permission") => Some(SpaceRefusal::NoPermission),
+        400 if ["already exist", "exists", "taken", "in use", "not unique"]
+            .iter()
+            .any(|w| said.contains(w)) =>
+        {
+            Some(SpaceRefusal::KeyTaken)
+        }
+        400 if said.contains("key") => Some(SpaceRefusal::InvalidKey),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -177,70 +227,6 @@ mod tests {
         assert_eq!(display_url_space("/pages/1"), None);
         assert_eq!(display_url_space(""), None);
     }
-}
-
-// ------------------------------------------------------- space creation ---
-
-/// What a refusal to create a space says, in the server's words: the
-/// validation messages Data Center lists (`data.errors[].message.translation`),
-/// else `message` or `errors[].title`, else the body as it came.
-pub fn server_message(body: &str) -> String {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
-        return body.trim().chars().take(400).collect();
-    };
-    let listed: Vec<String> = value["data"]["errors"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .chain(value["errors"].as_array().into_iter().flatten())
-        .filter_map(|e| {
-            e["message"]["translation"]
-                .as_str()
-                .or_else(|| e["message"].as_str())
-                .or_else(|| e["title"].as_str())
-                .or_else(|| e["detail"].as_str())
-        })
-        .map(str::to_string)
-        .collect();
-    if !listed.is_empty() {
-        return listed.join("; ");
-    }
-    value["message"]
-        .as_str()
-        .map(str::to_string)
-        .unwrap_or_else(|| body.trim().chars().take(400).collect())
-}
-
-/// Why a server refused to create a space, when its answer says: 403 is a
-/// missing permission on both flavors, 409 a taken key, and a 400 says which
-/// in its message. `None` for a refusal of another kind (a name too long, a
-/// server problem), which the caller reports as the server put it.
-pub fn space_refusal(status: u16, body: &str) -> Option<crate::types::SpaceRefusal> {
-    use crate::types::SpaceRefusal as R;
-    let said = server_message(body).to_ascii_lowercase();
-    let unauthorized = serde_json::from_str::<serde_json::Value>(body)
-        .ok()
-        .and_then(|v| v["data"]["authorized"].as_bool())
-        == Some(false);
-    match status {
-        403 => Some(R::NoPermission),
-        409 => Some(R::KeyTaken),
-        400 if unauthorized || said.contains("permission") => Some(R::NoPermission),
-        400 if ["already exist", "exists", "taken", "in use", "not unique"]
-            .iter()
-            .any(|w| said.contains(w)) =>
-        {
-            Some(R::KeyTaken)
-        }
-        400 if said.contains("key") => Some(R::InvalidKey),
-        _ => None,
-    }
-}
-
-#[cfg(test)]
-mod space_tests {
-    use super::*;
-    use crate::types::SpaceRefusal as R;
 
     #[test]
     fn refusals_are_read_from_status_and_message() {
@@ -253,14 +239,14 @@ mod space_tests {
         };
         assert_eq!(
             space_refusal(400, &dc("A space with key DOCS already exists")),
-            Some(R::KeyTaken)
+            Some(SpaceRefusal::KeyTaken)
         );
         assert_eq!(
             space_refusal(400, &dc("Invalid space key")),
-            Some(R::InvalidKey)
+            Some(SpaceRefusal::InvalidKey)
         );
-        assert_eq!(space_refusal(403, "{}"), Some(R::NoPermission));
-        assert_eq!(space_refusal(409, "{}"), Some(R::KeyTaken));
+        assert_eq!(space_refusal(403, "{}"), Some(SpaceRefusal::NoPermission));
+        assert_eq!(space_refusal(409, "{}"), Some(SpaceRefusal::KeyTaken));
         assert_eq!(space_refusal(400, &dc("Space name is too long")), None);
         assert_eq!(
             server_message(&dc("Invalid space key")),
@@ -268,6 +254,9 @@ mod space_tests {
         );
         let unauthorized =
             r#"{"statusCode":400,"data":{"authorized":false,"valid":false,"errors":[]}}"#;
-        assert_eq!(space_refusal(400, unauthorized), Some(R::NoPermission));
+        assert_eq!(
+            space_refusal(400, unauthorized),
+            Some(SpaceRefusal::NoPermission)
+        );
     }
 }

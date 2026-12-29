@@ -1,8 +1,5 @@
-//! The two pagination dialects Confluence speaks, behind one collector each.
-//!
-//! Cloud v2 is cursor based: every response carries `_links.next`, a ready-made URL
-//! that already contains the opaque cursor. Data Center v1 (and the v1 endpoints
-//! Cloud still exposes) is offset based: the caller advances `start` itself.
+//! The two ways Confluence splits a listing into pages, with one collector each: by cursor on
+//! Cloud's v2 endpoints, by offset on the v1 endpoints of both flavors.
 
 use crate::error::{ApiError, ApiResult};
 use crate::http::Http;
@@ -10,22 +7,27 @@ use crate::wire::resolve_under_base;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 
-/// A server that keeps handing out a `next` link must not spin us forever.
+// A listing cut short is an error, never a shorter list (ADR-0021#d38)
 const MAX_REQUESTS: usize = 10_000;
 
+/// The `_links` of an answer.
 #[derive(Debug, Default, Deserialize)]
 pub struct Links {
+    /// Where the next page of a listing is, or `None` on the last one.
     #[serde(default)]
     pub next: Option<String>,
+    /// The site address that relative links start from, when the server sends one.
     #[serde(default)]
     pub base: Option<String>,
 }
 
-/// `{ "results": [...], "_links": { "next": "…" } }`
+/// One page of a cursor listing: `{ "results": [...], "_links": { "next": "…" } }`.
 #[derive(Debug, Deserialize)]
 pub struct CursorPage<T> {
+    /// The items on this page.
     #[serde(default = "Vec::new")]
     pub results: Vec<T>,
+    /// Where the next page is.
     #[serde(rename = "_links", default)]
     pub links: Links,
 }
@@ -39,19 +41,24 @@ impl<T> Default for CursorPage<T> {
     }
 }
 
-/// `{ "results": [...], "start": 0, "limit": 25, "size": 25, "_links": {...} }`
+/// One page of an offset listing: `{ "results": [...], "start": 0, "limit": 25, "_links": {...} }`.
 #[derive(Debug, Deserialize)]
 pub struct OffsetPage<T> {
+    /// The items on this page.
     #[serde(default = "Vec::new")]
     pub results: Vec<T>,
+    /// Whether there is a next page.
     #[serde(rename = "_links", default)]
     pub links: Links,
 }
 
-/// Follow `_links.next` until it is absent, concatenating `results`.
+/// Every item of a cursor listing, as Cloud's v2 endpoints give one. `query` goes with the first
+/// request only, since each `next` link repeats it. `limit` caps the items returned.
 ///
-/// `query` applies to the first request only — every `next` URL already repeats it.
-/// `limit` caps the number of items returned (not requested).
+/// # Errors
+///
+/// Any failure of a request, and [`ApiError::Server`] when the listing does not end or repeats a
+/// page, so that part of a list is never taken for all of it.
 pub async fn collect_cursor<T: DeserializeOwned>(
     http: &Http,
     path: &str,
@@ -83,9 +90,7 @@ async fn collect_cursor_within<T: DeserializeOwned>(
             return Ok(out);
         };
         let mut url = resolve_under_base(http.base_url(), &next)?;
-        // A next link on another host — a proxy's own name, a misconfigured
-        // base URL — is followed on this one: the request carries the
-        // credential, and only the path and cursor are the server's to say.
+        // A next link on another host is followed on the base's (ADR-0021#d34)
         if !http.same_origin(&url) {
             tracing::debug!(target: "confed::http", next = %url, "next page link on another host; following it on the base");
             let tail = match url.query() {
@@ -94,8 +99,6 @@ async fn collect_cursor_within<T: DeserializeOwned>(
             };
             url = resolve_under_base(http.base_url(), &tail)?;
         }
-        // The same page again would loop for ever; a list read that far is
-        // not complete, and must not be taken for it.
         if !followed.insert(url.to_string()) {
             return Err(ApiError::Server {
                 status: 200,
@@ -107,9 +110,6 @@ async fn collect_cursor_within<T: DeserializeOwned>(
     Err(cut_short(path, max_requests))
 }
 
-/// A listing that would not end: an error, since returning what was read
-/// would pass a partial list for the whole — for a page listing, the rest of
-/// the space taken for deleted.
 fn cut_short(path: &str, max_requests: usize) -> ApiError {
     ApiError::Server {
         status: 200,
@@ -117,8 +117,13 @@ fn cut_short(path: &str, max_requests: usize) -> ApiError {
     }
 }
 
-/// Walk `start`/`limit` until the server returns a short page (or stops offering
-/// `_links.next`), concatenating `results`.
+/// Every item of an offset listing, as the v1 endpoints give one, asking for `page_size` at a time.
+/// `limit` caps the items returned.
+///
+/// # Errors
+///
+/// Any failure of a request, and [`ApiError::Server`] when the listing does not end, so that part
+/// of a list is never taken for all of it.
 pub async fn collect_offset<T: DeserializeOwned>(
     http: &Http,
     path: &str,
@@ -142,9 +147,7 @@ async fn collect_offset_within<T: DeserializeOwned>(
     let mut start = 0usize;
     let mut complete = false;
     for _ in 0..max_requests {
-        let want = limit
-            .map(|l| (l - out.len()).min(page_size))
-            .unwrap_or(page_size);
+        let want = limit.map_or(page_size, |l| (l - out.len()).min(page_size));
         let mut q: Vec<(&str, String)> = query.to_vec();
         q.push(("start", start.to_string()));
         q.push(("limit", want.to_string()));
@@ -158,8 +161,7 @@ async fn collect_offset_within<T: DeserializeOwned>(
             complete = true;
             break;
         }
-        // A short page is the end of the collection on every Confluence version we
-        // support; `_links.next` is only a corroborating hint.
+        // A short page without a next link ends a v1 listing (SPEC-0003#s5)
         if got == 0 || (got < want && page.links.next.is_none()) {
             complete = true;
             break;
@@ -242,11 +244,11 @@ mod tests {
     #[test]
     fn a_missing_results_array_decodes_as_empty() {
         let p: CursorPage<String> = serde_json::from_str("{}").unwrap();
-        assert!(p.results.is_empty());
+        assert_eq!(p.results, [""; 0]);
         assert!(p.links.next.is_none());
 
         let p: OffsetPage<String> = serde_json::from_str("{\"size\":0}").unwrap();
-        assert!(p.results.is_empty());
+        assert_eq!(p.results, [""; 0]);
     }
 
     #[test]
