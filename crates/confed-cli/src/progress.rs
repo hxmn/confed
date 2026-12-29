@@ -1,33 +1,32 @@
 //! Terminal progress display.
 //!
-//! Progress goes to stderr as a single line rewritten in place, so stdout stays
-//! parseable and a redirected run leaves no half-drawn bars behind. It is shown
-//! only when someone is watching: an interactive stderr, no `--silent`, no
-//! `--quiet`, and no `--json`.
+//! [`TerminalProgress`] is for people watching a terminal, [`JsonlProgress`]
+//! for scripts. Both write to stderr, so stdout stays parseable.
 
 use confed_core::progress::Progress;
 use std::io::{IsTerminal, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-/// Redraw at most this often, so a fast local sync does not spend its time
-/// writing escape codes.
+const RETURN_AND_CLEAR: &str = "\r\x1b[K";
+
 const REDRAW_INTERVAL: Duration = Duration::from_millis(80);
 
+/// Progress as one line on the terminal, rewritten in place.
 pub struct TerminalProgress {
     stage: Mutex<String>,
-    /// What the most recent item was, shown after the counter.
     last_detail: Mutex<String>,
     total: AtomicUsize,
     done: AtomicUsize,
-    /// Zero means "no total known", which the counter renders as a bare count.
     has_total: AtomicUsize,
-    last_draw: Mutex<Instant>,
+    last_draw: Mutex<Option<Instant>>,
     width: usize,
 }
 
 impl TerminalProgress {
+    /// A display as wide as the terminal, with nothing drawn yet.
+    #[must_use]
     pub fn new() -> Self {
         Self {
             stage: Mutex::new(String::new()),
@@ -35,37 +34,46 @@ impl TerminalProgress {
             total: AtomicUsize::new(0),
             done: AtomicUsize::new(0),
             has_total: AtomicUsize::new(0),
-            last_draw: Mutex::new(Instant::now() - REDRAW_INTERVAL),
+            last_draw: Mutex::new(None),
             width: terminal_width(),
         }
     }
 
-    /// Whether a progress display makes sense for this run.
+    /// Whether somebody is watching: stderr is a terminal, and none of
+    /// `--silent`, `--quiet` and `--json` was given.
+    #[must_use]
     pub fn should_show(silent: bool, quiet: bool, json: bool) -> bool {
         !silent && !quiet && !json && std::io::stderr().is_terminal()
     }
 
     fn draw(&self, force: bool) {
         {
-            let mut last = self.last_draw.lock().expect("progress poisoned");
-            if !force && last.elapsed() < REDRAW_INTERVAL {
+            let mut last = lock(&self.last_draw);
+            if !force && last.is_some_and(|at| at.elapsed() < REDRAW_INTERVAL) {
                 return;
             }
-            *last = Instant::now();
+            *last = Some(Instant::now());
         }
 
         write_line(&render_line(
-            &self.stage.lock().expect("progress poisoned").clone(),
+            &lock(&self.stage).clone(),
             self.done.load(Ordering::Relaxed),
             (self.has_total.load(Ordering::Relaxed) == 1)
                 .then(|| self.total.load(Ordering::Relaxed)),
-            &self.last_detail.lock().expect("progress poisoned").clone(),
+            &lock(&self.last_detail).clone(),
             self.width,
         ));
     }
 }
 
-/// The visible line, as a pure function of what is being reported.
+fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn millis(elapsed: Duration) -> u64 {
+    u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+}
+
 fn render_line(
     stage: &str,
     done: usize,
@@ -87,18 +95,16 @@ fn render_line(
 
 fn write_line(line: &str) {
     let mut stderr = std::io::stderr();
-    // \r returns to the start, \x1b[K clears what the previous, longer line left.
-    let _ = write!(stderr, "\r\x1b[K{line}");
+    let _ = write!(stderr, "{RETURN_AND_CLEAR}{line}");
     let _ = stderr.flush();
 }
 
 fn clear_line() {
     let mut stderr = std::io::stderr();
-    let _ = write!(stderr, "\r\x1b[K");
+    let _ = write!(stderr, "{RETURN_AND_CLEAR}");
     let _ = stderr.flush();
 }
 
-/// Cut to the terminal width on a character boundary, with an ellipsis.
 fn truncate(line: &str, width: usize) -> String {
     if width == 0 || line.chars().count() <= width {
         return line.to_string();
@@ -108,15 +114,13 @@ fn truncate(line: &str, width: usize) -> String {
 }
 
 fn terminal_width() -> usize {
-    crossterm::terminal::size()
-        .map(|(cols, _)| cols as usize)
-        .unwrap_or(80)
+    crossterm::terminal::size().map_or(80, |(cols, _)| usize::from(cols))
 }
 
 impl Progress for TerminalProgress {
     fn stage(&self, name: &str, total: Option<usize>) {
-        *self.stage.lock().expect("progress poisoned") = name.to_string();
-        self.last_detail.lock().expect("progress poisoned").clear();
+        *lock(&self.stage) = name.to_string();
+        lock(&self.last_detail).clear();
         self.done.store(0, Ordering::Relaxed);
         self.total.store(total.unwrap_or(0), Ordering::Relaxed);
         self.has_total
@@ -126,7 +130,7 @@ impl Progress for TerminalProgress {
 
     fn item(&self, detail: &str) {
         self.done.fetch_add(1, Ordering::Relaxed);
-        *self.last_detail.lock().expect("progress poisoned") = detail.to_string();
+        *lock(&self.last_detail) = detail.to_string();
         self.draw(false);
     }
 
@@ -135,12 +139,10 @@ impl Progress for TerminalProgress {
     }
 }
 
-/// Progress for scripts: one JSON object per line on stderr, so a `--json`
-/// run that takes minutes can be watched, and its time read stage by stage.
-///
-/// Each stage is announced when it starts (`"event": "stage"`) and when it
-/// ends (`"stage_done"`, with how long it took and how many items it did);
-/// in between, `"progress"` at most once a second.
+/// Progress for scripts: one JSON object per line on stderr, for `--progress
+/// jsonl`. Each stage is a `stage` event when it starts and a `stage_done` event,
+/// with its time and item count, when it ends; between them `progress` events come
+/// at most once a second.
 pub struct JsonlProgress {
     space: Option<String>,
     started: Instant,
@@ -155,10 +157,12 @@ struct StageClock {
     last_line: Instant,
 }
 
-/// How often a stage reports in between its start and its end.
 const JSONL_INTERVAL: Duration = Duration::from_secs(1);
 
 impl JsonlProgress {
+    /// Progress of work in `space`, whose key every event carries; `None` for
+    /// work in no one space.
+    #[must_use]
     pub fn new(space: Option<String>) -> Self {
         Self {
             space,
@@ -169,7 +173,7 @@ impl JsonlProgress {
 
     fn line(&self, mut event: serde_json::Value) {
         event["space"] = serde_json::json!(self.space);
-        event["elapsed_ms"] = serde_json::json!(self.started.elapsed().as_millis() as u64);
+        event["elapsed_ms"] = serde_json::json!(millis(self.started.elapsed()));
         let mut stderr = std::io::stderr().lock();
         let _ = writeln!(stderr, "{event}");
     }
@@ -180,14 +184,14 @@ impl JsonlProgress {
             "stage": stage.name,
             "done": stage.done,
             "total": stage.total,
-            "stage_ms": stage.started.elapsed().as_millis() as u64,
+            "stage_ms": millis(stage.started.elapsed()),
         }));
     }
 }
 
 impl Progress for JsonlProgress {
     fn stage(&self, name: &str, total: Option<usize>) {
-        let mut current = self.current.lock().expect("progress poisoned");
+        let mut current = lock(&self.current);
         if let Some(previous) = current.take() {
             self.close(&previous);
         }
@@ -203,7 +207,7 @@ impl Progress for JsonlProgress {
     }
 
     fn item(&self, detail: &str) {
-        let mut current = self.current.lock().expect("progress poisoned");
+        let mut current = lock(&self.current);
         let Some(stage) = current.as_mut() else {
             return;
         };
@@ -222,7 +226,7 @@ impl Progress for JsonlProgress {
     }
 
     fn finish(&self) {
-        if let Some(stage) = self.current.lock().expect("progress poisoned").take() {
+        if let Some(stage) = lock(&self.current).take() {
             self.close(&stage);
         }
     }
@@ -240,8 +244,6 @@ mod tests {
 
     #[test]
     fn progress_is_shown_only_when_someone_is_watching() {
-        // stderr is not a terminal under `cargo test`, so every case is false —
-        // which is itself the property that matters for CI logs.
         assert!(
             !TerminalProgress::should_show(true, false, false),
             "--silent"
@@ -288,7 +290,6 @@ mod tests {
         let line = "Añadir la lista de verificación de la primera semana";
         let cut = truncate(line, 12);
         assert_eq!(cut.chars().count(), 12);
-        // The real property: the result is still valid UTF-8 we can index.
         assert!(cut.ends_with('…'));
     }
 
@@ -330,7 +331,6 @@ mod tests {
         progress.item("Two.md");
         assert_eq!(progress.done.load(Ordering::Relaxed), 2);
 
-        // A new stage restarts the count.
         progress.stage("Listing pages", None);
         assert_eq!(progress.done.load(Ordering::Relaxed), 0);
         assert_eq!(progress.has_total.load(Ordering::Relaxed), 0);

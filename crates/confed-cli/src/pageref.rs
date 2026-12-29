@@ -5,27 +5,45 @@
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UrlRef {
     /// A page, by id: `/spaces/KEY/pages/ID/…`, `/pages/viewpage.action?pageId=ID`.
-    Page { id: String, space: Option<String> },
+    Page {
+        /// The page id: digits.
+        id: String,
+        /// The key of its space, when the URL gives it.
+        space: Option<String>,
+    },
     /// A page, by space and title: `/display/KEY/Title`.
-    Titled { space: String, title: String },
+    Titled {
+        /// The space key.
+        space: String,
+        /// The title, decoded.
+        title: String,
+    },
     /// A space, which as a destination means its top, and as a page its home:
     /// `/spaces/KEY`, `/display/KEY`.
-    Space { space: String },
+    Space {
+        /// The space key.
+        space: String,
+    },
 }
 
-/// A parsed URL: where it points, and the server it is on (`host[:port]`).
+/// A Confluence URL taken apart by [`parse`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParsedUrl {
+    /// The server it is on, `host[:port]` in lower case, to compare with
+    /// [`server`] of a workspace's base URL.
     pub server: String,
+    /// The page or space it points at.
     pub target: UrlRef,
 }
 
 /// Whether `reference` is a URL at all, whatever it names.
+#[must_use]
 pub fn is_url(reference: &str) -> bool {
     reference.starts_with("https://") || reference.starts_with("http://")
 }
 
 /// Read a Confluence page or space URL; `None` when it names neither.
+#[must_use]
 pub fn parse(reference: &str) -> Option<ParsedUrl> {
     if !is_url(reference) {
         return None;
@@ -41,12 +59,14 @@ pub fn parse(reference: &str) -> Option<ParsedUrl> {
         .path_segments()
         .map(|s| s.filter(|p| !p.is_empty()).map(decode).collect())
         .unwrap_or_default();
-    // Cloud puts everything under /wiki; a Data Center may sit under a context path.
-    let at = |name: &str| segments.iter().position(|s| s == name);
+    // Cloud serves from /wiki, Data Center from any context path (SPEC-0003#s28)
+    let after = |name: &str| {
+        let mut rest = segments.iter();
+        rest.find(|s| *s == name).map(|_| rest.as_slice())
+    };
     let target = if let Some(id) = query("pageId").filter(|id| is_id(id)) {
         UrlRef::Page { id, space: None }
-    } else if let Some(i) = at("spaces") {
-        let rest = &segments[i + 1..];
+    } else if let Some(rest) = after("spaces") {
         match rest {
             [action, ..] if action == "viewspace.action" => UrlRef::Space {
                 space: query("key").or_else(|| query("spaceKey"))?,
@@ -55,8 +75,7 @@ pub fn parse(reference: &str) -> Option<ParsedUrl> {
                 id: id.clone(),
                 space: Some(key.clone()),
             },
-            [key, pages, kind, id, ..] if pages == "pages" && !is_id(kind) && is_id(id) => {
-                // `/spaces/KEY/pages/edit-v2/ID` and the like.
+            [key, pages, action, id, ..] if pages == "pages" && !is_id(action) && is_id(id) => {
                 UrlRef::Page {
                     id: id.clone(),
                     space: Some(key.clone()),
@@ -67,8 +86,7 @@ pub fn parse(reference: &str) -> Option<ParsedUrl> {
             _ => return None,
         }
     } else {
-        let i = at("display")?;
-        match &segments[i + 1..] {
+        match after("display")? {
             [key] => UrlRef::Space { space: key.clone() },
             [key, title, ..] => UrlRef::Titled {
                 space: key.clone(),
@@ -80,7 +98,9 @@ pub fn parse(reference: &str) -> Option<ParsedUrl> {
     Some(ParsedUrl { server, target })
 }
 
-/// `host[:port]` of a base URL or a page URL, for comparing the two.
+/// The `host[:port]` of a base URL or a page URL, for comparing the two; `None`
+/// when it is not a URL with a host.
+#[must_use]
 pub fn server(base_url: &str) -> Option<String> {
     server_of(&url::Url::parse(base_url).ok()?)
 }
@@ -97,26 +117,22 @@ fn is_id(text: &str) -> bool {
     !text.is_empty() && text.chars().all(|c| c.is_ascii_digit())
 }
 
-/// A path segment as text: `%XX` decoded, and `+` a space, as Confluence
-/// writes titles in `/display/` links.
 fn decode(segment: &str) -> String {
-    let hex = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
     let bytes = segment.as_bytes();
+    let hex = |at: usize| {
+        let digit = char::from(*bytes.get(at)?).to_digit(16)?;
+        u8::try_from(digit).ok()
+    };
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'+' => out.push(b' '),
-            b'%' if i + 2 < bytes.len() => match (hex(bytes[i + 1]), hex(bytes[i + 2])) {
-                (Some(high), Some(low)) => {
-                    out.push(high << 4 | low);
-                    i += 3;
-                    continue;
-                }
-                _ => out.push(b'%'),
-            },
-            other => out.push(other),
+    while let Some(&byte) = bytes.get(i) {
+        if let (b'%', Some(high), Some(low)) = (byte, hex(i + 1), hex(i + 2)) {
+            out.push(high << 4 | low);
+            i += 3;
+            continue;
         }
+        // `/display/` links write a space in a title as `+` (SPEC-0003#s28)
+        out.push(if byte == b'+' { b' ' } else { byte });
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()

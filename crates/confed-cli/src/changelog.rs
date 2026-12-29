@@ -1,19 +1,14 @@
 //! The release notes, compiled into the binary.
 //!
-//! `confed version --changelog` answers from here rather than from a file on
-//! disk or the network, so any binary can always explain the release it is —
-//! which is what an agent needs when it finds a confed newer than the workspace
-//! contract it was handed.
+//! `confed version --changelog` answers from here, so any binary can explain the
+//! release it is with no file on disk and no network.
 
 use serde::Serialize;
 
-/// The changelog. A crate may only compile in files inside its own directory —
-/// the published package holds nothing else — so this is a copy of the
-/// repository's `CHANGELOG.md`, which a test keeps identical. `include_str!`
-/// also makes cargo rebuild this crate whenever it changes.
+// The crate's own copy, as a published package holds nothing outside it (ADR-0021#d121)
 const SOURCE: &str = include_str!("../CHANGELOG.md");
 
-/// The version of this build.
+/// The version of this build, e.g. `0.1.0`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// One `## [x.y.z] - date` section of the changelog.
@@ -21,9 +16,10 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub struct Release {
     /// `0.1.0`, or `Unreleased` for the section at the top.
     pub version: String,
+    /// The day of the release, `YYYY-MM-DD`; `None` for `Unreleased`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub date: Option<String>,
-    /// The section body, heading excluded, trimmed of surrounding blank lines.
+    /// The section's Markdown, without its heading and the blank lines around it.
     pub notes: String,
 }
 
@@ -33,18 +29,21 @@ impl Release {
     }
 }
 
-/// Every release section, newest first, in the order the changelog lists them.
+/// Every release section, in the changelog's order: newest first.
+#[must_use]
 pub fn releases() -> Vec<Release> {
     parse(SOURCE)
 }
 
-/// The notes for one version, if the changelog records it.
+/// The release of one version, if the changelog records it.
+#[must_use]
 pub fn for_version(version: &str) -> Option<Release> {
     releases().into_iter().find(|r| r.version == version)
 }
 
-/// Every release newer than `version`, newest first. An `Unreleased` section
-/// counts as newer than everything, but only when it actually says something.
+/// Every release newer than `version`, newest first, with an `Unreleased` section
+/// that has notes. Empty when `version` is not a version number.
+#[must_use]
 pub fn since(version: &str) -> Vec<Release> {
     newer_than(releases(), version)
 }
@@ -62,7 +61,8 @@ fn newer_than(releases: Vec<Release>, version: &str) -> Vec<Release> {
         .collect()
 }
 
-/// Whether `s` looks like a version number, so `--since` can reject typos.
+/// Whether `s` is a version number [`since`] can compare.
+#[must_use]
 pub fn is_version(s: &str) -> bool {
     parse_version(s).is_some()
 }
@@ -76,7 +76,6 @@ fn parse(source: &str) -> Vec<Release> {
             if let Some((version, date, body)) = current.take() {
                 releases.push(finish(version, date, &body));
             }
-            // Prose sections such as "## Versioning policy" are not releases.
             if let Some((version, date)) = parse_heading(heading) {
                 current = Some((version, date, Vec::new()));
             }
@@ -94,8 +93,6 @@ fn parse(source: &str) -> Vec<Release> {
 }
 
 fn finish(version: String, date: Option<String>, body: &[&str]) -> Release {
-    // The comparison links Keep a Changelog collects at the bottom of the file
-    // land inside the last section; they are markup, not release notes.
     let notes: Vec<&str> = body
         .iter()
         .copied()
@@ -108,7 +105,6 @@ fn finish(version: String, date: Option<String>, body: &[&str]) -> Release {
     }
 }
 
-/// A trailing `[0.1.0]: https://…` reference definition.
 fn is_link_definition(line: &str) -> bool {
     let line = line.trim_start();
     line.starts_with('[')
@@ -117,7 +113,6 @@ fn is_link_definition(line: &str) -> bool {
             .is_some_and(|(_, target)| !target.trim().is_empty())
 }
 
-/// `[0.1.0] - 2026-08-30`, `[Unreleased]`, or the same without the brackets.
 fn parse_heading(heading: &str) -> Option<(String, Option<String>)> {
     let heading = heading.trim();
     let (version, tail) = match heading.strip_prefix('[') {
@@ -138,8 +133,6 @@ fn parse_heading(heading: &str) -> Option<(String, Option<String>)> {
     ))
 }
 
-/// Enough of semver to order releases: pre-release and build metadata are
-/// dropped, so `0.2.0-rc.1` and `0.2.0` compare equal.
 fn parse_version(s: &str) -> Option<(u64, u64, u64)> {
     let core = s.trim().trim_start_matches('v');
     let core = core.split(['-', '+']).next()?;
@@ -158,8 +151,6 @@ fn parse_version(s: &str) -> Option<(u64, u64, u64)> {
 mod tests {
     use super::*;
 
-    /// The packaged copy must be the repository's changelog. Skipped where
-    /// there is no repository around it — a crate unpacked from crates.io.
     #[test]
     fn the_packaged_changelog_is_the_repository_changelog() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../CHANGELOG.md");
@@ -241,7 +232,6 @@ Not a release.
             .into_iter()
             .map(|r| r.version)
             .collect();
-        // The empty Unreleased section is not news.
         assert_eq!(newer, ["0.2.0"]);
 
         assert!(
@@ -252,15 +242,13 @@ Not a release.
 
     #[test]
     fn since_an_unknown_version_is_empty_rather_than_everything() {
-        assert!(since("not-a-version").is_empty());
+        assert_eq!(since("not-a-version"), []);
         assert!(!is_version("not-a-version"));
         assert!(is_version("0.1.0"));
     }
 
     #[test]
     fn the_embedded_changelog_documents_this_build() {
-        // Releasing means bumping the version *and* writing its notes; this
-        // test is what makes forgetting either one a build failure.
         let release = for_version(VERSION).unwrap_or_else(|| {
             panic!("CHANGELOG.md has no `## [{VERSION}]` section for this build")
         });

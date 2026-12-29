@@ -1,10 +1,12 @@
-//! Interactive prompts. Only ever reached when stdin is a TTY and neither
-//! `--json` nor `--non-interactive` was given; everything else fails fast.
+//! Interactive prompts, for when stdin is a terminal and neither `--json` nor
+//! `--non-interactive` was given. They are written to stderr, so stdout stays
+//! clean for piping.
 
 use confed_core::config::{Prompter, ValueSpec};
 use confed_core::error::{ConfedError, Result};
 use std::io::{BufRead, Write};
 
+/// Asks for a missing setting on the terminal, hiding what is typed for a secret.
 pub struct TtyPrompter;
 
 impl Prompter for TtyPrompter {
@@ -16,7 +18,11 @@ impl Prompter for TtyPrompter {
     }
 }
 
-/// Prompt on stderr so stdout stays clean for piping.
+/// Ask for one line, and return it without the spaces around it.
+///
+/// # Errors
+///
+/// `ConfedError::Io` when stdin cannot be read.
 pub fn read_line(prompt: &str) -> Result<String> {
     let mut stderr = std::io::stderr();
     let _ = write!(stderr, "{prompt}");
@@ -30,20 +36,23 @@ pub fn read_line(prompt: &str) -> Result<String> {
     Ok(line.trim().to_string())
 }
 
-/// Read without echoing. Falls back to an echoing read if the terminal will not
-/// go into raw mode, so confed still works over odd transports.
+/// Ask for a secret without showing what is typed. From a pipe it is read as it
+/// comes.
+///
+/// # Errors
+///
+/// `ConfedError::Usage` when the terminal cannot hide what is typed or the user
+/// presses Ctrl-C, `ConfedError::Io` when reading fails.
 pub fn read_secret(prompt: &str) -> Result<String> {
     let mut stderr = std::io::stderr();
     let _ = write!(stderr, "{prompt}");
     let _ = stderr.flush();
 
-    // Piped in, there is no terminal to echo it: read it as it comes.
     if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
         let _ = writeln!(stderr);
         return read_line("");
     }
-    // A terminal that will not stop echoing would show the secret to anyone
-    // looking, and leave it in the scrollback: refuse rather than read it.
+    // Echoed, the secret would stay in the scrollback (ADR-0021#d120)
     if crossterm::terminal::enable_raw_mode().is_err() {
         let _ = writeln!(stderr);
         return Err(ConfedError::usage_with_hint(
@@ -86,7 +95,12 @@ pub fn read_secret(prompt: &str) -> Result<String> {
     Ok(secret)
 }
 
-/// Yes/no confirmation. `default_yes` is what an empty answer means.
+/// Ask a yes/no question. `default_yes` is what an empty answer means; anything
+/// but `y` or `yes` is a no.
+///
+/// # Errors
+///
+/// `ConfedError::Io` when stdin cannot be read.
 pub fn confirm(question: &str, default_yes: bool) -> Result<bool> {
     let suffix = if default_yes { "[Y/n]" } else { "[y/N]" };
     let answer = read_line(&format!("{question} {suffix} "))?;
@@ -97,7 +111,12 @@ pub fn confirm(question: &str, default_yes: bool) -> Result<bool> {
     })
 }
 
-/// Pick one item from a list, by number.
+/// Let the user pick one of `options` by number, asking until the answer is one
+/// of them. Returns its index.
+///
+/// # Errors
+///
+/// `ConfedError::Io` when stdin cannot be read.
 pub fn select(prompt: &str, options: &[String]) -> Result<usize> {
     let mut stderr = std::io::stderr();
     let _ = writeln!(stderr, "{prompt}");

@@ -1,6 +1,6 @@
 //! Output: a stable JSON envelope for agents, readable text for people.
 //!
-//! Every command produces the same envelope shape under `--json`, versioned by
+//! Every command produces the same envelope under `--json`, versioned by
 //! `confed.schema`, so scripts can rely on it across releases.
 
 use confed_core::{ConfedError, ExitCode};
@@ -8,24 +8,28 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::io::Write;
 
-/// Bumped only when the envelope or a command's `result` shape changes
-/// incompatibly. Additive fields are not breaking.
+/// The version of the JSON envelope, `confed.schema` in it: raised only when
+/// the envelope or a command's `result` changes incompatibly, not for a new field.
 pub const JSON_SCHEMA_VERSION: u32 = 2;
 
-/// What a command produced.
+/// What a command that ran to its end produced, for [`emit`] to print.
 #[derive(Debug)]
 pub struct Output {
+    /// The envelope's `result`, shown under `--json`.
     pub result: Value,
-    /// Human-readable rendering, already formatted.
+    /// The same for people, already formatted; empty prints nothing.
     pub human: String,
+    /// The process exit code. Any but `Ok` and `Differences` reports `ok: false`.
     pub exit: ExitCode,
+    /// What the user should know though the command succeeded; printed to stderr.
     pub warnings: Vec<String>,
-    /// Failures that did not stop the command: the spaces an instance
-    /// command could not do, each one entry, alongside what it did do.
+    /// Failures that did not stop the command, one entry each: the pages or
+    /// spaces it could not do.
     pub errors: Vec<ErrorEntry>,
 }
 
 impl Output {
+    /// A successful outcome: exit code 0, with no warnings and no errors.
     pub fn new(result: Value, human: impl Into<String>) -> Self {
         Self {
             result,
@@ -36,15 +40,16 @@ impl Output {
         }
     }
 
+    /// Replace the failures reported beside the result. The exit code stays.
+    #[must_use]
     pub fn with_errors(mut self, errors: Vec<ErrorEntry>) -> Self {
         self.errors = errors;
         self
     }
 
-    /// What a `--push` shortcut's push did not do, as `confed push` reports
-    /// it: each failure an error and exit 8, each page or file held back an
-    /// error and exit 4. A shortcut that exits 0 over a refused request reads
-    /// as done.
+    /// Report what the push behind a `--push` shortcut did not do, as `confed
+    /// push` does: exit 8 for a failure, else 4 for a page or file held back.
+    #[must_use]
     pub fn with_push_outcome(mut self, outcome: &confed_core::sync::PushOutcome) -> Self {
         for failed in &outcome.failed {
             let what = if failed.title.is_empty() {
@@ -75,28 +80,34 @@ impl Output {
         self
     }
 
-    #[allow(dead_code)]
+    /// A successful outcome with nothing to show.
+    #[must_use]
     pub fn empty() -> Self {
         Self::new(json!({}), String::new())
     }
 
-    #[allow(dead_code)]
+    /// Leave with `exit` instead of 0.
+    #[must_use]
     pub fn with_exit(mut self, exit: ExitCode) -> Self {
         self.exit = exit;
         self
     }
 
+    /// Add one warning.
+    #[must_use]
     pub fn warn(mut self, warning: impl Into<String>) -> Self {
         self.warnings.push(warning.into());
         self
     }
 
+    /// Add several warnings, or none.
+    #[must_use]
     pub fn warn_all(mut self, warnings: impl IntoIterator<Item = String>) -> Self {
         self.warnings.extend(warnings);
         self
     }
 
-    /// Serialize a command result struct into the envelope's `result`.
+    /// A successful outcome whose `result` is `data`, serialized.
     pub fn from_result<T: Serialize>(data: &T, human: impl Into<String>) -> Self {
         Self::new(
             serde_json::to_value(data).unwrap_or_else(|_| json!({})),
@@ -105,18 +116,24 @@ impl Output {
     }
 }
 
+/// One failure, as the JSON envelope lists it under `errors`.
 #[derive(Clone, Debug, Serialize)]
 pub struct ErrorEntry {
+    /// The name of the exit code this failure has on its own: `NOT_FOUND`.
     pub code: &'static str,
     /// What was refused, when confed names it (`key_taken`, `no_permission`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<&'static str>,
+    /// What failed, in words.
     pub message: String,
+    /// What to do about it, when confed has something to suggest.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
 }
 
 impl ErrorEntry {
+    /// The entry for `error`, with its code, kind and hint.
+    #[must_use]
     pub fn from_error(error: &ConfedError) -> Self {
         Self {
             code: error.code(),
@@ -126,22 +143,22 @@ impl ErrorEntry {
         }
     }
 
-    /// The same failure, said of one space.
+    /// The same failure, said of one space: its key goes before the message.
+    #[must_use]
     pub fn in_space(mut self, space: &str) -> Self {
         self.message = format!("{space}: {}", self.message);
         self
     }
 }
 
-/// Write to stdout, and stop quietly when nobody reads any more: a closed
-/// pipe (`confed … | head`) ends the output, not the process with a panic.
 fn print(text: &str) {
     let mut out = std::io::stdout().lock();
-    let _ = writeln!(out, "{text}").and_then(|_| out.flush());
+    // A closed pipe (`confed … | head`) ends the output, not the process (SPEC-0005#s19)
+    let _ = writeln!(out, "{text}").and_then(|()| out.flush());
 }
 
-/// Print a successful command's output in the requested format; with
-/// `select`, only that part of the envelope (see [`select`]).
+/// Print what a command produced: the envelope under `json_mode`, or only the
+/// part of it `select` names (see [`select`]), else the text for people.
 pub fn emit(
     command: &str,
     output: &Output,
@@ -186,7 +203,8 @@ pub fn emit(
     }
 }
 
-/// Print a failed command in the requested format.
+/// Print the failure that stopped a command: the envelope on stdout under
+/// `json_mode`, else the message and hint on stderr.
 pub fn emit_error(command: &str, error: &ConfedError, json_mode: bool, duration_ms: u128) {
     emit_error_selected(command, error, json_mode, None, duration_ms);
 }
@@ -231,11 +249,10 @@ pub fn emit_error_selected(
     }
 }
 
-/// `text` fit for a terminal: a title or comment from the server can hold
-/// control characters — an escape sequence that clears the screen, a
-/// bidirectional override that reverses what follows — and they are shown
-/// escaped (`\u{1b}`), not obeyed. The colours confed itself writes (SGR
-/// sequences, `ESC [ … m`), newlines and tabs pass. `--json` is not touched.
+/// `text` fit for a terminal: control characters and bidirectional overrides,
+/// which a title from the server can hold, come out escaped (`\u{1b}`). Colours
+/// (`ESC [ … m`), newlines and tabs pass. For anything printed for people.
+#[must_use]
 pub fn terminal_safe(text: &str) -> std::borrow::Cow<'_, str> {
     let unsafe_char = |c: char| {
         (c.is_control() && c != '\n' && c != '\t')
@@ -245,26 +262,20 @@ pub fn terminal_safe(text: &str) -> std::borrow::Cow<'_, str> {
         return std::borrow::Cow::Borrowed(text);
     }
     let mut out = String::with_capacity(text.len() + 8);
-    let mut chars = text.char_indices().peekable();
-    while let Some((i, c)) = chars.next() {
-        if c == '\u{1b}' {
-            // Ours: ESC [ digits/semicolons m.
-            let rest = &text[i + 1..];
-            if let Some(params) = rest.strip_prefix('[') {
-                let len = params
-                    .find(|c: char| !(c.is_ascii_digit() || c == ';'))
-                    .unwrap_or(params.len());
-                if params[len..].starts_with('m') {
-                    out.push_str(&text[i..i + 2 + len + 1]);
-                    for _ in 0..len + 2 {
-                        chars.next();
-                    }
-                    continue;
-                }
-            }
+    let mut rest = text;
+    loop {
+        if let Some((colour, tail)) = split_colour(rest) {
+            out.push_str(colour);
+            rest = tail;
+            continue;
         }
+        let mut chars = rest.chars();
+        let Some(c) = chars.next() else {
+            break;
+        };
+        rest = chars.as_str();
         if unsafe_char(c) {
-            out.push_str(&c.escape_unicode().to_string());
+            out.extend(c.escape_unicode());
         } else {
             out.push(c);
         }
@@ -272,16 +283,23 @@ pub fn terminal_safe(text: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(out)
 }
 
+fn split_colour(text: &str) -> Option<(&str, &str)> {
+    let parameters = text.strip_prefix("\u{1b}[")?;
+    let rest = parameters
+        .trim_start_matches(|c: char| c.is_ascii_digit() || c == ';')
+        .strip_prefix('m')?;
+    text.split_at_checked(text.len() - rest.len())
+}
+
 /// The part of an envelope `--select` names.
 ///
-/// A path is dot-separated keys into `result` — or into the envelope when
-/// it starts with `confed`, `result`, `errors` or `warnings`. A number
-/// indexes an array; `*` takes every element of an array, or every entry of
-/// an object, and applies the rest of the path to each: an array stays an
-/// array and an object keeps its keys. `[field=value]` after a key (or after
-/// `*`, or alone) does the same for the elements that match only:
+/// A path is dot-separated keys into `result`, or into the envelope when it
+/// starts with `confed`, `result`, `errors` or `warnings`. A number indexes an
+/// array, `*` takes every element of an array or entry of an object, and
+/// `[field=value]` only those that match:
 /// `permissions[subject.name=writers].operation`. Several paths separated by
 /// commas give an object keyed by path. What is not there is `null`.
+#[must_use]
 pub fn select(envelope: &Value, path: &str) -> Value {
     let one = |path: &str| {
         let Ok(segments) = parse_path(path) else {
@@ -307,9 +325,13 @@ pub fn select(envelope: &Value, path: &str) -> Value {
     }
 }
 
-/// Whether `--select` can read `path`, said before the command runs: a
-/// filter that is never closed or compares nothing is a mistake to report,
-/// not a `null` to print after the work is done.
+/// Check that `--select` can read `path`. Call it before the command runs, so a
+/// mistyped path is reported and not answered with `null` after the work.
+///
+/// # Errors
+///
+/// The part that cannot be read and why: a `[` that is never closed, a `]` with
+/// none before it, or a filter that compares nothing.
 pub fn check_select(path: &str) -> Result<(), String> {
     for part in split_top(path, ',') {
         parse_path(part)?;
@@ -317,15 +339,11 @@ pub fn check_select(path: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// One step of a path: a key (or `*`, or nothing), then the filters on what
-/// it names.
 struct Segment<'a> {
     key: &'a str,
     filters: Vec<Filter<'a>>,
 }
 
-/// `[field=value]` or `[field!=value]`: `field` is a dot path into each
-/// element, `value` is compared as text.
 struct Filter<'a> {
     field: Vec<&'a str>,
     value: &'a str,
@@ -345,7 +363,6 @@ impl Filter<'_> {
             Value::Number(number) => number.to_string() == self.value,
             Value::Array(_) | Value::Object(_) => false,
         };
-        // A list matches by any of its elements: `[operations=space:read]`.
         let equal = match found {
             Some(Value::Array(items)) => items.iter().any(is),
             Some(value) => is(value),
@@ -355,26 +372,20 @@ impl Filter<'_> {
     }
 }
 
-/// `text` cut at each `separator` that is outside `[…]` and outside quotes.
 fn split_top(text: &str, separator: char) -> Vec<&str> {
-    let mut parts = Vec::new();
-    let (mut depth, mut quote, mut start) = (0usize, None, 0usize);
-    for (at, c) in text.char_indices() {
+    let (mut depth, mut quote) = (0usize, None);
+    text.split(|c: char| {
         match (quote, c) {
             (Some(q), _) if c == q => quote = None,
-            (Some(_), _) => {}
             (None, '"' | '\'') if depth > 0 => quote = Some(c),
             (None, '[') => depth += 1,
             (None, ']') => depth = depth.saturating_sub(1),
-            (None, _) if c == separator && depth == 0 => {
-                parts.push(&text[start..at]);
-                start = at + c.len_utf8();
-            }
-            _ => {}
+            (None, _) => return c == separator && depth == 0,
+            (Some(_), _) => {}
         }
-    }
-    parts.push(&text[start..]);
-    parts
+        false
+    })
+    .collect()
 }
 
 fn parse_path(path: &str) -> Result<Vec<Segment<'_>>, String> {
@@ -387,33 +398,31 @@ fn parse_path(path: &str) -> Result<Vec<Segment<'_>>, String> {
 
 fn parse_segment(text: &str) -> Result<Segment<'_>, String> {
     let Some(open) = text.find('[') else {
-        return match text.contains(']') {
-            true => Err(format!("`{text}`: a `]` with no `[` before it")),
-            false => Ok(Segment {
-                key: text,
-                filters: Vec::new(),
-            }),
-        };
+        if text.contains(']') {
+            return Err(format!("`{text}`: a `]` with no `[` before it"));
+        }
+        return Ok(Segment {
+            key: text,
+            filters: Vec::new(),
+        });
     };
     let (key, mut rest) = text.split_at(open);
     let mut filters = Vec::new();
     while !rest.is_empty() {
         let unclosed = || format!("`{text}`: a filter is written [field=value]");
         let inner = rest.strip_prefix('[').ok_or_else(unclosed)?;
-        // The first `]` that is not inside a quoted value.
         let mut quote = None;
-        let close = inner.char_indices().find_map(|(at, c)| {
+        let closes_filter = |c: char| {
             match (quote, c) {
                 (Some(q), _) if c == q => quote = None,
                 (None, '"' | '\'') => quote = Some(c),
-                (None, ']') => return Some(at),
+                (None, ']') => return true,
                 _ => {}
             }
-            None
-        });
-        let close = close.ok_or_else(unclosed)?;
-        let condition = &inner[..close];
-        rest = &inner[close + 1..];
+            false
+        };
+        let (condition, tail) = inner.split_once(closes_filter).ok_or_else(unclosed)?;
+        rest = tail;
         let (field, value, equal) = match (condition.split_once("!="), condition.split_once('=')) {
             (Some((field, value)), Some((first, _))) if first.len() > field.len() => {
                 (field, value, false)
@@ -439,7 +448,6 @@ fn parse_segment(text: &str) -> Result<Segment<'_>, String> {
     Ok(Segment { key, filters })
 }
 
-/// One key into an object, or one index into an array.
 fn step<'v>(value: &'v Value, key: &str) -> Option<&'v Value> {
     match value {
         Value::Array(items) => items.get(key.parse::<usize>().ok()?),
@@ -481,12 +489,16 @@ fn walk(value: &Value, segments: &[Segment<'_>]) -> Value {
     }
 }
 
-/// ANSI colors, suppressed when not writing to a terminal or when NO_COLOR is set.
+/// ANSI colors for the text people read. A plain style returns the text as it is,
+/// so callers paint without asking whether colors are wanted.
 pub struct Style {
     enabled: bool,
 }
 
 impl Style {
+    /// Colors when stdout is a terminal, `NO_COLOR` is unset and the output is
+    /// not JSON; plain otherwise.
+    #[must_use]
     pub fn detect(json_mode: bool) -> Self {
         use std::io::IsTerminal;
         Self {
@@ -496,7 +508,8 @@ impl Style {
         }
     }
 
-    #[allow(dead_code)]
+    /// No colors, for text that is not printed as it is.
+    #[must_use]
     pub fn plain() -> Self {
         Self { enabled: false }
     }
@@ -509,27 +522,45 @@ impl Style {
         }
     }
 
+    /// Paint what is done, new or fine.
+    #[must_use]
     pub fn green(&self, text: &str) -> String {
         self.paint("32", text)
     }
+
+    /// Paint a failure, a conflict or a deletion.
+    #[must_use]
     pub fn red(&self, text: &str) -> String {
         self.paint("31", text)
     }
+
+    /// Paint what needs attention.
+    #[must_use]
     pub fn yellow(&self, text: &str) -> String {
         self.paint("33", text)
     }
+
+    /// Paint what comes from the server.
+    #[must_use]
     pub fn blue(&self, text: &str) -> String {
         self.paint("34", text)
     }
+
+    /// Paint secondary text: ids, dates and hints.
+    #[must_use]
     pub fn dim(&self, text: &str) -> String {
         self.paint("2", text)
     }
+
+    /// Paint a heading or a name.
+    #[must_use]
     pub fn bold(&self, text: &str) -> String {
         self.paint("1", text)
     }
 }
 
-/// "1 page", "3 pages" — small thing, but error messages read badly without it.
+/// A count with its noun: `1 page`, `3 pages`.
+#[must_use]
 pub fn plural(count: usize, singular: &str, plural: &str) -> String {
     if count == 1 {
         format!("{count} {singular}")
@@ -554,7 +585,6 @@ mod tests {
             shown.contains("\\u{1b}[2J") && shown.contains("\\u{202e}"),
             "{shown}"
         );
-        // confed's own colours, newlines and tabs pass.
         let ours = "\u{1b}[1;32mok\u{1b}[0m\n\tnext";
         assert_eq!(terminal_safe(ours), ours);
     }
@@ -654,8 +684,6 @@ mod tests {
             select(&envelope, "permissions[subject.name=nobody]"),
             json!([])
         );
-        // A value with a dot, a comma or a space in it: no quotes needed for
-        // the first two, and quotes for anything.
         assert_eq!(
             select(&envelope, "subjects[subject=group:a.b].count"),
             json!([2])
@@ -671,7 +699,6 @@ mod tests {
             ),
             json!(["space:read"])
         );
-        // A number is compared as written; a list matches by any element.
         assert_eq!(
             select(&envelope, "subjects[count=2].subject"),
             json!(["group:a.b"])
