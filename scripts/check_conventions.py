@@ -56,7 +56,9 @@ def main() -> int:
         *check_rust([f for f in files if f.endswith(".rs")]),
         *check_backlog(files),
         *check_docs(files),
-        *check_makefile(files),
+        *check_makefile(),
+        *check_tests(files),
+        *check_toolchain(files),
         *check_scripts(files),
         *check_commits(),
     ]
@@ -67,6 +69,7 @@ def main() -> int:
 def words(name: str) -> list[str]:
     if "_" in name or name.islower() or name.isupper():
         name = name.lower().removeprefix("r#")
+        name = re.sub(r"^scenario_\d{4}_", "", name)
         name = next((name.removeprefix(p) for p in PREFIXES if name.startswith(p)), name)
         name = next((name.removesuffix(s) for s in SUFFIXES if name.endswith(s)), name)
         return [w for w in name.split("_") if w]
@@ -152,6 +155,15 @@ def check_rust(files: list[str]) -> Iterator[str]:
                 if document not in entries or anchor not in entries[document]:
                     yield f"{file}:{line}: {link[0]} does not exist (rule 7)"
             previous = line
+        for number, line in enumerate(text.splitlines(), 1):
+            if re.search(r"#\[ignore\b(?! = \"slow\"\])", line) and not line.lstrip().startswith("//"):
+                yield f"{file}:{number}: ignored for a reason other than \"slow\" (rule 63)"
+            if re.match(r"\s*//[/!] ```.*\bignore\b", line):
+                yield f"{file}:{number}: a doc example is `no_run` or `text`, never `ignore` (rule 64)"
+            if re.match(r"\s*#!?\[allow\(", line):
+                yield f"{file}:{number}: suppress with #[expect] (rule 49)"
+            if re.match(r"#!\[(warn|deny|forbid|allow|expect)\(", line):
+                yield f"{file}:{number}: lint levels live in Cargo.toml (rule 46)"
         code = LEXEME.sub(blank, text)
         for match in re.finditer(r"\bunsafe\s*\{", code):
             before = text[: match.start()].rstrip().rsplit("\n", 2)[-2:]
@@ -235,7 +247,7 @@ def check_choice(file: str) -> Iterator[str]:
         yield f"{file}: accepted choices, and only those, are in docs/choices/done (rule 41)"
 
 
-def check_makefile(files: list[str]) -> Iterator[str]:
+def check_makefile() -> Iterator[str]:
     text = (ROOT / "Makefile").read_text()
     targets = set(re.findall(r"^([a-z][\w-]*):(?!=)", text, re.M))
     phony = set(re.sub(r"\\\n", " ", text).split(".PHONY:", 1)[-1].split("\n", 1)[0].split())
@@ -244,11 +256,39 @@ def check_makefile(files: list[str]) -> Iterator[str]:
             yield f"Makefile: no `{target}` target (rules 12-26)"
     for target in sorted(targets - phony):
         yield f"Makefile: `{target}` is not .PHONY (rule 28)"
-    suites = set(re.findall(r"\S+", " ".join(re.findall(r"^\w+_TESTS\s*=(.*)$", text, re.M))))
+
+
+def check_tests(files: list[str]) -> Iterator[str]:
+    scenarios = {f.split("/")[-1][9:13] for f in files if f.startswith("docs/scenarios/SCENARIO-")}
     for file in files:
-        match = re.fullmatch(r"crates/[^/]+/tests/(\w+)\.rs", file)
-        if match and match[1] not in suites | {"scale"}:
-            yield f"{file}: in none of the Makefile's *_TESTS"
+        match = re.fullmatch(r"(crates/[^/]+/tests)/(.+)\.rs", file)
+        if not match:
+            continue
+        if not match[2].startswith("e2e/"):
+            yield f"{file}: end-to-end tests live in tests/e2e/ (rule 62)"
+            continue
+        module = match[2].removeprefix("e2e/")
+        if module == "main":
+            continue
+        parent, _, name = module.rpartition("/")
+        declaring = ROOT / match[1] / "e2e" / (f"{parent}.rs" if parent else "main.rs")
+        if not re.search(rf"^mod {name};$", declaring.read_text(), re.M):
+            yield f"{file}: not declared in {declaring.name} (rule 62)"
+        scenario = re.match(r"scenario_(\d{4})_", module)
+        if scenario and scenario[1] not in scenarios:
+            yield f"{file}: no docs/scenarios/SCENARIO-{scenario[1]} (rule 62)"
+
+
+def check_toolchain(files: list[str]) -> Iterator[str]:
+    toolchain = (ROOT / "rust-toolchain.toml").read_text()
+    if not re.search(r'^channel = "\d+\.\d+\.\d+"$', toolchain, re.M):
+        yield "rust-toolchain.toml: the channel is an exact version (rule 52)"
+    for file in files:
+        if file.split("/")[-1] in ("rustfmt.toml", ".rustfmt.toml"):
+            yield f"{file}: formatting is default rustfmt (rule 51)"
+        if re.fullmatch(r"crates/[^/]+/Cargo.toml", file):
+            if not re.search(r"^\[lints\]\nworkspace = true$", (ROOT / file).read_text(), re.M):
+                yield f"{file}: does not inherit the workspace lints (rule 46)"
 
 
 def check_scripts(files: list[str]) -> Iterator[str]:

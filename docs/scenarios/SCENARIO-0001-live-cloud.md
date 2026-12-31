@@ -1,5 +1,8 @@
 # SCENARIO-0001: A live Confluence Cloud site
 
+Tests: `crates/confed/tests/e2e/scenario_0001_live_cloud/` and
+`crates/confed-cloud/tests/e2e/scenario_0001_live_cloud.rs`, run by `make test-live-cloud`.
+
 confed's offline suite tests `confed-cloud` against fixtures and a mock we wrote. The live
 suite checks those against Atlassian's real servers. It runs **locally**, by hand — before
 a release that touches `confed-cloud`, `confed-api` or the converter, and whenever Cloud is

@@ -1019,7 +1019,7 @@ impl SyncEngine {
         self.progress.stage("Pushing", Some(plan.ops.len()));
 
         for op in &plan.ops {
-            if crate::interrupt::requested() {
+            if self.interrupt.requested() {
                 outcome.interrupted = true;
                 break;
             }

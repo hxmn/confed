@@ -17,6 +17,7 @@ pub mod prompt;
 use clap::{CommandFactory, Parser};
 use cli::{Cli, Command, GlobalArgs};
 use confed_core::error::{ConfedError, Result};
+use confed_core::interrupt::Interrupt;
 use confed_core::workspace::Workspace;
 use context::Context;
 use output::Output;
@@ -322,7 +323,7 @@ fn run_in(mut ctx: Context, command: Command, views: Views) -> Result<Output> {
         watch_interrupts(graceful);
         dispatch(ctx, command, prepared_init, prepared_instance).await
     })?;
-    if graceful && confed_core::interrupt::requested() {
+    if graceful && Interrupt::of_process().requested() {
         let mut output = output.warn(
             "interrupted: stopped after the page in hand; what is listed was done, and running \
              the command again finishes the rest",
@@ -377,11 +378,11 @@ fn stops_between_pages(command: &Command) -> bool {
 fn watch_interrupts(graceful: bool) {
     tokio::spawn(async move {
         while tokio::signal::ctrl_c().await.is_ok() {
-            if !graceful || confed_core::interrupt::requested() {
+            if !graceful || Interrupt::of_process().requested() {
                 eprintln!("confed: interrupted");
                 std::process::exit(confed_core::ExitCode::Interrupted.as_i32());
             }
-            confed_core::interrupt::request();
+            Interrupt::of_process().request();
             eprintln!(
                 "confed: stopping after the page in hand (press Ctrl-C again to quit at once)"
             );

@@ -309,7 +309,7 @@ page, so callers resolve it lazily if they care.
 
 ### S43
 
-**Cloud's v2 create ignores a version message.** (`confed-cloud/tests/live.rs`)
+**Cloud's v2 create ignores a version message.** (`confed-cloud/tests/e2e/scenario_0001_live_cloud.rs`)
 
 Pages, at the top of the space when there is no parent (L1). (Cloud's v2 create ignores a
 version message: checked 2026-12-01.)
@@ -515,7 +515,7 @@ download it, but it is there.
 ### S69
 
 **Data Center 9.5.4 finishes a move late and fixes links silently.**
-(`confed-core/tests/cross_space.rs`)
+(`confed-core/tests/e2e/scenario_0010_moves_between_spaces.rs`)
 
 As Data Center 9.5.4 does: the move finishes late, and fixes the links around it in place,
 with no new version.
@@ -523,7 +523,7 @@ with no new version.
 ### S70
 
 **Data Center leaves the marker of a deleted comment in the page.**
-(`confed-core/tests/sync_scenarios.rs`)
+(`confed-core/tests/e2e/scenario_0002_sync_on_both_flavors.rs`)
 
 Data Center leaves the marker in the page; it is now an orphan.
 
@@ -639,14 +639,14 @@ read the space back for it.
 
 ### S87
 
-**`next` is a path from the site's root.** (`confed/tests/live_cloud.rs`)
+**`next` is a path from the site's root.** (`confed/tests/e2e/scenario_0001_live_cloud/cloud.rs`)
 
 `next` is a path from the site's root, `/wiki/api/v2/…`.
 
 ### S88
 
 **Cloud's index can take minutes to show a new comment.**
-(`confed/tests/live_comments.rs`)
+(`confed/tests/e2e/scenario_0001_live_cloud/comments.rs`)
 
 Cloud's search index takes a while to see a new comment — from 12 s to over three minutes,
 seen 2026-12-01; each fetch reaches back 15 minutes past its last check for that, so a
@@ -654,7 +654,7 @@ later one finds it.
 
 ### S89
 
-**Cloud's rate limit is a budget over time.** (`confed/tests/live_sync.rs`)
+**Cloud's rate limit is a budget over time.** (`confed/tests/e2e/scenario_0001_live_cloud/sync.rs`)
 
 Cloud's rate limit is a budget over time, not a rate: a clone like this one is answered no
 429 on a quiet site, and a dozen after two others in the same hour (seen 2026-12-01). What

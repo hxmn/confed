@@ -248,7 +248,7 @@ Results:
 **What was verified, and how.** The REST route's absence on Data Center comes from
 Atlassian's documentation and a probe of a 9.x server. The fallback was built against
 the browser's endpoint and tested against a stateful fake of these routes
-(`crates/confed/tests/instance.rs`) and wire-format tests (`crates/confed-dc/tests/dc.rs`).
+(`crates/confed/tests/e2e/scenario_0009_instance_of_several_spaces.rs`) and wire-format tests (`crates/confed-dc/tests/e2e/scenario_0006_data_center_client.rs`).
 When this was written it had not yet moved a page on a live Data Center: on one 9.5.4
 server the form without a token was refused with the 403 "Session Expired" page. **Since
 0.14.1 it has** — on a live 9.5.4, in both directions, with resume after a `kill -9`

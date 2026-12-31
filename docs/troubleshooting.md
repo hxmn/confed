@@ -464,7 +464,7 @@ takes the server's copy; if it might hold edits, copy it aside first (`pull --fo
 discards them without further warning), then diff it back in.
 
 This is covered by `pull_adopts_the_files_of_a_workspace_whose_state_was_rebuilt` in
-`crates/confed/tests/cli.rs`.
+`crates/confed/tests/e2e/scenario_0003_cli_with_mock_server.rs`.
 
 ### A page has no `storage.xml`, or it looks wrong
 

@@ -578,7 +578,7 @@ impl SyncEngine {
         );
         let mut handled: Vec<String> = Vec::new();
         for (remote_page, action) in plan {
-            if crate::interrupt::requested() {
+            if self.interrupt.requested() {
                 outcome.interrupted = true;
                 break;
             }
@@ -1056,7 +1056,7 @@ impl SyncEngine {
     ) -> Result<()> {
         // Sidecars change without the page changing (ADR-0013#d229)
         for record in ws.state().all_pages()? {
-            if crate::interrupt::requested() {
+            if self.interrupt.requested() {
                 outcome.interrupted = true;
                 break;
             }

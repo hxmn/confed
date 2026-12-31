@@ -9,21 +9,35 @@
 //! `interrupted`, for the binary to exit 130 with.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock};
 
-static REQUESTED: AtomicBool = AtomicBool::new(false);
+static PROCESS: LazyLock<Interrupt> = LazyLock::new(Interrupt::default);
 
-/// Ask whatever is running to stop at the next page boundary.
-pub fn request() {
-    REQUESTED.store(true, Ordering::SeqCst);
-}
+/// A request to stop, shared by whoever asks for it and whoever honours it.
+#[derive(Clone, Debug, Default)]
+pub struct Interrupt(Arc<AtomicBool>);
 
-/// Whether a stop has been asked for.
-pub fn requested() -> bool {
-    REQUESTED.load(Ordering::SeqCst)
-}
+impl Interrupt {
+    /// The one Ctrl-C raises, which every engine honours unless it is given another.
+    #[must_use]
+    pub fn of_process() -> Self {
+        PROCESS.clone()
+    }
 
-/// Forget an earlier request: for a long-lived process (the TUI) that has
-/// honoured one and goes on.
-pub fn clear() {
-    REQUESTED.store(false, Ordering::SeqCst);
+    /// Ask whatever is running to stop at the next page boundary.
+    pub fn request(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether a stop has been asked for.
+    #[must_use]
+    pub fn requested(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    /// Forget an earlier request: for a long-lived process (the TUI) that has
+    /// honoured one and goes on.
+    pub fn clear(&self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }

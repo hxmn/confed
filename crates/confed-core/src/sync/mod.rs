@@ -12,6 +12,7 @@ use crate::attachments;
 use crate::comments;
 use crate::error::{ConfedError, Result};
 use crate::frontmatter::{AttachmentRef, Frontmatter, Managed, MarkdownFile};
+use crate::interrupt::Interrupt;
 use crate::merge::{self, RemoteLabel, ScalarMerge};
 use crate::paths::{self, Placement};
 use crate::progress::{self, ProgressRef};
@@ -59,6 +60,7 @@ pub struct SyncEngine {
     space: SpaceId,
     concurrency: usize,
     progress: ProgressRef,
+    interrupt: Interrupt,
     /// What a run has to tell its caller from deep inside, such as a body
     /// regenerated whole; drained into the outcome's warnings.
     notes: Mutex<Vec<String>>,
@@ -87,6 +89,7 @@ impl SyncEngine {
             space,
             concurrency,
             progress: progress::none(),
+            interrupt: Interrupt::of_process(),
             notes: Mutex::default(),
         }
     }
@@ -95,6 +98,13 @@ impl SyncEngine {
     #[must_use]
     pub fn with_progress(mut self, progress: ProgressRef) -> Self {
         self.progress = progress;
+        self
+    }
+
+    /// Stop on this request instead of on the process's.
+    #[must_use]
+    pub fn with_interrupt(mut self, interrupt: Interrupt) -> Self {
+        self.interrupt = interrupt;
         self
     }
 

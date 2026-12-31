@@ -1092,7 +1092,7 @@ byte for byte, and that identity is a tested guarantee.
 ### D138
 
 **Glued emphasis is covered from the storage side.**
-(`confed-converter/tests/generated.rs`)
+(`confed-converter/tests/e2e/scenario_0007_conversion/generated.rs`)
 
 Words apart, as people type them. Glued together, emphasis tokens make delimiter runs
 (`**a***b**c***`) that no one writes and CommonMark resolves by rules no renderer can
@@ -1101,27 +1101,27 @@ produce them.
 
 ### D139
 
-**A line that is only a break shows nothing.** (`confed-converter/tests/generated.rs`)
+**A line that is only a break shows nothing.** (`confed-converter/tests/e2e/scenario_0007_conversion/generated.rs`)
 
 A line that is nothing but a break shows nothing, and comes back as nothing: an empty
 item, not one holding an invisible break.
 
 ### D140
 
-**A break inside a heading is dropped by design.** (`confed-converter/tests/generated.rs`)
+**A break inside a heading is dropped by design.** (`confed-converter/tests/e2e/scenario_0007_conversion/generated.rs`)
 
 A heading is one line, so a break in one is dropped by design.
 
 ### D141
 
-**Adjacent runs of one emphasis are merged.** (`confed-converter/tests/generated.rs`)
+**Adjacent runs of one emphasis are merged.** (`confed-converter/tests/e2e/scenario_0007_conversion/generated.rs`)
 
 Two runs of the same emphasis side by side read as one, and are merged.
 
 ### D142
 
 **The snapshot shows the shape of the blocks, not offsets.**
-(`confed-converter/tests/golden.rs`)
+(`confed-converter/tests/e2e/scenario_0007_conversion/golden.rs`)
 
 Kind + line range, not byte offsets: the point is the *shape* of the block decomposition,
 which is what a reviewer needs to eyeball.
@@ -2152,7 +2152,7 @@ The plan scrolls; the line saying how to confirm it never does.
 
 ### D274
 
-**Drop cannot await, so the deletion gets its own runtime.** (`confed/tests/live/mod.rs`)
+**Drop cannot await, so the deletion gets its own runtime.** (`confed/tests/e2e/live.rs`)
 
 Drop cannot await: the deletion runs on a runtime of its own.
 

@@ -9,12 +9,6 @@ BIN   ?= confed
 
 .DEFAULT_GOAL := help
 
-# Every file in a crate's tests/ belongs to one of these three; `make conventions`
-# checks that none is left out.
-UNIT_TESTS = http cloud dc corpus deep generated golden property roundtrip interrupt sync_properties
-E2E_TESTS  = cli admin instance sync_scenarios cross_space
-LIVE_TESTS = live live_admin live_cloud live_comments live_converter live_instance live_sync
-
 # ------------------------------------------------------------------- setup --
 
 ## setup: install what development needs
@@ -50,43 +44,37 @@ run:
 test:
 	$(CARGO) test --locked --workspace --lib --bins
 
-## test-all: every unit test, with each crate's own tests and the doc tests
+## test-all: every unit test, and the doc tests
 test-all:
-	$(CARGO) test --locked --workspace --lib --bins $(UNIT_TESTS:%=--test %)
+	$(CARGO) test --locked --workspace --lib --bins -- --include-ignored
 	$(CARGO) test --locked --workspace --doc
 
-## e2e: the end-to-end tests, against mocked servers
+## e2e: the fast end-to-end tests, against mocked servers
 e2e:
-	$(CARGO) test --locked --workspace $(E2E_TESTS:%=--test %)
+	$(CARGO) test --locked --workspace --test e2e
 
-## e2e-all: every end-to-end test, with the scale and live ones (live needs CONFED_LIVE_CLOUD_*)
-e2e-all: e2e test-scale test-live-cloud
+## e2e-all: every end-to-end test, with the slow and the live ones (live needs CONFED_LIVE_CLOUD_*)
+e2e-all: test-live-cloud
+	$(CARGO) test --locked --workspace --test e2e -- --include-ignored --skip scenario_0001
 
 ## test-scale: time a status over thousands of pages
 test-scale:
-	$(CARGO) test --locked -p confed-core --test scale -- --ignored --nocapture
+	$(CARGO) test --locked --release -p confed-core --test e2e scenario_0013 -- --include-ignored --nocapture
 
 ## test-one: run tests matching NAME, e.g. `make test-one NAME=reanchor`
 test-one:
 	@test -n "$(NAME)" || { echo "usage: make test-one NAME=<filter>"; exit 2; }
 	$(CARGO) test --locked --workspace -- --nocapture $(NAME)
 
-## test-sync: the end-to-end sync scenarios, run against both Confluence flavors
-test-sync:
-	$(CARGO) test --locked -p confed-core --test sync_scenarios
-
-## test-cli: drive the real binary against a mocked Confluence server
-test-cli:
-	$(CARGO) test --locked -p confed --test cli
-
 ## test-live-cloud: the live Cloud tests, one at a time (needs CONFED_LIVE_CLOUD_*; docs/scenarios/SCENARIO-0001-live-cloud.md)
 test-live-cloud:
-	$(CARGO) test --locked -p confed-cloud --test live -- --ignored --test-threads=1 --nocapture
-	$(CARGO) test --locked -p confed --test 'live_*' -- --ignored --test-threads=1 --nocapture
+	$(CARGO) test --locked -p confed-cloud -p confed --test e2e scenario_0001 \
+		-- --include-ignored --test-threads=1 --nocapture
 
 ## live-sweep: delete the live tests' CFT* spaces older than a day
 live-sweep:
-	$(CARGO) test --locked -p confed --test live_cloud -- --ignored --exact sweep --nocapture
+	$(CARGO) test --locked -p confed --test e2e \
+		-- --include-ignored --exact scenario_0001_live_cloud::cloud::sweep --nocapture
 
 # ------------------------------------------------------------- correctness --
 
@@ -178,7 +166,7 @@ help:
 	@echo
 	@echo "Variables: CARGO=$(CARGO)  MSRV=$(MSRV)  ARGS (for make run)  NAME (for make test-one)"
 
-.PHONY: setup build release install run test test-all e2e e2e-all test-scale test-one test-sync \
-        test-cli test-live-cloud live-sweep format format-check lint lint-fix docs docs-build \
+.PHONY: setup build release install run test test-all e2e e2e-all test-scale test-one \
+        test-live-cloud live-sweep format format-check lint lint-fix docs docs-build \
         conventions pre-commit pre-push pre-release changelog msrv audit fuzz clean clean-cache \
         update help

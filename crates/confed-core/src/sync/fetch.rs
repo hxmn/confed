@@ -1006,7 +1006,7 @@ impl SyncEngine {
         }
         while let Some(result) = inflight.next().await {
             // A stop finishes what is in flight and starts nothing new (ADR-0013#d208)
-            if !crate::interrupt::requested() {
+            if !self.interrupt.requested() {
                 if let Some(item) = work.next() {
                     inflight.push(self.fetch_one(item));
                 }
@@ -1108,7 +1108,7 @@ impl SyncEngine {
                 }
             }
         }
-        tally.interrupted = crate::interrupt::requested();
+        tally.interrupted = self.interrupt.requested();
         tally.attachments_changed.sort();
         tally.comments_changed.sort();
         // A new inline comment changes Cloud's body without a new version (SPEC-0001#s59)

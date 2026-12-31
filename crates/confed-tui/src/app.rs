@@ -10,6 +10,7 @@ use crate::pane::{self, DiffSide, Line as PaneLine, LineKind};
 use crate::tree::{Row, Tree};
 use confed_api::ConfluenceClient;
 use confed_core::error::{ConfedError, Result};
+use confed_core::interrupt::Interrupt;
 use confed_core::sync::{FetchOptions, PullOptions, PushOptions, PushPlan, SyncEngine};
 use confed_core::workspace::Workspace;
 use confed_core::worktree::{self, PageState};
@@ -640,13 +641,13 @@ impl App {
                         tokio::select! {
                             result = &mut work => break result,
                             _ = &mut cancel_rx, if !asked => {
-                                confed_core::interrupt::request();
+                                Interrupt::of_process().request();
                                 asked = true;
                             }
                         }
                     };
                     if asked {
-                        confed_core::interrupt::clear();
+                        Interrupt::of_process().clear();
                     }
                     match result {
                         Ok(_) if asked => Ok(format!("Stopped {label} between pages.")),
@@ -1102,7 +1103,7 @@ mod tests {
             harness.app.status
         );
         assert!(
-            !confed_core::interrupt::requested(),
+            !Interrupt::of_process().requested(),
             "the stop request is cleared"
         );
     }
