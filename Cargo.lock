@@ -664,7 +664,7 @@ dependencies = [
 
 [[package]]
 name = "confed"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "chrono",
  "confed-api",
@@ -679,7 +679,7 @@ dependencies = [
 
 [[package]]
 name = "confed-api"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -703,7 +703,7 @@ dependencies = [
 
 [[package]]
 name = "confed-cli"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -728,7 +728,7 @@ dependencies = [
 
 [[package]]
 name = "confed-cloud"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "async-trait",
  "confed-api",
@@ -743,7 +743,7 @@ dependencies = [
 
 [[package]]
 name = "confed-converter"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "comrak",
  "insta",
@@ -759,7 +759,7 @@ dependencies = [
 
 [[package]]
 name = "confed-core"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "chrono",
  "confed-api",
@@ -789,7 +789,7 @@ dependencies = [
 
 [[package]]
 name = "confed-dc"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -806,7 +806,7 @@ dependencies = [
 
 [[package]]
 name = "confed-tui"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "anyhow",
  "confed-api",

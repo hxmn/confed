@@ -3,7 +3,7 @@
 //! [`ConfluenceClient`] is the contract. `confed-cloud` implements it over REST v2
 //! and `confed-dc` over REST v1; this crate holds what they share — the types,
 //! errors and [`Http`] transport, the REST v1 wire formats (Cloud uses some of
-//! them too), and [`MockClient`], a stateful in-memory server for tests.
+//! them too), and `MockClient`, a stateful in-memory server for tests.
 //! Capability differences are reported through [`types::Capabilities`] rather
 //! than by branching on the flavor.
 

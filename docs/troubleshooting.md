@@ -64,7 +64,7 @@ the address to use.
 
 ## Exit 3 — authentication failed
 
-**Symptom.** `error: authentication failed: …` or
+**Symptom.** `authentication failed: …` or
 `could not authenticate against https://…`, with the hint
 `run 'confed init' to refresh credentials, or check CONFED_TOKEN`.
 
@@ -157,7 +157,7 @@ them). Public servers stay trusted either way.
 
 ## Exit 6 — not found
 
-**Symptom.** `error: not found: no page matching 'Handbook/Onboarding.md'`, or
+**Symptom.** `not found: no page matching 'Handbook/Onboarding.md'`, or
 `not found: space DOCS`.
 
 **Cause.** confed resolves a page reference by trying, in order: the path as given, the

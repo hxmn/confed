@@ -20,6 +20,54 @@ notes are compiled into it, so no network access or checkout is needed.
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-31
+
+confed answers more about itself, and its errors name every cause. Workspaces, pages and
+the JSON envelope are unchanged. Code that builds on the library crates needs the renames
+at the end.
+
+### Added
+
+- **`confed --version`** prints the commit, the time of the build and the compiler below
+  the version; `confed version` and its JSON have them too (`commit`, `built`, `rustc`).
+  `-V` prints the version alone.
+- **`confed --changelog`** and **`confed --full-changelog`** print the release notes of this
+  version, or of every version.
+- **`confed --agents-help`** prints everything an agent needs in one document: the rules of
+  a workspace, then every command with its flags. `--flavor dc` gives the rules for Data
+  Center.
+- With `--json`, each of these flags answers in the usual envelope. `confed commands
+  --json` lists them under `flags`.
+
+### Changed
+
+- An error says what confed was attempting and then every cause: `pushing changes: network
+  error: could not connect: …`. Exit codes, `kind` and hints are as they were; a script
+  that compares whole messages may need a change.
+- `confed --json` without a command answers with the error envelope, exit code 2.
+
+### Fixed
+
+- A refusal of `confed instance mv` named its category twice (`network error: network
+  error: …`).
+- Two messages had a run of spaces in them: a keyring credential that cannot be moved, and
+  a link `confed mkdocs` cannot make on Windows.
+
+### Library crates — breaking
+
+- `confed_api::VersionInfo` is `PageVersion`, and
+  `confed_api::wire::space_key_from_display_url` is `display_url_space`.
+- `confed_api::ApiError::from_status` takes the body as `&str`; `wire::v1::probe_move`
+  returns the `Probe` itself.
+- `confed_core::comments::parse` returns the `Sidecar` itself. `confed_core::interrupt` has
+  the type `Interrupt` in place of its functions, and `SyncEngine::with_interrupt` takes one.
+- `ConfedError::Network` has the fields `message` and `source`; `OpenDatabase` and
+  `Response` are new. No error's message repeats its source's: print one with
+  `confed_core::error::with_causes`.
+- `confed_cli`'s `Output::from_data` is `from_result`; `Output::empty` and
+  `Context::set_secret` are gone. Command handlers and `TuiLauncher` return `anyhow::Result`,
+  `Failure` classifies their errors, and `Cli::command` is optional.
+
 ## [0.25.0] - 2026-12-01
 
 The fixes from the first run against a live Confluence Cloud site (#119). Several of them
@@ -1930,7 +1978,8 @@ Confluence flavors.
   SQLite file, with secrets that cannot be printed. `confed config
   --no-keychain` / `--force-keychain` moves the credential between the two.
 
-[Unreleased]: https://github.com/hxmn/confed/compare/v0.25.0...HEAD
+[Unreleased]: https://github.com/hxmn/confed/compare/v0.26.0...HEAD
+[0.26.0]: https://github.com/hxmn/confed/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/hxmn/confed/compare/v0.24.5...v0.25.0
 [0.24.5]: https://github.com/hxmn/confed/compare/v0.24.4...v0.24.5
 [0.24.4]: https://github.com/hxmn/confed/compare/v0.24.3...v0.24.4

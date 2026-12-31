@@ -293,7 +293,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// `text` with the padding of its table rows taken out (see
-/// [`normalize_table_line`]); every other line as it is.
+/// `normalize_table_line`); every other line as it is.
 pub fn normalize_table_padding(text: &str) -> String {
     if !text.lines().any(|l| l.trim_start().starts_with('|')) {
         return text.to_string();

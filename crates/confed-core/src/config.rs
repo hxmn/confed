@@ -316,7 +316,7 @@ impl ConfigResolver {
         Err(ConfedError::missing_value(spec.name, spec.flag, spec.env))
     }
 
-    /// Like [`require`], but falls back to a default instead of failing.
+    /// Like `require`, but falls back to a default instead of failing.
     pub fn or_default(
         &self,
         spec: &ValueSpec,

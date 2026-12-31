@@ -575,7 +575,7 @@ impl SpaceRefusal {
     }
 }
 
-/// A user for [`crate::ConfluenceClient::create_user`]. Without a password
+/// A user for [`crate::AdminClient::create_user`]. Without a password
 /// the server mails the person a link to set one, which `notify` asks for.
 #[derive(Clone, Debug)]
 pub struct NewUser {

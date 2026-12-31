@@ -113,6 +113,8 @@ confed was designed to be driven by coding agents as much as by people.
   `errors` and `warnings`; schemas live in [docs/reference/json](https://github.com/hxmn/confed/tree/main/docs/reference/json).
 - **Exit codes mean something.** `4` is "pull first", `6` "not found", `7` "local state
   needs attention", `9` "this server cannot do that" — never a bare `1`.
+- **One command explains the rest.** `confed --agents-help` prints the workspace rules and
+  every command with its flags; `confed commands --json` gives the commands as data.
 - **It never hangs.** Without a terminal confed never prompts: a missing value fails
   at once, naming the flag and the environment variable to set.
 - **The workspace explains itself.** `confed init` writes `CLAUDE.md` and `AGENTS.md`:
