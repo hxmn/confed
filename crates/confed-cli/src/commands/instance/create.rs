@@ -36,14 +36,19 @@ pub async fn run(
     let rel = instance::default_dir(&key);
 
     let dir = instance.root().join(&rel);
-    let folder_taken =
-        !args.no_clone && dir.read_dir().map(|mut d| d.next().is_some()).unwrap_or(false);
+    let folder_taken = !args.no_clone
+        && dir
+            .read_dir()
+            .map(|mut d| d.next().is_some())
+            .unwrap_or(false);
     let folder_error = || {
         ConfedError::refused(
             "dir_not_empty",
             ExitCode::State,
             format!("{rel}/ exists and is not empty, so the new space could not be cloned there"),
-            Some(format!("move {rel}/ away, or create the space with --no-clone")),
+            Some(format!(
+                "move {rel}/ away, or create the space with --no-clone"
+            )),
         )
     };
 
@@ -77,7 +82,11 @@ pub async fn run(
             output.errors.push(ErrorEntry::from_error(&e));
         }
         output.result["root"] = json!(instance.root().display().to_string());
-        output.result["dir"] = if args.no_clone { Value::Null } else { json!(rel) };
+        output.result["dir"] = if args.no_clone {
+            Value::Null
+        } else {
+            json!(rel)
+        };
         return Ok(output);
     }
 
@@ -85,18 +94,26 @@ pub async fn run(
     if folder_taken {
         return Err(folder_error());
     }
-    let question = format!("Create space {key} ({}) on {}?", new.name, connection.base_url);
+    let question = format!(
+        "Create space {key} ({}) on {}?",
+        new.name, connection.base_url
+    );
     if !space::confirmed(ctx, &question)? {
         return Ok(space::cancelled());
     }
 
     let created = client.create_space(&new).await?;
     let granted = match &permissions {
-        Some(plan) => Some((plan.from(), admin::apply_permissions(&client, plan, &key).await)),
+        Some(plan) => Some((
+            plan.from(),
+            admin::apply_permissions(&client, plan, &key).await,
+        )),
         None => None,
     };
     let output = clone(ctx, args, &connection, client.clone(), &created, &rel).await;
-    let Some((source, granted)) = granted else { return Ok(output) };
+    let Some((source, granted)) = granted else {
+        return Ok(output);
+    };
     Ok(with_permissions(output, &key, source, granted))
 }
 
@@ -116,7 +133,9 @@ async fn clone(
         let _ = writeln!(
             human,
             "{}",
-            ctx.style.dim(&format!("`confed instance clone {key}` clones it into {rel}/."))
+            ctx.style.dim(&format!(
+                "`confed instance clone {key}` clones it into {rel}/."
+            ))
         );
         return Output::new(
             json!({ "dry_run": false, "space": space_json, "cloned": Value::Null }),
@@ -237,8 +256,12 @@ fn with_permissions(
     };
     if !failed.is_empty() {
         output.exit = ExitCode::Partial;
-        output.errors.extend(failed.iter().map(ErrorEntry::from_error));
-        output = output.warn(format!("not every permission of {source} was copied: {finish}"));
+        output
+            .errors
+            .extend(failed.iter().map(ErrorEntry::from_error));
+        output = output.warn(format!(
+            "not every permission of {source} was copied: {finish}"
+        ));
     }
     output
 }

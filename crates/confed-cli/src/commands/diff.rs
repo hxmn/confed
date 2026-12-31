@@ -59,7 +59,10 @@ pub async fn run_remote(ctx: &mut Context, args: &DiffArgs) -> Result<Output> {
         let engine = ctx.engine(client)?;
         let ws = ctx.workspace_mut()?;
         let _lock = ws.lock()?;
-        stale = engine.fetch(ws, &Default::default()).await?.staleness_warnings();
+        stale = engine
+            .fetch(ws, &Default::default())
+            .await?
+            .staleness_warnings();
     }
     let diffs = collect(ctx, args, args.remote)?;
     Ok(render(ctx, args, diffs)?.warn_all(stale))
@@ -115,19 +118,31 @@ fn collect(ctx: &Context, args: &DiffArgs, against_remote: bool) -> Result<Vec<P
         &scope,
         files
             .iter()
-            .map(|f| (f.file.frontmatter.page_id().unwrap_or_default(), f.path.as_str()))
-            .chain(base.iter().map(|b| (b.page_id.as_str(), b.local_path.as_str()))),
+            .map(|f| {
+                (
+                    f.file.frontmatter.page_id().unwrap_or_default(),
+                    f.path.as_str(),
+                )
+            })
+            .chain(
+                base.iter()
+                    .map(|b| (b.page_id.as_str(), b.local_path.as_str())),
+            ),
     );
     if !unmatched.is_empty() {
         return Err(confed_core::sync::no_page_matches(&unmatched));
     }
     let mut out = Vec::new();
     for local in &files {
-        let Some(page_id) = local.file.frontmatter.page_id() else { continue };
+        let Some(page_id) = local.file.frontmatter.page_id() else {
+            continue;
+        };
         if !in_scope(&scope, &local.path, page_id) {
             continue;
         }
-        let Some(base_record) = base.iter().find(|b| b.page_id == page_id) else { continue };
+        let Some(base_record) = base.iter().find(|b| b.page_id == page_id) else {
+            continue;
+        };
 
         // Any other context would report changes the user never made (ADR-0013#d34)
         let convert_opts = confed_core::sync::page_convert_options(ws, &local.path)?;
@@ -138,11 +153,16 @@ fn collect(ctx: &Context, args: &DiffArgs, against_remote: bool) -> Result<Vec<P
         }
 
         let (left_label, left_text) = if against_remote {
-            let Some(remote_page) = remote.iter().find(|r| r.page_id == page_id) else { continue };
+            let Some(remote_page) = remote.iter().find(|r| r.page_id == page_id) else {
+                continue;
+            };
             let storage = remote_page.storage_body.clone().unwrap_or_default();
             ("remote", render_side(&storage, &convert_opts, args)?)
         } else {
-            ("base", render_side(&base_record.storage_body, &convert_opts, args)?)
+            (
+                "base",
+                render_side(&base_record.storage_body, &convert_opts, args)?,
+            )
         };
 
         let remote_hunks = if args.base {
@@ -160,7 +180,11 @@ fn collect(ctx: &Context, args: &DiffArgs, against_remote: bool) -> Result<Vec<P
         };
 
         let right_text = if args.storage {
-            laid_out(&build_push_storage(base_record, &local.file.marked_body(), &convert_opts)?)
+            laid_out(&build_push_storage(
+                base_record,
+                &local.file.marked_body(),
+                &convert_opts,
+            )?)
         } else {
             local.file.body.clone()
         };
@@ -177,10 +201,18 @@ fn collect(ctx: &Context, args: &DiffArgs, against_remote: bool) -> Result<Vec<P
             page_id: page_id.to_string(),
             path: local.path.clone(),
             title: local.file.frontmatter.title.clone(),
-            change: if against_remote { "differs_from_remote" } else { "modified" },
+            change: if against_remote {
+                "differs_from_remote"
+            } else {
+                "modified"
+            },
             additions,
             deletions,
-            hunks: if args.name_only || args.stat { Vec::new() } else { build_hunks(&diff) },
+            hunks: if args.name_only || args.stat {
+                Vec::new()
+            } else {
+                build_hunks(&diff)
+            },
             frontmatter_changes,
             remote_hunks,
         });
@@ -188,7 +220,10 @@ fn collect(ctx: &Context, args: &DiffArgs, against_remote: bool) -> Result<Vec<P
     }
 
     if !against_remote {
-        for local in files.iter().filter(|f| f.file.frontmatter.page_id().is_none()) {
+        for local in files
+            .iter()
+            .filter(|f| f.file.frontmatter.page_id().is_none())
+        {
             if !in_scope(&scope, &local.path, "") {
                 continue;
             }
@@ -245,7 +280,11 @@ fn one_sided(
         change,
         additions,
         deletions,
-        hunks: if args.name_only || args.stat { Vec::new() } else { build_hunks(&diff) },
+        hunks: if args.name_only || args.stat {
+            Vec::new()
+        } else {
+            build_hunks(&diff)
+        },
         frontmatter_changes: None,
         remote_hunks: Vec::new(),
     }
@@ -288,7 +327,9 @@ fn build_push_storage(base: &PageRecord, new_body: &str, opts: &ConvertOptions) 
 
 fn in_scope(patterns: &[String], path: &str, page_id: &str) -> bool {
     patterns.is_empty()
-        || patterns.iter().any(|p| p == page_id || p == path || path_matches(p, path))
+        || patterns
+            .iter()
+            .any(|p| p == page_id || p == path || path_matches(p, path))
 }
 
 fn count_changes<'a>(diff: &TextDiff<'a, 'a, str>) -> (usize, usize) {
@@ -307,7 +348,9 @@ fn count_changes<'a>(diff: &TextDiff<'a, 'a, str>) -> (usize, usize) {
 fn build_hunks<'a>(diff: &TextDiff<'a, 'a, str>) -> Vec<Hunk> {
     let mut hunks = Vec::new();
     for group in diff.grouped_ops(3) {
-        let (Some(first), Some(last)) = (group.first(), group.last()) else { continue };
+        let (Some(first), Some(last)) = (group.first(), group.last()) else {
+            continue;
+        };
         let old = first.old_range().start..last.old_range().end;
         let new = first.new_range().start..last.new_range().end;
 
@@ -364,11 +407,22 @@ fn frontmatter_diff(base: &PageRecord, local: &worktree::LocalFile) -> Option<se
         changes.insert("title".into(), json!({"from": base.title, "to": fm.title}));
     }
     if fm.parent_id != base.parent_id {
-        changes.insert("parent_id".into(), json!({"from": base.parent_id, "to": fm.parent_id}));
+        changes.insert(
+            "parent_id".into(),
+            json!({"from": base.parent_id, "to": fm.parent_id}),
+        );
     }
 
-    let added: Vec<&String> = fm.labels.iter().filter(|l| !base.labels.contains(l)).collect();
-    let removed: Vec<&String> = base.labels.iter().filter(|l| !fm.labels.contains(l)).collect();
+    let added: Vec<&String> = fm
+        .labels
+        .iter()
+        .filter(|l| !base.labels.contains(l))
+        .collect();
+    let removed: Vec<&String> = base
+        .labels
+        .iter()
+        .filter(|l| !fm.labels.contains(l))
+        .collect();
     if !added.is_empty() || !removed.is_empty() {
         changes.insert("labels".into(), json!({"added": added, "removed": removed}));
     }
@@ -407,10 +461,17 @@ fn render(ctx: &Context, args: &DiffArgs, diffs: Vec<PageDiff>) -> Result<Output
         );
     } else {
         for diff in &diffs {
-            let _ =
-                writeln!(human, "\n{}", style.bold(&format!("--- {} ({})", diff.path, diff.title)));
+            let _ = writeln!(
+                human,
+                "\n{}",
+                style.bold(&format!("--- {} ({})", diff.path, diff.title))
+            );
             if let Some(changes) = &diff.frontmatter_changes {
-                let _ = writeln!(human, "{}", style.yellow(&format!("frontmatter: {changes}")));
+                let _ = writeln!(
+                    human,
+                    "{}",
+                    style.yellow(&format!("frontmatter: {changes}"))
+                );
             }
             if args.base {
                 let _ = writeln!(human, "{}", style.dim("what you changed since the base:"));
@@ -424,8 +485,11 @@ fn render(ctx: &Context, args: &DiffArgs, diffs: Vec<PageDiff>) -> Result<Output
                     style.dim("what the server changed since the same base:")
                 );
                 if diff.remote_hunks.is_empty() {
-                    let _ =
-                        writeln!(human, "  {}", style.dim("(nothing — the server has not moved)"));
+                    let _ = writeln!(
+                        human,
+                        "  {}",
+                        style.dim("(nothing — the server has not moved)")
+                    );
                 }
                 write_hunks(&mut human, style, &diff.remote_hunks);
             }

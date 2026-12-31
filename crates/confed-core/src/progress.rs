@@ -73,11 +73,17 @@ impl RecordingProgress {
 
 impl Progress for RecordingProgress {
     fn stage(&self, name: &str, total: Option<usize>) {
-        self.stages.lock().expect("progress poisoned").push((name.to_string(), total));
+        self.stages
+            .lock()
+            .expect("progress poisoned")
+            .push((name.to_string(), total));
     }
 
     fn item(&self, detail: &str) {
-        self.items.lock().expect("progress poisoned").push(detail.to_string());
+        self.items
+            .lock()
+            .expect("progress poisoned")
+            .push(detail.to_string());
     }
 
     fn finish(&self) {
@@ -108,7 +114,10 @@ mod tests {
 
         assert_eq!(
             progress.stages(),
-            [("Fetching".to_string(), Some(2)), ("Writing".to_string(), None)]
+            [
+                ("Fetching".to_string(), Some(2)),
+                ("Writing".to_string(), None)
+            ]
         );
         assert_eq!(progress.items(), ["One.md", "Two.md"]);
         assert_eq!(progress.finish_count(), 1);

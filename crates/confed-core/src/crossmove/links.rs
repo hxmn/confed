@@ -63,13 +63,34 @@ pub(super) fn resolve_tag(
 ) -> Option<(LinkTarget, Option<String>)> {
     let attrs = attributes(tag);
     let title_attr = attrs.iter().find(|a| a.name == "ri:content-title")?;
-    let named_space = attrs.iter().find(|a| a.name == "ri:space-key").map(|a| unescape(&a.value));
+    let named_space = attrs
+        .iter()
+        .find(|a| a.name == "ri:space-key")
+        .map(|a| unescape(&a.value));
     let title = unescape(&title_attr.value);
-    let before = named_space.clone().unwrap_or_else(|| ctx.space_before.to_string());
+    let before = named_space
+        .clone()
+        .unwrap_or_else(|| ctx.space_before.to_string());
     let named = (before, title.clone());
-    let meant = ctx.moves.get(&named).cloned().unwrap_or_else(|| named.clone());
-    let reaches = (named_space.clone().unwrap_or_else(|| ctx.space_after.to_string()), title);
-    Some((LinkTarget { reaches, meant, named }, named_space))
+    let meant = ctx
+        .moves
+        .get(&named)
+        .cloned()
+        .unwrap_or_else(|| named.clone());
+    let reaches = (
+        named_space
+            .clone()
+            .unwrap_or_else(|| ctx.space_after.to_string()),
+        title,
+    );
+    Some((
+        LinkTarget {
+            reaches,
+            meant,
+            named,
+        },
+        named_space,
+    ))
 }
 
 /// Rewrite the `ri:page` links in `storage` so each one still names the page
@@ -245,7 +266,10 @@ pub(super) fn rewrite_tag(tag: &str, ctx: &LinkContext<'_>) -> Option<String> {
 
     let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
     if target_title != title {
-        edits.push((title_attr.value_span.clone(), escape(&target_title, title_attr.quote)));
+        edits.push((
+            title_attr.value_span.clone(),
+            escape(&target_title, title_attr.quote),
+        ));
     }
     match (space_attr, &wanted_space) {
         (Some(attr), Some(space)) if Some(space) != named_space.as_ref() => {
@@ -302,7 +326,9 @@ pub(super) fn unescape(value: &str) -> String {
             "quot" => Some('"'),
             "apos" => Some('\''),
             _ if entity.starts_with("#x") || entity.starts_with("#X") => {
-                u32::from_str_radix(&entity[2..], 16).ok().and_then(char::from_u32)
+                u32::from_str_radix(&entity[2..], 16)
+                    .ok()
+                    .and_then(char::from_u32)
             }
             _ if entity.starts_with('#') => entity[1..].parse().ok().and_then(char::from_u32),
             _ => None,

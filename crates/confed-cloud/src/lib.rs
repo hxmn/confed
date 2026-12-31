@@ -82,21 +82,36 @@ impl CloudClient {
         }
         let mut cache = self.spaces.lock().expect("space cache poisoned");
         cache.by_key.insert(key.to_string(), numeric.to_string());
-        cache.by_numeric.insert(numeric.to_string(), key.to_string());
+        cache
+            .by_numeric
+            .insert(numeric.to_string(), key.to_string());
     }
 
     fn cached_numeric(&self, key: &str) -> Option<String> {
-        self.spaces.lock().expect("space cache poisoned").by_key.get(key).cloned()
+        self.spaces
+            .lock()
+            .expect("space cache poisoned")
+            .by_key
+            .get(key)
+            .cloned()
     }
 
     fn cached_key(&self, numeric: &str) -> Option<String> {
-        self.spaces.lock().expect("space cache poisoned").by_numeric.get(numeric).cloned()
+        self.spaces
+            .lock()
+            .expect("space cache poisoned")
+            .by_numeric
+            .get(numeric)
+            .cloned()
     }
 
     async fn fetch_space(&self, key: &str) -> ApiResult<Space> {
         let page: CursorPage<v2::Space> = self
             .http
-            .get_json("api/v2/spaces", &[("keys", key.to_string()), ("limit", "1".to_string())])
+            .get_json(
+                "api/v2/spaces",
+                &[("keys", key.to_string()), ("limit", "1".to_string())],
+            )
             .await?;
         let space = page
             .results
@@ -120,7 +135,9 @@ impl CloudClient {
             return Ok(numeric);
         }
         if space.key.is_empty() {
-            return Err(ApiError::NotFound("space: neither key nor numeric id given".into()));
+            return Err(ApiError::NotFound(
+                "space: neither key nor numeric id given".into(),
+            ));
         }
         self.fetch_space(&space.key)
             .await?
@@ -132,12 +149,17 @@ impl CloudClient {
     /// v2 page payloads carry `spaceId`, never the key. Best-effort reverse lookup —
     /// a page is still usable without its space key, so failures degrade to `""`.
     async fn space_key_for(&self, numeric: Option<String>) -> String {
-        let Some(numeric) = numeric.filter(|n| !n.is_empty()) else { return String::new() };
+        let Some(numeric) = numeric.filter(|n| !n.is_empty()) else {
+            return String::new();
+        };
         if let Some(key) = self.cached_key(&numeric) {
             return key;
         }
-        let fetched: Option<v2::Space> =
-            self.http.get_json(&format!("api/v2/spaces/{numeric}"), &[]).await.ok();
+        let fetched: Option<v2::Space> = self
+            .http
+            .get_json(&format!("api/v2/spaces/{numeric}"), &[])
+            .await
+            .ok();
         match fetched {
             Some(space) => {
                 let space = space.into_domain();
@@ -157,7 +179,9 @@ impl CloudClient {
             space.key.clone()
         };
         if key.is_empty() {
-            return Err(ApiError::NotFound(format!("space: no key to search {what} by")));
+            return Err(ApiError::NotFound(format!(
+                "space: no key to search {what} by"
+            )));
         }
         Ok(key)
     }
@@ -180,7 +204,10 @@ impl CloudClient {
     /// Resolve a comment through the route of its kind.
     async fn resolve_in(&self, kind: CommentKind, id: &CommentId) -> ApiResult<()> {
         let path = format!("api/v2/{}/{id}", comment_collection(kind));
-        match self.http.put_json::<_, serde_json::Value>(&path, &json!({ "resolved": true })).await
+        match self
+            .http
+            .put_json::<_, serde_json::Value>(&path, &json!({ "resolved": true }))
+            .await
         {
             Ok(_) => Ok(()),
             Err(e)
@@ -193,10 +220,16 @@ impl CloudClient {
             }
             Err(_) => {
                 // Some tenants insist on the full update payload (SPEC-0001#s23)
-                let current: v2::Comment =
-                    self.http.get_json(&path, &[("body-format", "storage".to_string())]).await?;
+                let current: v2::Comment = self
+                    .http
+                    .get_json(&path, &[("body-format", "storage".to_string())])
+                    .await?;
                 let version = current.version.as_ref().and_then(|v| v.number).unwrap_or(1);
-                let body = current.body.as_ref().map(|b| b.storage_value()).unwrap_or_default();
+                let body = current
+                    .body
+                    .as_ref()
+                    .map(|b| b.storage_value())
+                    .unwrap_or_default();
                 let payload = json!({
                     "version": { "number": version + 1, "message": "resolved by confed" },
                     "body": storage_body(&body),
@@ -217,7 +250,10 @@ impl CloudClient {
         id: &CommentId,
         page: &PageId,
     ) -> ApiResult<Vec<Comment>> {
-        let query = [("body-format", "storage".to_string()), ("limit", PAGE_SIZE.to_string())];
+        let query = [
+            ("body-format", "storage".to_string()),
+            ("limit", PAGE_SIZE.to_string()),
+        ];
         let children: Vec<v2::Comment> = collect_cursor(
             &self.http,
             &format!("api/v2/{}/{id}/children", comment_collection(kind)),
@@ -283,8 +319,10 @@ impl ConfluenceClient for CloudClient {
             UserReference::UserKey(key) => ("key", key.clone()),
             UserReference::Username(name) => ("username", name.clone()),
         };
-        let user: v2::CurrentUser =
-            self.http.get_json("rest/api/user", &[(query.0, query.1)]).await?;
+        let user: v2::CurrentUser = self
+            .http
+            .get_json("rest/api/user", &[(query.0, query.1)])
+            .await?;
         Ok(user.into_domain())
     }
 
@@ -301,9 +339,13 @@ impl ConfluenceClient for CloudClient {
 
     async fn list_spaces(&self, limit: Option<usize>) -> ApiResult<Vec<Space>> {
         let per_page = limit.unwrap_or(PAGE_SIZE).clamp(1, PAGE_SIZE);
-        let raw: Vec<v2::Space> =
-            collect_cursor(&self.http, "api/v2/spaces", &[("limit", per_page.to_string())], limit)
-                .await?;
+        let raw: Vec<v2::Space> = collect_cursor(
+            &self.http,
+            "api/v2/spaces",
+            &[("limit", per_page.to_string())],
+            limit,
+        )
+        .await?;
         let spaces: Vec<Space> = raw.into_iter().map(|s| s.into_domain()).collect();
         for space in &spaces {
             if let Some(numeric) = &space.id.numeric {
@@ -317,7 +359,10 @@ impl ConfluenceClient for CloudClient {
         let raw: Vec<v2::Space> = collect_cursor(
             &self.http,
             "api/v2/spaces",
-            &[("limit", PAGE_SIZE.to_string()), ("status", "archived".to_string())],
+            &[
+                ("limit", PAGE_SIZE.to_string()),
+                ("status", "archived".to_string()),
+            ],
             None,
         )
         .await?;
@@ -350,7 +395,10 @@ impl ConfluenceClient for CloudClient {
         let raw: Vec<v2::Page> = match collect_cursor(
             &self.http,
             &format!("api/v2/spaces/{numeric}/pages"),
-            &[("limit", PAGE_SIZE.to_string()), ("status", "current".to_string())],
+            &[
+                ("limit", PAGE_SIZE.to_string()),
+                ("status", "current".to_string()),
+            ],
             None,
         )
         .await
@@ -382,21 +430,29 @@ impl ConfluenceClient for CloudClient {
             "embed" => "embeds",
             _ => return Ok(None),
         };
-        let container: serde_json::Value =
-            self.http.get_json(&format!("api/v2/{collection}/{id}"), &[]).await?;
+        let container: serde_json::Value = self
+            .http
+            .get_json(&format!("api/v2/{collection}/{id}"), &[])
+            .await?;
         let parent = match &container["parentId"] {
             serde_json::Value::String(s) if !s.is_empty() => s.clone(),
             serde_json::Value::Number(n) => n.to_string(),
             _ => return Ok(None),
         };
-        let parent_kind = container["parentType"].as_str().unwrap_or("page").to_string();
+        let parent_kind = container["parentType"]
+            .as_str()
+            .unwrap_or("page")
+            .to_string();
         Ok(Some((parent_kind, parent)))
     }
 
     async fn get_page_summary(&self, id: &PageId) -> ApiResult<PageSummary> {
         let page: v2::Page = self
             .http
-            .get_json(&format!("api/v2/pages/{id}"), &[("include-version", "true".to_string())])
+            .get_json(
+                &format!("api/v2/pages/{id}"),
+                &[("include-version", "true".to_string())],
+            )
             .await?;
         let key = self.space_key_for(page.space_numeric()).await;
         Ok(page.into_domain(&key).summary)
@@ -468,7 +524,10 @@ impl ConfluenceClient for CloudClient {
         if let Some(parent) = &update.parent_id {
             payload["parentId"] = json!(parent.as_str());
         }
-        let updated: v2::Page = self.http.put_json(&format!("api/v2/pages/{id}"), &payload).await?;
+        let updated: v2::Page = self
+            .http
+            .put_json(&format!("api/v2/pages/{id}"), &payload)
+            .await?;
 
         let key = self.space_key_for(updated.space_numeric()).await;
         let mut page = updated.into_domain(&key);
@@ -493,7 +552,10 @@ impl ConfluenceClient for CloudClient {
         };
         let _: serde_json::Value = self
             .http
-            .put_json(&format!("rest/api/content/{id}/move/{position}/{target}"), &json!({}))
+            .put_json(
+                &format!("rest/api/content/{id}/move/{position}/{target}"),
+                &json!({}),
+            )
             .await?;
         Ok(())
     }
@@ -542,13 +604,21 @@ impl ConfluenceClient for CloudClient {
         // v2 has no label write API (SPEC-0001#s29)
         let _: serde_json::Value = self
             .http
-            .post_json(&format!("rest/api/content/{id}/label"), &json!([{ "name": label }]))
+            .post_json(
+                &format!("rest/api/content/{id}/label"),
+                &json!([{ "name": label }]),
+            )
             .await?;
         Ok(())
     }
 
     async fn remove_label(&self, id: &PageId, label: &str) -> ApiResult<()> {
-        self.http.delete(&format!("rest/api/content/{id}/label?name={}", encode(label))).await
+        self.http
+            .delete(&format!(
+                "rest/api/content/{id}/label?name={}",
+                encode(label)
+            ))
+            .await
     }
 
     async fn list_attachments(&self, id: &PageId) -> ApiResult<Vec<Attachment>> {
@@ -564,7 +634,10 @@ impl ConfluenceClient for CloudClient {
 
     async fn download_attachment(&self, a: &Attachment, dest: &Path) -> ApiResult<u64> {
         if a.download_url.is_empty() {
-            return Err(ApiError::NotFound(format!("attachment {} has no download link", a.id)));
+            return Err(ApiError::NotFound(format!(
+                "attachment {} has no download link",
+                a.id
+            )));
         }
         let url = resolve_under_base(self.http.base_url(), &a.download_url)?;
         self.http.download_to(url.as_str(), dest).await
@@ -603,7 +676,10 @@ impl ConfluenceClient for CloudClient {
     }
 
     async fn list_comments(&self, page: &PageId) -> ApiResult<Vec<Comment>> {
-        let query = [("body-format", "storage".to_string()), ("limit", PAGE_SIZE.to_string())];
+        let query = [
+            ("body-format", "storage".to_string()),
+            ("limit", PAGE_SIZE.to_string()),
+        ];
         let footer: Vec<v2::Comment> = collect_cursor(
             &self.http,
             &format!("api/v2/pages/{page}/footer-comments"),
@@ -622,8 +698,10 @@ impl ConfluenceClient for CloudClient {
         // Cloud lists only thread roots; replies are each comment's children (SPEC-0001#s32)
         let mut out: Vec<Comment> = Vec::new();
         for (kind, roots) in [(CommentKind::Footer, footer), (CommentKind::Inline, inline)] {
-            let mut pending: Vec<Comment> =
-                roots.into_iter().map(|c| c.into_domain(kind, page)).collect();
+            let mut pending: Vec<Comment> = roots
+                .into_iter()
+                .map(|c| c.into_domain(kind, page))
+                .collect();
             pending.reverse();
             while let Some(comment) = pending.pop() {
                 let deeper = kind == CommentKind::Footer || comment.parent_comment_id.is_none();
@@ -661,7 +739,10 @@ impl ConfluenceClient for CloudClient {
             }
             None => json!({ "pageId": page.as_str(), "body": storage_body(body) }),
         };
-        let created: v2::Comment = self.http.post_json("api/v2/footer-comments", &payload).await?;
+        let created: v2::Comment = self
+            .http
+            .post_json("api/v2/footer-comments", &payload)
+            .await?;
         let mut comment = created.into_domain(CommentKind::Footer, page);
         if comment.body_storage.is_empty() {
             comment.body_storage = body.to_string();
@@ -689,22 +770,25 @@ impl ConfluenceClient for CloudClient {
                 "textSelectionMatchIndex": anchor.match_index.unwrap_or(0),
             },
         });
-        let created: v2::Comment =
-            match self.http.post_json("api/v2/inline-comments", &payload).await {
-                Ok(created) => created,
-                Err(ApiError::Server { status: 400, body })
-                    if body.contains("Can not create inline comment") =>
-                {
-                    return Err(ApiError::Rejected(format!(
-                        "Confluence refused an inline comment on \"{selection}\" (occurrence {} \
+        let created: v2::Comment = match self
+            .http
+            .post_json("api/v2/inline-comments", &payload)
+            .await
+        {
+            Ok(created) => created,
+            Err(ApiError::Server { status: 400, body })
+                if body.contains("Can not create inline comment") =>
+            {
+                return Err(ApiError::Rejected(format!(
+                    "Confluence refused an inline comment on \"{selection}\" (occurrence {} \
                          of {}) on page {page}: the text was not found as given in the page; \
                          check that the page on the server has it ({body})",
-                        anchor.match_index.unwrap_or(0) + 1,
-                        anchor.match_count.unwrap_or(1)
-                    )));
-                }
-                Err(e) => return Err(e),
-            };
+                    anchor.match_index.unwrap_or(0) + 1,
+                    anchor.match_count.unwrap_or(1)
+                )));
+            }
+            Err(e) => return Err(e),
+        };
         let mut comment = created.into_domain(CommentKind::Inline, page);
         if comment.body_storage.is_empty() {
             comment.body_storage = body.to_string();
@@ -723,7 +807,10 @@ impl ConfluenceClient for CloudClient {
     ) -> ApiResult<Comment> {
         // Inline replies live in the inline API and name only their parent (SPEC-0001#s36)
         let payload = json!({ "parentCommentId": parent.as_str(), "body": storage_body(body) });
-        let created: v2::Comment = self.http.post_json("api/v2/inline-comments", &payload).await?;
+        let created: v2::Comment = self
+            .http
+            .post_json("api/v2/inline-comments", &payload)
+            .await?;
         let mut comment = created.into_domain(CommentKind::Inline, page);
         if comment.body_storage.is_empty() {
             comment.body_storage = body.to_string();
@@ -761,7 +848,10 @@ impl ConfluenceClient for CloudClient {
         let mut thread: Vec<CommentId> = Vec::new();
         let mut pending = vec![id.clone()];
         while let Some(parent) = pending.pop() {
-            let replies = self.comment_children(kind, &parent, &page).await.unwrap_or_default();
+            let replies = self
+                .comment_children(kind, &parent, &page)
+                .await
+                .unwrap_or_default();
             for reply in replies {
                 thread.push(reply.id.clone());
                 if kind == CommentKind::Footer {
@@ -770,12 +860,18 @@ impl ConfluenceClient for CloudClient {
             }
         }
         for reply in thread.iter().rev() {
-            match self.http.delete(&format!("api/v2/{}/{reply}", comment_collection(kind))).await {
+            match self
+                .http
+                .delete(&format!("api/v2/{}/{reply}", comment_collection(kind)))
+                .await
+            {
                 Ok(()) | Err(ApiError::NotFound(_)) => {}
                 Err(e) => return Err(e),
             }
         }
-        self.http.delete(&format!("api/v2/{}/{id}", comment_collection(kind))).await
+        self.http
+            .delete(&format!("api/v2/{}/{id}", comment_collection(kind)))
+            .await
     }
 
     async fn search_users(&self, query: &str, limit: usize) -> ApiResult<Vec<User>> {
@@ -788,7 +884,10 @@ impl ConfluenceClient for CloudClient {
         let raw: Vec<v1::SearchResult> = collect_offset(
             &self.http,
             "rest/api/search",
-            &[("cql", cql.to_string()), ("expand", v1::SEARCH_EXPAND.to_string())],
+            &[
+                ("cql", cql.to_string()),
+                ("expand", v1::SEARCH_EXPAND.to_string()),
+            ],
             limit.min(100),
             Some(limit),
         )
@@ -798,7 +897,9 @@ impl ConfluenceClient for CloudClient {
             .into_iter()
             .filter_map(|r| {
                 r.into_domain(|u| {
-                    resolve_under_base(&base, u).map(String::from).unwrap_or_else(|_| u.to_string())
+                    resolve_under_base(&base, u)
+                        .map(String::from)
+                        .unwrap_or_else(|_| u.to_string())
                 })
             })
             .collect())
@@ -841,11 +942,17 @@ impl AdminClient for CloudClient {
     }
 
     async fn update_user(&self, _username: &str, _update: &UserUpdate) -> ApiResult<()> {
-        Err(admin::organization_only(self.flavor(), "change a user's profile"))
+        Err(admin::organization_only(
+            self.flavor(),
+            "change a user's profile",
+        ))
     }
 
     async fn set_user_enabled(&self, _username: &str, _enabled: bool) -> ApiResult<()> {
-        Err(admin::organization_only(self.flavor(), "disable or enable a user"))
+        Err(admin::organization_only(
+            self.flavor(),
+            "disable or enable a user",
+        ))
     }
 
     async fn delete_user(&self, _username: &str) -> ApiResult<()> {
@@ -956,9 +1063,17 @@ mod tests {
     #[tokio::test]
     async fn a_numeric_id_on_the_space_needs_no_request() {
         let c = client();
-        let id = SpaceId { key: "DOCS".into(), numeric: Some("500".into()) };
+        let id = SpaceId {
+            key: "DOCS".into(),
+            numeric: Some("500".into()),
+        };
         assert_eq!(c.numeric_space_id(&id).await.unwrap(), "500");
-        assert_eq!(c.numeric_space_id(&SpaceId::from_key("DOCS")).await.unwrap(), "500");
+        assert_eq!(
+            c.numeric_space_id(&SpaceId::from_key("DOCS"))
+                .await
+                .unwrap(),
+            "500"
+        );
     }
 
     #[test]

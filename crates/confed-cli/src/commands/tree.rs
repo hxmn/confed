@@ -26,8 +26,12 @@ pub struct Node {
 
 /// The tree as the workspace's last fetch listed it.
 pub fn from_state(ws: &Workspace) -> Result<Vec<Node>> {
-    let paths: HashMap<String, String> =
-        ws.state().all_pages()?.into_iter().map(|p| (p.page_id, p.local_path)).collect();
+    let paths: HashMap<String, String> = ws
+        .state()
+        .all_pages()?
+        .into_iter()
+        .map(|p| (p.page_id, p.local_path))
+        .collect();
     Ok(ws
         .state()
         .all_remote()?
@@ -46,8 +50,12 @@ pub fn from_state(ws: &Workspace) -> Result<Vec<Node>> {
 
 /// The tree as the server lists it now, with the workspace's files beside it.
 pub fn from_listing(ws: &Workspace, listed: &[PageSummary]) -> Result<Vec<Node>> {
-    let paths: HashMap<String, String> =
-        ws.state().all_pages()?.into_iter().map(|p| (p.page_id, p.local_path)).collect();
+    let paths: HashMap<String, String> = ws
+        .state()
+        .all_pages()?
+        .into_iter()
+        .map(|p| (p.page_id, p.local_path))
+        .collect();
     Ok(listed
         .iter()
         .map(|p| Node {
@@ -76,11 +84,17 @@ pub fn walk<'a>(
         children.entry(parent).or_default().push(node);
     }
     for list in children.values_mut() {
-        list.sort_by(|a, b| a.position.cmp(&b.position).then_with(|| a.title.cmp(&b.title)));
+        list.sort_by(|a, b| {
+            a.position
+                .cmp(&b.position)
+                .then_with(|| a.title.cmp(&b.title))
+        });
     }
     let mut out = Vec::new();
-    let mut stack: Vec<(usize, &Node)> =
-        children.get(&root).map(|l| l.iter().rev().map(|n| (0, *n)).collect()).unwrap_or_default();
+    let mut stack: Vec<(usize, &Node)> = children
+        .get(&root)
+        .map(|l| l.iter().rev().map(|n| (0, *n)).collect())
+        .unwrap_or_default();
     while let Some((depth, node)) = stack.pop() {
         out.push((depth, node));
         if max_depth.is_some_and(|max| depth + 1 >= max) {
@@ -118,7 +132,11 @@ pub fn render(
     let mut pages = Vec::new();
     for (depth, node) in &rows {
         let indent = "  ".repeat(*depth + usize::from(root.is_some()));
-        let local = if node.path.is_some() { "" } else { "  (not pulled)" };
+        let local = if node.path.is_some() {
+            ""
+        } else {
+            "  (not pulled)"
+        };
         let _ = writeln!(
             human,
             "{indent}{}  {}{}",
@@ -136,21 +154,35 @@ pub fn render(
             "path": node.path,
         }));
     }
-    Ok(Output::new(json!({ "space": space, "root": root, "pages": pages }), human))
+    Ok(Output::new(
+        json!({ "space": space, "root": root, "pages": pages }),
+        human,
+    ))
 }
 
 pub fn run(ctx: &mut Context, args: &TreeArgs) -> Result<Output> {
-    let root = args.page.as_deref().map(|p| ctx.resolve_page(p)).transpose()?;
+    let root = args
+        .page
+        .as_deref()
+        .map(|p| ctx.resolve_page(p))
+        .transpose()?;
     let ws = ctx.workspace()?;
     let nodes = from_state(ws)?;
     render(ctx, &nodes, root.as_deref(), args.depth, &ws.space_key()?)
 }
 
 pub async fn run_remote(ctx: &mut Context, args: &TreeArgs) -> Result<Output> {
-    let root = args.page.as_deref().map(|p| ctx.resolve_page(p)).transpose()?;
+    let root = args
+        .page
+        .as_deref()
+        .map(|p| ctx.resolve_page(p))
+        .transpose()?;
     let client = ctx.build_client()?;
     let ws = ctx.workspace()?;
-    let space = confed_api::SpaceId { key: ws.space_key()?, numeric: ws.space_numeric_id()? };
+    let space = confed_api::SpaceId {
+        key: ws.space_key()?,
+        numeric: ws.space_numeric_id()?,
+    };
     let listed = client.list_pages(&space).await?;
     let nodes = from_listing(ws, &listed)?;
     render(ctx, &nodes, root.as_deref(), args.depth, &space.key)
@@ -180,10 +212,18 @@ mod tests {
             node("1003", "Week One", Some("1002"), 0),
         ];
         let ids = |rows: Vec<(usize, &Node)>| {
-            rows.iter().map(|(d, n)| format!("{d}:{}", n.page_id)).collect::<Vec<_>>()
+            rows.iter()
+                .map(|(d, n)| format!("{d}:{}", n.page_id))
+                .collect::<Vec<_>>()
         };
-        assert_eq!(ids(walk(&nodes, None, None)), ["0:1001", "1:1002", "2:1003", "1:1004"]);
-        assert_eq!(ids(walk(&nodes, Some("1001"), Some(1))), ["0:1002", "0:1004"]);
+        assert_eq!(
+            ids(walk(&nodes, None, None)),
+            ["0:1001", "1:1002", "2:1003", "1:1004"]
+        );
+        assert_eq!(
+            ids(walk(&nodes, Some("1001"), Some(1))),
+            ["0:1002", "0:1004"]
+        );
         assert_eq!(ids(walk(&nodes, Some("1003"), None)), Vec::<String>::new());
     }
 }

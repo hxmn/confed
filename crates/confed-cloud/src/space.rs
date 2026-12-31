@@ -21,7 +21,10 @@ impl CloudClient {
                 query.push(("status", status.to_string()));
             }
             let page: CursorPage<v2::Space> = self.http.get_json("api/v2/spaces", &query).await?;
-            if let Some(found) = page.results.into_iter().find(|s| s.key.eq_ignore_ascii_case(key))
+            if let Some(found) = page
+                .results
+                .into_iter()
+                .find(|s| s.key.eq_ignore_ascii_case(key))
             {
                 let space = found.into_domain();
                 if let Some(numeric) = &space.id.numeric {
@@ -46,8 +49,11 @@ impl CloudClient {
         if !(200..300).contains(&answer.status) {
             return Err(refused(answer.status, &answer.body, &new.key));
         }
-        let created: v2::Space = serde_json::from_str(&answer.body)
-            .map_err(|e| ApiError::Decode { context: format!("POST {path}"), source: e })?;
+        let created: v2::Space =
+            serde_json::from_str(&answer.body).map_err(|e| ApiError::Decode {
+                context: format!("POST {path}"),
+                source: e,
+            })?;
         let mut space = created.into_domain();
         if let Some(numeric) = &space.id.numeric {
             self.remember_space(&space.id.key, numeric);
@@ -63,7 +69,10 @@ impl CloudClient {
     pub(crate) async fn cloud_probe_create_space(&self) -> ApiResult<Probe> {
         let user: serde_json::Value = self
             .http
-            .get_json("rest/api/user/current", &[("expand", "operations".to_string())])
+            .get_json(
+                "rest/api/user/current",
+                &[("expand", "operations".to_string())],
+            )
             .await?;
         let Some(operations) = user["operations"].as_array() else {
             return Ok(Probe::Unknown);
@@ -73,15 +82,22 @@ impl CloudClient {
             let target = op["targetType"].as_str().unwrap_or_default();
             operation == "create_space" || (operation == "create" && target == "space")
         });
-        Ok(if may { Probe::Available } else { Probe::Unavailable })
+        Ok(if may {
+            Probe::Available
+        } else {
+            Probe::Unavailable
+        })
     }
 }
 
 fn refused(status: u16, body: &str, key: &str) -> ApiError {
     let said = server_message(body);
     // Cloud's "you may not create spaces" is a 404 (SPEC-0001#s41)
-    let reason =
-        if status == 404 { Some(SpaceRefusal::NoPermission) } else { space_refusal(status, body) };
+    let reason = if status == 404 {
+        Some(SpaceRefusal::NoPermission)
+    } else {
+        space_refusal(status, body)
+    };
     match reason {
         Some(reason) => ApiError::SpaceRefused {
             reason,

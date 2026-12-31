@@ -67,7 +67,9 @@ impl Sidecar {
     }
 
     pub fn orphaned(&self) -> impl Iterator<Item = &SidecarComment> {
-        self.comments.iter().filter(|c| c.anchor.as_ref().is_some_and(|a| a.orphaned))
+        self.comments
+            .iter()
+            .filter(|c| c.anchor.as_ref().is_some_and(|a| a.orphaned))
     }
 }
 
@@ -84,13 +86,23 @@ pub fn is_current(sidecar: &Sidecar, records: &[CommentRecord]) -> bool {
         .iter()
         .filter_map(|c| {
             let id = c.id.as_deref()?;
-            Some((id, c.reply_to.as_deref(), c.kind, c.resolved, text(c.body.trim())))
+            Some((
+                id,
+                c.reply_to.as_deref(),
+                c.kind,
+                c.resolved,
+                text(c.body.trim()),
+            ))
         })
         .collect();
     let mut stored: Vec<_> = records
         .iter()
         .map(|r| {
-            let kind = if r.kind == "inline" { SidecarKind::Inline } else { SidecarKind::Footer };
+            let kind = if r.kind == "inline" {
+                SidecarKind::Inline
+            } else {
+                SidecarKind::Footer
+            };
             (
                 r.comment_id.as_str(),
                 r.parent_comment_id.as_deref(),
@@ -124,8 +136,10 @@ pub fn render(
         return out;
     }
 
-    let roots: Vec<&CommentRecord> =
-        comments.iter().filter(|c| c.parent_comment_id.is_none()).collect();
+    let roots: Vec<&CommentRecord> = comments
+        .iter()
+        .filter(|c| c.parent_comment_id.is_none())
+        .collect();
     for root in roots {
         out.push('\n');
         write_record(&mut out, root, 0);
@@ -169,7 +183,10 @@ pub fn render_with_requests(
 }
 
 fn write_replies(out: &mut String, all: &[CommentRecord], parent: &str, depth: usize) {
-    for reply in all.iter().filter(|c| c.parent_comment_id.as_deref() == Some(parent)) {
+    for reply in all
+        .iter()
+        .filter(|c| c.parent_comment_id.as_deref() == Some(parent))
+    {
         out.push('\n');
         write_record(out, reply, depth);
         write_replies(out, all, &reply.comment_id, depth + 1);
@@ -178,7 +195,11 @@ fn write_replies(out: &mut String, all: &[CommentRecord], parent: &str, depth: u
 
 fn write_record(out: &mut String, record: &CommentRecord, depth: usize) {
     let indent = "  ".repeat(depth);
-    let tag = if record.kind == "inline" { "confed:inline" } else { "confed:comment" };
+    let tag = if record.kind == "inline" {
+        "confed:inline"
+    } else {
+        "confed:comment"
+    };
 
     let mut attrs = vec![format!("id={}", record.comment_id)];
     if let Some(parent) = &record.parent_comment_id {
@@ -225,7 +246,11 @@ fn write_draft(out: &mut String, draft: &SidecarComment) {
             attrs.push(format!("occurrence={}", index + 1));
         }
     }
-    let suffix = if attrs.is_empty() { String::new() } else { format!(" {}", attrs.join(" ")) };
+    let suffix = if attrs.is_empty() {
+        String::new()
+    } else {
+        format!(" {}", attrs.join(" "))
+    };
     out.push_str(&format!("<!-- confed:new{suffix} -->\n"));
     out.push_str(draft.body.trim());
     out.push('\n');
@@ -238,8 +263,11 @@ fn parse_anchor(json: &str) -> Option<InlineAnchor> {
 /// A marker is one line, so a line break inside a value — the text around an
 /// anchor at the end of its paragraph has one — is written as `\n`.
 fn quote(value: &str) -> String {
-    let escaped =
-        value.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\r', "\\r");
+    let escaped = value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r");
     format!("\"{escaped}\"")
 }
 
@@ -248,8 +276,9 @@ pub fn parse(text: &str) -> Result<Sidecar> {
     let mut sidecar = Sidecar::default();
 
     if let Some(header) = text.lines().find(|l| l.starts_with("# Comments")) {
-        if let Some((title, rest)) =
-            header.trim_start_matches("# Comments — ").rsplit_once(" (page ")
+        if let Some((title, rest)) = header
+            .trim_start_matches("# Comments — ")
+            .rsplit_once(" (page ")
         {
             sidecar.title = title.to_string();
             sidecar.page_id = rest.trim_end_matches(')').to_string();
@@ -284,7 +313,9 @@ pub fn parse(text: &str) -> Result<Sidecar> {
         sidecar.comments.push(comment);
     }
 
-    sidecar.comments.retain(|c| !(c.is_draft() && c.body.is_empty()));
+    sidecar
+        .comments
+        .retain(|c| !(c.is_draft() && c.body.is_empty()));
     Ok(sidecar)
 }
 
@@ -301,8 +332,11 @@ fn parse_marker(line: &str) -> Option<Marker> {
     match tag {
         "confed:resolve" => attrs.get("id").map(|id| Marker::Resolve(id.clone())),
         "confed:comment" | "confed:inline" | "confed:new" => {
-            let kind =
-                if tag == "confed:inline" { SidecarKind::Inline } else { SidecarKind::Footer };
+            let kind = if tag == "confed:inline" {
+                SidecarKind::Inline
+            } else {
+                SidecarKind::Footer
+            };
             let anchor = attrs.get("anchor").map(|text| InlineAnchor {
                 text: text.clone(),
                 context_before: attrs.get("context-before").cloned().unwrap_or_default(),
@@ -410,7 +444,12 @@ mod tests {
     #[test]
     fn threads_render_with_replies_indented_under_their_parent() {
         let comments = vec![
-            record("98211", None, "Should this mention the VPN setup?", "footer"),
+            record(
+                "98211",
+                None,
+                "Should this mention the VPN setup?",
+                "footer",
+            ),
             record("98230", Some("98211"), "Yes — adding it.", "footer"),
         ];
         let text = render("163842", "Onboarding", &comments, &[]);
@@ -477,16 +516,26 @@ mod tests {
             .unwrap(),
         );
         let text = render("163842", "Onboarding", std::slice::from_ref(&inline), &[]);
-        assert_eq!(text.lines().filter(|l| l.contains("confed:inline")).count(), 1);
+        assert_eq!(
+            text.lines().filter(|l| l.contains("confed:inline")).count(),
+            1
+        );
         assert!(
             text.contains(r#"context-after=".\n\nNext paragraph, with a \\n in it""#),
             "{text}"
         );
 
         let parsed = parse(&text).unwrap();
-        assert_eq!(parsed.comments.len(), 1, "a broken marker would hide the comment");
+        assert_eq!(
+            parsed.comments.len(),
+            1,
+            "a broken marker would hide the comment"
+        );
         let anchor = parsed.comments[0].anchor.as_ref().unwrap();
-        assert_eq!(anchor.context_after, ".\n\nNext paragraph, with a \\n in it");
+        assert_eq!(
+            anchor.context_after,
+            ".\n\nNext paragraph, with a \\n in it"
+        );
         assert!(is_current(&parsed, &[inline]));
     }
 
@@ -526,7 +575,10 @@ mod tests {
     #[test]
     fn an_empty_draft_marker_is_ignored() {
         let parsed = parse("<!-- confed:new -->\n\n").unwrap();
-        assert!(parsed.comments.is_empty(), "an empty draft must not be posted");
+        assert!(
+            parsed.comments.is_empty(),
+            "an empty draft must not be posted"
+        );
     }
 
     #[test]
@@ -559,7 +611,12 @@ mod tests {
             anchor: None,
             body: "My unpushed note.".into(),
         };
-        let text = render("1", "P", &[record("9", None, "Server comment", "footer")], &[draft]);
+        let text = render(
+            "1",
+            "P",
+            &[record("9", None, "Server comment", "footer")],
+            &[draft],
+        );
         let parsed = parse(&text).unwrap();
 
         assert_eq!(parsed.comments.len(), 2);
@@ -571,7 +628,12 @@ mod tests {
     fn a_sidecar_is_current_while_it_shows_what_the_server_has() {
         let comments = vec![
             record("98211", None, "Question?", "footer"),
-            record("98230", Some("98211"), "Answer:\n\n    indented code\n\nDone.", "footer"),
+            record(
+                "98230",
+                Some("98211"),
+                "Answer:\n\n    indented code\n\nDone.",
+                "footer",
+            ),
             record("77120", None, "Inline note.", "inline"),
         ];
         let sidecar = parse(&render("163842", "Onboarding", &comments, &[])).unwrap();
@@ -608,7 +670,10 @@ mod tests {
         ];
         let text = render("163842", "Onboarding", &comments, &[]);
         assert!(text.contains("A reply to it."), "{text}");
-        assert!(is_current(&parse(&text).unwrap(), &comments), "every stored comment is shown");
+        assert!(
+            is_current(&parse(&text).unwrap(), &comments),
+            "every stored comment is shown"
+        );
     }
 
     #[test]

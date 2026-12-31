@@ -159,7 +159,8 @@ pub fn finish_resolution(
 
     // Adopting the resolved text as base would strand the merge on disk (ADR-0013#d185)
     ws.atomically(|ws| {
-        ws.state().set_sync_state(&record.page_id, SyncState::Clean)?;
+        ws.state()
+            .set_sync_state(&record.page_id, SyncState::Clean)?;
         ws.state().log(
             "resolve",
             Some(&record.page_id),
@@ -273,16 +274,35 @@ mod tests {
         newer.storage_hash = "sh3".into();
         ws.state().upsert_page(&newer).unwrap();
         let err = finish_resolution(&mut ws, &record, &page, &resolved).unwrap_err();
-        assert!(err.to_string().contains("changed since it was read"), "{err}");
-        assert_eq!(ws.state().get_page("1").unwrap().unwrap().version, 3, "the newer base stays");
-        assert_eq!(std::fs::read_to_string(dir.path().join("Runbook.md")).unwrap(), page);
+        assert!(
+            err.to_string().contains("changed since it was read"),
+            "{err}"
+        );
+        assert_eq!(
+            ws.state().get_page("1").unwrap().unwrap().version,
+            3,
+            "the newer base stays"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("Runbook.md")).unwrap(),
+            page
+        );
 
         ws.state().upsert_page(&record).unwrap();
         std::fs::write(dir.path().join("Runbook.md"), "rewritten").unwrap();
         let err = finish_resolution(&mut ws, &record, &page, &resolved).unwrap_err();
-        assert!(err.to_string().contains("changed since it was read"), "{err}");
-        assert_eq!(std::fs::read_to_string(dir.path().join("Runbook.md")).unwrap(), "rewritten");
-        assert_eq!(ws.state().get_page("1").unwrap().unwrap().sync_state, SyncState::Conflicted);
+        assert!(
+            err.to_string().contains("changed since it was read"),
+            "{err}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("Runbook.md")).unwrap(),
+            "rewritten"
+        );
+        assert_eq!(
+            ws.state().get_page("1").unwrap().unwrap().sync_state,
+            SyncState::Conflicted
+        );
     }
 
     /// Resolving clears the conflict, but the merge result is a local edit that
@@ -297,7 +317,10 @@ mod tests {
 
         let stored = ws.state().get_page("1").unwrap().unwrap();
         assert_eq!(stored.sync_state, SyncState::Clean);
-        assert_eq!(stored.markdown_hash, record.markdown_hash, "the base is what pull wrote");
+        assert_eq!(
+            stored.markdown_hash, record.markdown_hash,
+            "the base is what pull wrote"
+        );
 
         let scan = worktree::scan(&ws).unwrap();
         assert_eq!(scan.pages[0].state, PageState::Modified);
@@ -310,7 +333,11 @@ mod tests {
     fn a_file_that_still_has_markers_is_reported_and_left_alone() {
         let (_dir, mut ws, record, page) = conflicted_workspace();
         let markers = finish_resolution(&mut ws, &record, &page, &page).unwrap();
-        assert_eq!(markers.len(), 3, "one `<<<`, one `|||`, one `>>>`: {markers:?}");
+        assert_eq!(
+            markers.len(),
+            3,
+            "one `<<<`, one `|||`, one `>>>`: {markers:?}"
+        );
         assert_eq!(
             ws.state().get_page("1").unwrap().unwrap().sync_state,
             SyncState::Conflicted,
@@ -358,7 +385,9 @@ mod tests {
     fn empty_sides_survive_the_round_trip() {
         let text = "<<<<<<< local\n||||||| base\nold\n=======\nnew\n>>>>>>> remote (v3)\n";
         let segments = split_conflicts(text);
-        let Segment::Conflict(hunk) = &segments[0] else { panic!("expected a conflict") };
+        let Segment::Conflict(hunk) = &segments[0] else {
+            panic!("expected a conflict")
+        };
         assert!(hunk.ours.is_empty());
         assert_eq!(hunk.theirs, "new\n");
         assert_eq!(take_side(text, true), "");

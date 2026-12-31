@@ -60,7 +60,10 @@ pub trait ConfluenceClient: Send + Sync {
     /// [`crate::error::ApiError::SpaceRefused`].
     async fn create_space(&self, new: &NewSpace) -> ApiResult<Space> {
         let _ = new;
-        Err(crate::error::ApiError::unsupported(self.flavor(), "create a space"))
+        Err(crate::error::ApiError::unsupported(
+            self.flavor(),
+            "create a space",
+        ))
     }
 
     /// Whether this account may create spaces, asked without creating one:
@@ -115,7 +118,10 @@ pub trait ConfluenceClient: Send + Sync {
         target: &PageId,
     ) -> ApiResult<()> {
         let _ = (id, position, target);
-        Err(crate::error::ApiError::unsupported(self.flavor(), "move a page to another space"))
+        Err(crate::error::ApiError::unsupported(
+            self.flavor(),
+            "move a page to another space",
+        ))
     }
 
     /// Whether the server can do [`Self::move_page_to`], asked without moving
@@ -134,7 +140,10 @@ pub trait ConfluenceClient: Send + Sync {
         title: &str,
     ) -> ApiResult<Option<PageSummary>> {
         let _ = (space_key, title);
-        Err(crate::error::ApiError::unsupported(self.flavor(), "look a page up by title"))
+        Err(crate::error::ApiError::unsupported(
+            self.flavor(),
+            "look a page up by title",
+        ))
     }
 
     /// The operations (`read`, `update`) a page restricts to named people or
@@ -178,7 +187,10 @@ pub trait ConfluenceClient: Send + Sync {
         minutes: u64,
     ) -> ApiResult<ContentActivity> {
         let _ = (space, minutes);
-        Err(crate::error::ApiError::unsupported(self.flavor(), "find recently changed attachments"))
+        Err(crate::error::ApiError::unsupported(
+            self.flavor(),
+            "find recently changed attachments",
+        ))
     }
 
     async fn list_comments(&self, page: &PageId) -> ApiResult<Vec<Comment>>;
@@ -196,7 +208,10 @@ pub trait ConfluenceClient: Send + Sync {
         minutes: u64,
     ) -> ApiResult<CommentActivity> {
         let _ = (space, minutes);
-        Err(crate::error::ApiError::unsupported(self.flavor(), "find recently changed comments"))
+        Err(crate::error::ApiError::unsupported(
+            self.flavor(),
+            "find recently changed comments",
+        ))
     }
     async fn add_footer_comment(
         &self,
@@ -220,7 +235,8 @@ pub trait ConfluenceClient: Send + Sync {
         parent: &CommentId,
         body_storage: &str,
     ) -> ApiResult<Comment> {
-        self.add_footer_comment(page, body_storage, Some(parent)).await
+        self.add_footer_comment(page, body_storage, Some(parent))
+            .await
     }
     async fn resolve_comment(&self, id: &CommentId) -> ApiResult<()>;
     /// Replace a comment's body.

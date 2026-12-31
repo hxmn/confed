@@ -146,10 +146,16 @@ pub fn merge_labels(base: &[String], ours: &[String], theirs: &[String]) -> Vec<
     let theirs_set: BTreeSet<&String> = theirs.iter().collect();
 
     let mut result: BTreeSet<String> = base_set.iter().map(|s| (*s).clone()).collect();
-    for added in ours_set.difference(&base_set).chain(theirs_set.difference(&base_set)) {
+    for added in ours_set
+        .difference(&base_set)
+        .chain(theirs_set.difference(&base_set))
+    {
         result.insert((*added).clone());
     }
-    for removed in base_set.difference(&ours_set).chain(base_set.difference(&theirs_set)) {
+    for removed in base_set
+        .difference(&ours_set)
+        .chain(base_set.difference(&theirs_set))
+    {
         result.remove(*removed);
     }
     result.into_iter().collect()
@@ -173,7 +179,10 @@ pub fn merge_scalar<T: Clone + PartialEq>(base: &T, ours: &T, theirs: &T) -> Sca
     if base == theirs {
         return ScalarMerge::Value(ours.clone());
     }
-    ScalarMerge::Conflict { ours: ours.clone(), theirs: theirs.clone() }
+    ScalarMerge::Conflict {
+        ours: ours.clone(),
+        theirs: theirs.clone(),
+    }
 }
 
 #[cfg(test)]
@@ -210,8 +219,14 @@ mod tests {
         assert!(merged.is_conflicted());
         let text = merged.text();
         assert!(text.contains("<<<<<<< local"), "{text}");
-        assert!(text.contains("||||||| base"), "the base section explains what changed: {text}");
-        assert!(text.contains(">>>>>>> remote (v9, edited by Alice Ng, 2026-08-14)"), "{text}");
+        assert!(
+            text.contains("||||||| base"),
+            "the base section explains what changed: {text}"
+        );
+        assert!(
+            text.contains(">>>>>>> remote (v9, edited by Alice Ng, 2026-08-14)"),
+            "{text}"
+        );
         assert!(text.contains("our version"));
         assert!(text.contains("shared line"), "base text is shown");
         assert!(text.contains("their version"));
@@ -222,9 +237,18 @@ mod tests {
     #[test]
     fn one_sided_changes_fast_forward() {
         let base = "a\n";
-        assert_eq!(merge_bodies(base, base, "b\n", &label()), MergeOutcome::Clean("b\n".into()));
-        assert_eq!(merge_bodies(base, "c\n", base, &label()), MergeOutcome::Clean("c\n".into()));
-        assert_eq!(merge_bodies(base, "d\n", "d\n", &label()), MergeOutcome::Clean("d\n".into()));
+        assert_eq!(
+            merge_bodies(base, base, "b\n", &label()),
+            MergeOutcome::Clean("b\n".into())
+        );
+        assert_eq!(
+            merge_bodies(base, "c\n", base, &label()),
+            MergeOutcome::Clean("c\n".into())
+        );
+        assert_eq!(
+            merge_bodies(base, "d\n", "d\n", &label()),
+            MergeOutcome::Clean("d\n".into())
+        );
     }
 
     #[test]
@@ -234,7 +258,9 @@ mod tests {
             "<<<<<<< local\na\n||||||| base\nb\n=======\nc\n>>>>>>> remote (v2)\n"
         ));
         assert!(!has_conflict_hunk("<<<<<<< local\nonly the start\n"));
-        assert!(!has_conflict_hunk(">>>>>>> remote\n=======\n<<<<<<< local\n"));
+        assert!(!has_conflict_hunk(
+            ">>>>>>> remote\n=======\n<<<<<<< local\n"
+        ));
         assert!(conflict_marker_lines("normal\n").is_empty());
         assert!(!has_conflict_markers("a --> b\n"));
     }
@@ -243,7 +269,11 @@ mod tests {
     fn labels_merge_as_a_three_way_set() {
         let base = vec!["hr".to_string(), "draft".to_string()];
         let ours = vec!["hr".to_string(), "onboarding".to_string()];
-        let theirs = vec!["hr".to_string(), "draft".to_string(), "reviewed".to_string()];
+        let theirs = vec![
+            "hr".to_string(),
+            "draft".to_string(),
+            "reviewed".to_string(),
+        ];
 
         let merged = merge_labels(&base, &ours, &theirs);
         assert_eq!(merged, vec!["hr", "onboarding", "reviewed"]);
@@ -270,7 +300,10 @@ mod tests {
         );
         assert_eq!(
             merge_scalar(&base, &"Mine".to_string(), &"Theirs".to_string()),
-            ScalarMerge::Conflict { ours: "Mine".into(), theirs: "Theirs".into() }
+            ScalarMerge::Conflict {
+                ours: "Mine".into(),
+                theirs: "Theirs".into()
+            }
         );
     }
 

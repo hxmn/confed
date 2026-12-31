@@ -107,10 +107,22 @@ impl Confluence {
     /// ```
     fn new() -> Self {
         let mut world = World::default();
-        world.spaces.insert("DOCS".into(), (500, "Documentation".into(), Some("1001".into())));
-        world.spaces.insert("ENG".into(), (501, "Engineering".into(), Some("2001".into())));
-        world.spaces.insert("OPS".into(), (502, "Operations".into(), Some("3001".into())));
-        world.spaces.insert(PERSONAL.into(), (503, "Alice Ng".into(), Some("4001".into())));
+        world.spaces.insert(
+            "DOCS".into(),
+            (500, "Documentation".into(), Some("1001".into())),
+        );
+        world.spaces.insert(
+            "ENG".into(),
+            (501, "Engineering".into(), Some("2001".into())),
+        );
+        world.spaces.insert(
+            "OPS".into(),
+            (502, "Operations".into(), Some("3001".into())),
+        );
+        world.spaces.insert(
+            PERSONAL.into(),
+            (503, "Alice Ng".into(), Some("4001".into())),
+        );
         let mut page = |id: &str, title: &str, space: &str, parent: Option<&str>, body: &str| {
             world.pages.insert(
                 id.into(),
@@ -123,7 +135,13 @@ impl Confluence {
                 },
             );
         };
-        page("1001", "Team Handbook", "DOCS", None, "<p>Welcome to the team.</p>");
+        page(
+            "1001",
+            "Team Handbook",
+            "DOCS",
+            None,
+            "<p>Welcome to the team.</p>",
+        );
         page(
             "1002",
             "Onboarding",
@@ -131,7 +149,13 @@ impl Confluence {
             Some("1001"),
             r#"<p>Read <ac:link><ri:page ri:content-title="Team Handbook" /></ac:link> first.</p>"#,
         );
-        page("1003", "Week One", "DOCS", Some("1002"), "<p>План работ, день за днём.</p>");
+        page(
+            "1003",
+            "Week One",
+            "DOCS",
+            Some("1002"),
+            "<p>План работ, день за днём.</p>",
+        );
         page(
             "1004",
             "Policies",
@@ -139,7 +163,13 @@ impl Confluence {
             Some("1001"),
             r#"<p>New here? <ac:link><ri:page ri:content-title="Onboarding" /></ac:link>.</p>"#,
         );
-        page("2001", "Engineering Home", "ENG", None, "<p>Engineering.</p>");
+        page(
+            "2001",
+            "Engineering Home",
+            "ENG",
+            None,
+            "<p>Engineering.</p>",
+        );
         page(
             "2002",
             "Runbooks",
@@ -154,12 +184,21 @@ impl Confluence {
             ("bob.lee", "ff80b2", "Bob Lee"),
             ("carol", "ff80c3", "Carol"),
         ] {
-            world.users.insert(username.into(), (key.into(), name.into()));
+            world
+                .users
+                .insert(username.into(), (key.into(), name.into()));
         }
         let names = |users: &[&str]| users.iter().map(|u| u.to_string()).collect::<Vec<_>>();
-        world.groups.insert("confluence-users".into(), names(&["alice.ng", "bob.lee", "carol"]));
-        world.groups.insert("docs-team".into(), names(&["alice.ng", "bob.lee"]));
-        world.groups.insert("docs-readers".into(), names(&["carol"]));
+        world.groups.insert(
+            "confluence-users".into(),
+            names(&["alice.ng", "bob.lee", "carol"]),
+        );
+        world
+            .groups
+            .insert("docs-team".into(), names(&["alice.ng", "bob.lee"]));
+        world
+            .groups
+            .insert("docs-readers".into(), names(&["carol"]));
         let grant = |who: &str, op: &str| {
             let (target, key) = op.split_once(':').unwrap();
             (who.to_string(), target.to_string(), key.to_string())
@@ -175,8 +214,14 @@ impl Confluence {
                 grant("anonymous", "space:read"),
             ],
         );
-        world.grants.insert("ENG".into(), vec![grant("group/confluence-users", "space:read")]);
-        world.grants.insert("OPS".into(), vec![grant("group/confluence-users", "space:read")]);
+        world.grants.insert(
+            "ENG".into(),
+            vec![grant("group/confluence-users", "space:read")],
+        );
+        world.grants.insert(
+            "OPS".into(),
+            vec![grant("group/confluence-users", "space:read")],
+        );
         Self(Arc::new(Mutex::new(world)))
     }
 
@@ -232,8 +277,16 @@ impl World {
 
     fn space(&self, key: &str) -> Value {
         let (numeric, name, home) = &self.spaces[key];
-        let kind = if key.starts_with('~') { "personal" } else { "global" };
-        let status = if self.archived.iter().any(|a| a == key) { "archived" } else { "current" };
+        let kind = if key.starts_with('~') {
+            "personal"
+        } else {
+            "global"
+        };
+        let status = if self.archived.iter().any(|a| a == key) {
+            "archived"
+        } else {
+            "current"
+        };
         json!({
             "id": numeric, "key": key, "name": name, "type": kind, "status": status,
             "homepage": home.as_ref().map(|h| json!({ "id": h, "type": "page", "title": self.pages[h].title })),
@@ -280,7 +333,11 @@ impl Respond for Confluence {
         if path.contains("/move/") || path.ends_with("movepage.action") {
             world.move_requests += 1;
         }
-        let form = if method == "POST" { parse_form(&req.body) } else { BTreeMap::new() };
+        let form = if method == "POST" {
+            parse_form(&req.body)
+        } else {
+            BTreeMap::new()
+        };
         let sent: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
         let probe = path.ends_with("/move/append/0")
             || form.get("pageId").is_some_and(|p| p == "0")
@@ -619,7 +676,10 @@ fn parse_form(body: &[u8]) -> BTreeMap<String, String> {
 async fn server() -> (MockServer, Confluence) {
     let server = MockServer::start().await;
     let confluence = Confluence::new();
-    Mock::given(any()).respond_with(confluence.clone()).mount(&server).await;
+    Mock::given(any())
+        .respond_with(confluence.clone())
+        .mount(&server)
+        .await;
     (server, confluence)
 }
 
@@ -627,12 +687,16 @@ fn confed(dir: &Path, args: &[&str]) -> Command {
     let mut cmd = env::confed_command();
     cmd.arg("-C").arg(dir);
     cmd.args(args);
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     cmd
 }
 
 fn run(dir: &Path, args: &[&str]) -> Output {
-    confed(dir, args).output().expect("running the confed binary")
+    confed(dir, args)
+        .output()
+        .expect("running the confed binary")
 }
 
 fn code(output: &Output) -> i32 {
@@ -646,7 +710,10 @@ fn stderr(output: &Output) -> String {
 fn envelope(output: &Output, command: &str) -> Value {
     let text = String::from_utf8_lossy(&output.stdout).into_owned();
     let value: Value = serde_json::from_str(&text).unwrap_or_else(|e| {
-        panic!("stdout is not JSON ({e}):\n{text}\n--- stderr ---\n{}", stderr(output))
+        panic!(
+            "stdout is not JSON ({e}):\n{text}\n--- stderr ---\n{}",
+            stderr(output)
+        )
     });
     schema::check("envelope", &value);
     assert_eq!(value["confed"]["command"], json!(command));
@@ -751,8 +818,17 @@ async fn adopt_moves_no_credential_when_the_workspaces_hold_different_accounts()
     );
     assert_eq!(code(&out), 7, "{}", stderr(&out));
     let env = envelope(&out, "instance");
-    assert!(env["errors"][0]["message"].as_str().unwrap().contains("bob.lee"), "{env}");
-    assert!(root.path().join("ENG/.session.db").exists(), "bob's credential stays");
+    assert!(
+        env["errors"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("bob.lee"),
+        "{env}"
+    );
+    assert!(
+        root.path().join("ENG/.session.db").exists(),
+        "bob's credential stays"
+    );
     assert!(root.path().join("DOCS/.session.db").exists());
 }
 
@@ -784,17 +860,39 @@ async fn adopt_registers_existing_workspaces_and_shares_their_credential() {
     assert_eq!(credentials["would_share"], true);
     assert_eq!(credentials["source"], "DOCS/.session.db (in the file)");
     assert_eq!(credentials["store"], "sqlite");
-    assert_eq!(credentials["remove"], json!(["DOCS/.session.db", "ENG/.session.db"]));
+    assert_eq!(
+        credentials["remove"],
+        json!(["DOCS/.session.db", "ENG/.session.db"])
+    );
     assert_eq!(credentials["keyring_entries_deleted"], json!([]));
-    let out = run(root.path(), &["instance", "adopt", "--dry-run", "--move-credentials"]);
+    let out = run(
+        root.path(),
+        &["instance", "adopt", "--dry-run", "--move-credentials"],
+    );
     let human = String::from_utf8_lossy(&out.stdout).into_owned();
-    assert!(human.contains("check the credential from DOCS/.session.db"), "{human}");
-    assert!(human.contains("remove DOCS/.session.db, ENG/.session.db"), "{human}");
-    assert!(root.path().join("DOCS/.session.db").exists(), "a dry run removes nothing");
+    assert!(
+        human.contains("check the credential from DOCS/.session.db"),
+        "{human}"
+    );
+    assert!(
+        human.contains("remove DOCS/.session.db, ENG/.session.db"),
+        "{human}"
+    );
+    assert!(
+        root.path().join("DOCS/.session.db").exists(),
+        "a dry run removes nothing"
+    );
 
     let out = run(
         root.path(),
-        &["instance", "adopt", "--move-credentials", "--credential-store", "sqlite", "--json"],
+        &[
+            "instance",
+            "adopt",
+            "--move-credentials",
+            "--credential-store",
+            "sqlite",
+            "--json",
+        ],
     );
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let env = envelope(&out, "instance");
@@ -805,15 +903,25 @@ async fn adopt_registers_existing_workspaces_and_shares_their_credential() {
         .map(|r| r["space_key"].as_str().unwrap())
         .collect();
     assert_eq!(registered, ["DOCS", "ENG"]);
-    assert_eq!(env["result"]["credentials"]["moved_from"], json!(["DOCS", "ENG"]));
+    assert_eq!(
+        env["result"]["credentials"]["moved_from"],
+        json!(["DOCS", "ENG"])
+    );
 
     assert!(root.path().join(".confed-instance-session.db").exists());
     for key in ["DOCS", "ENG"] {
-        assert!(!root.path().join(key).join(".session.db").exists(), "{key} keeps no credential");
+        assert!(
+            !root.path().join(key).join(".session.db").exists(),
+            "{key} keeps no credential"
+        );
         assert!(read(root.path(), &format!("{key}/CLAUDE.md")).contains("## Part of an instance"));
     }
     let gitignore = read(root.path(), ".gitignore");
-    for pattern in [".confed-instance.db", ".confed-instance-session.db", "*/.session.db"] {
+    for pattern in [
+        ".confed-instance.db",
+        ".confed-instance-session.db",
+        "*/.session.db",
+    ] {
         assert!(gitignore.contains(pattern), "{pattern} in {gitignore}");
     }
     assert!(read(root.path(), "CLAUDE.md").contains("confed instance root"));
@@ -821,7 +929,12 @@ async fn adopt_registers_existing_workspaces_and_shares_their_credential() {
     let out = run(&root.path().join("ENG"), &["status", "--json"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let out = run(&root.path().join("ENG"), &["fetch", "--json"]);
-    assert_eq!(code(&out), 0, "fetch uses the shared credential: {}", stderr(&out));
+    assert_eq!(
+        code(&out),
+        0,
+        "fetch uses the shared credential: {}",
+        stderr(&out)
+    );
 }
 
 #[tokio::test]
@@ -836,7 +949,10 @@ async fn adopt_refuses_workspaces_of_two_instances_and_names_them() {
     assert_eq!(code(&out), 7, "{}", stderr(&out));
     let env = envelope(&out, "instance");
     let message = env["errors"][0]["message"].as_str().unwrap();
-    assert!(message.contains("DOCS: ") && message.contains("ENG: "), "{message}");
+    assert!(
+        message.contains("DOCS: ") && message.contains("ENG: "),
+        "{message}"
+    );
     assert!(!root.path().join(".confed-instance.db").exists());
 }
 
@@ -862,26 +978,63 @@ async fn clone_takes_only_the_missing_spaces_and_a_second_run_does_nothing() {
     );
     assert_eq!(code(&out), 0, "{}", stderr(&out));
 
-    let out = run(root.path(), &["instance", "clone", "--all", "--exclude", "OPS,NOPE", "--json"]);
+    let out = run(
+        root.path(),
+        &[
+            "instance",
+            "clone",
+            "--all",
+            "--exclude",
+            "OPS,NOPE",
+            "--json",
+        ],
+    );
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let env = envelope(&out, "instance");
-    assert!(env["warnings"].to_string().contains("--exclude NOPE"), "{env}");
+    assert!(
+        env["warnings"].to_string().contains("--exclude NOPE"),
+        "{env}"
+    );
     let statuses: Vec<(String, String)> = env["result"]["spaces"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|s| (s["space_key"].as_str().unwrap().into(), s["status"].as_str().unwrap().into()))
+        .map(|s| {
+            (
+                s["space_key"].as_str().unwrap().into(),
+                s["status"].as_str().unwrap().into(),
+            )
+        })
         .collect();
-    assert_eq!(statuses, [("DOCS".into(), "cloned".into()), ("ENG".into(), "cloned".into())]);
-    assert!(root.path().join("DOCS/Team Handbook/Onboarding/Week One.md").exists());
+    assert_eq!(
+        statuses,
+        [
+            ("DOCS".into(), "cloned".into()),
+            ("ENG".into(), "cloned".into())
+        ]
+    );
+    assert!(root
+        .path()
+        .join("DOCS/Team Handbook/Onboarding/Week One.md")
+        .exists());
     assert!(!root.path().join("OPS").exists());
-    assert!(!root.path().join("DOCS/.session.db").exists(), "the root's credential is used");
+    assert!(
+        !root.path().join("DOCS/.session.db").exists(),
+        "the root's credential is used"
+    );
 
     let writes = confluence.world().writes.len();
-    let out = run(root.path(), &["instance", "clone", "--all", "--exclude", "OPS", "--json"]);
+    let out = run(
+        root.path(),
+        &["instance", "clone", "--all", "--exclude", "OPS", "--json"],
+    );
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let env = envelope(&out, "instance");
-    assert!(env["result"]["spaces"].as_array().unwrap().iter().all(|s| s["status"] == "skipped"));
+    assert!(env["result"]["spaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|s| s["status"] == "skipped"));
     assert_eq!(confluence.world().writes.len(), writes);
 }
 
@@ -910,12 +1063,21 @@ async fn status_reports_every_space_and_one_failing_space_is_exit_8() {
     let env = envelope(&out, "instance");
     let spaces = env["result"]["spaces"].as_array().unwrap();
     assert_eq!(spaces[0]["ok"], true);
-    assert!(spaces[0]["result"].is_object(), "the space that worked is intact");
+    assert!(
+        spaces[0]["result"].is_object(),
+        "the space that worked is intact"
+    );
     assert_eq!(spaces[1]["ok"], false);
     assert_eq!(spaces[1]["exit_code"], 3);
-    assert!(env["errors"][0]["message"].as_str().unwrap().starts_with("ENG: "));
+    assert!(env["errors"][0]["message"]
+        .as_str()
+        .unwrap()
+        .starts_with("ENG: "));
 
-    let out = run(root.path(), &["instance", "status", "--space", "DOCS", "--fetch", "--json"]);
+    let out = run(
+        root.path(),
+        &["instance", "status", "--space", "DOCS", "--fetch", "--json"],
+    );
     assert_eq!(code(&out), 0, "{}", stderr(&out));
 }
 
@@ -937,7 +1099,10 @@ async fn instance_push_reports_a_space_whose_plan_was_refused() {
     }
     assert_eq!(code(&run(root.path(), &["instance", "fetch", "--json"])), 0);
 
-    let out = run(root.path(), &["instance", "push", "-m", "x", "--yes", "--json"]);
+    let out = run(
+        root.path(),
+        &["instance", "push", "-m", "x", "--yes", "--json"],
+    );
     assert_ne!(code(&out), 0, "{}", stderr(&out));
     let env = envelope(&out, "instance");
     let keys: Vec<&str> = env["result"]["spaces"]
@@ -958,7 +1123,10 @@ async fn a_dry_run_move_of_an_unpushed_file_moves_nothing() {
     std::fs::write(&draft, "---\ntitle: Draft\n---\n\nNot pushed yet.\n").unwrap();
     let src = "DOCS:Team Handbook/Draft.md";
 
-    let out = run(root.path(), &["instance", "mv", src, "ENG:", "--dry-run", "--json"]);
+    let out = run(
+        root.path(),
+        &["instance", "mv", src, "ENG:", "--dry-run", "--json"],
+    );
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let env = envelope(&out, "instance");
     assert_eq!(env["result"]["dry_run"], json!(true), "{env}");
@@ -968,7 +1136,10 @@ async fn a_dry_run_move_of_an_unpushed_file_moves_nothing() {
     let out = run(root.path(), &["instance", "mv", src, "ENG:", "--json"]);
     assert_eq!(code(&out), 2, "{}", stderr(&out));
     assert!(draft.exists());
-    let out = run(root.path(), &["instance", "mv", src, "ENG:", "--yes", "--json"]);
+    let out = run(
+        root.path(),
+        &["instance", "mv", src, "ENG:", "--yes", "--json"],
+    );
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     assert!(!draft.exists() && root.path().join("ENG/Draft.md").exists());
 }
@@ -983,10 +1154,19 @@ async fn removing_with_files_keeps_a_workspace_with_unpushed_attachments() {
     std::fs::create_dir_all(&sidecar).unwrap();
     std::fs::write(sidecar.join("new.png"), b"png").unwrap();
 
-    let out = run(root.path(), &["instance", "remove", "DOCS", "--delete-files", "--json"]);
+    let out = run(
+        root.path(),
+        &["instance", "remove", "DOCS", "--delete-files", "--json"],
+    );
     assert_eq!(code(&out), 7, "{}", stderr(&out));
     let env = envelope(&out, "instance");
-    assert!(env["errors"][0]["message"].as_str().unwrap().contains("unpushed"), "{env}");
+    assert!(
+        env["errors"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("unpushed"),
+        "{env}"
+    );
     assert!(sidecar.join("new.png").exists());
     assert!(root.path().join("DOCS/Team Handbook.md").exists());
 }
@@ -1033,10 +1213,24 @@ async fn a_dry_run_move_with_push_first_is_refused_before_any_write() {
 
     let out = run(
         root.path(),
-        &["instance", "mv", "1002", "ENG:", "--push-first", "-m", "tidy", "--dry-run", "--json"],
+        &[
+            "instance",
+            "mv",
+            "1002",
+            "ENG:",
+            "--push-first",
+            "-m",
+            "tidy",
+            "--dry-run",
+            "--json",
+        ],
     );
     assert_eq!(code(&out), 2, "{}", stderr(&out));
-    assert!(confluence.world().writes.is_empty(), "{:?}", confluence.world().writes);
+    assert!(
+        confluence.world().writes.is_empty(),
+        "{:?}",
+        confluence.world().writes
+    );
 }
 
 /// A space already registered is not quietly pointed at another directory:
@@ -1049,14 +1243,30 @@ async fn adding_a_registered_space_elsewhere_needs_force() {
     std::fs::create_dir_all(&other).unwrap();
     clone_alone(&other, &server, "DOCS");
 
-    let out = run(root.path(), &["instance", "add", "DOCS", "copies/DOCS", "--json"]);
+    let out = run(
+        root.path(),
+        &["instance", "add", "DOCS", "copies/DOCS", "--json"],
+    );
     assert_eq!(code(&out), 7, "{}", stderr(&out));
     let env = envelope(&out, "instance");
     assert!(env.to_string().contains("already registered"), "{env}");
 
-    let out = run(root.path(), &["instance", "add", "DOCS", "copies/DOCS", "--force", "--json"]);
+    let out = run(
+        root.path(),
+        &[
+            "instance",
+            "add",
+            "DOCS",
+            "copies/DOCS",
+            "--force",
+            "--json",
+        ],
+    );
     assert_eq!(code(&out), 0, "{}", stderr(&out));
-    assert_eq!(envelope(&out, "instance")["result"]["dir"], json!("copies/DOCS"));
+    assert_eq!(
+        envelope(&out, "instance")["result"]["dir"],
+        json!("copies/DOCS")
+    );
 }
 
 /// `--push-first` pushes the page and whatever is under it — a page with
@@ -1071,11 +1281,30 @@ async fn push_first_moves_a_page_without_children() {
 
     let out = run(
         root.path(),
-        &["instance", "mv", "1004", "ENG:", "--push-first", "-m", "tidy", "-y", "--json"],
+        &[
+            "instance",
+            "mv",
+            "1004",
+            "ENG:",
+            "--push-first",
+            "-m",
+            "tidy",
+            "-y",
+            "--json",
+        ],
     );
-    assert_eq!(code(&out), 0, "{}{}", String::from_utf8_lossy(&out.stdout), stderr(&out));
+    assert_eq!(
+        code(&out),
+        0,
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        stderr(&out)
+    );
     let world = confluence.world();
-    assert!(world.pages["1004"].body.contains("An unpushed line."), "pushed first");
+    assert!(
+        world.pages["1004"].body.contains("An unpushed line."),
+        "pushed first"
+    );
     assert_eq!(world.pages["1004"].space, "ENG");
 }
 
@@ -1086,27 +1315,50 @@ async fn a_page_tree_moves_to_another_space_and_both_end_clean() {
 
     let src = "DOCS:Team Handbook/Onboarding.md";
     let dst = "ENG:Engineering Home/Runbooks.md";
-    let out = run(root.path(), &["instance", "mv", src, dst, "--dry-run", "--json"]);
+    let out = run(
+        root.path(),
+        &["instance", "mv", src, dst, "--dry-run", "--json"],
+    );
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let env = envelope(&out, "instance");
     let plan = &env["result"];
-    let pages: Vec<&str> =
-        plan["pages"].as_array().unwrap().iter().map(|p| p["page_id"].as_str().unwrap()).collect();
+    let pages: Vec<&str> = plan["pages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["page_id"].as_str().unwrap())
+        .collect();
     assert_eq!(pages, ["1002", "1003"], "the whole subtree");
-    let linkers: Vec<&str> =
-        plan["links"].as_array().unwrap().iter().map(|l| l["page_id"].as_str().unwrap()).collect();
+    let linkers: Vec<&str> = plan["links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["page_id"].as_str().unwrap())
+        .collect();
     assert!(
         linkers.contains(&"1004") && linkers.contains(&"2002") && linkers.contains(&"1002"),
         "{linkers:?}"
     );
-    assert!(confluence.world().writes.is_empty(), "a dry run writes nothing");
+    assert!(
+        confluence.world().writes.is_empty(),
+        "a dry run writes nothing"
+    );
 
     let out = run(root.path(), &["instance", "mv", src, dst, "--json"]);
     assert_eq!(code(&out), 2, "{}", stderr(&out));
 
     let out = run(
         root.path(),
-        &["instance", "mv", src, dst, "-m", "Engineering owns onboarding", "-y", "--json"],
+        &[
+            "instance",
+            "mv",
+            src,
+            dst,
+            "-m",
+            "Engineering owns onboarding",
+            "-y",
+            "--json",
+        ],
     );
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let env = envelope(&out, "instance");
@@ -1119,7 +1371,10 @@ async fn a_page_tree_moves_to_another_space_and_both_end_clean() {
         .map(|m| m["page_id"].as_str().unwrap())
         .collect();
     assert_eq!(moved, ["1002", "1003"], "same ids");
-    assert_eq!(result["moved"][0]["to"]["path"], "Engineering Home/Runbooks/Onboarding.md");
+    assert_eq!(
+        result["moved"][0]["to"]["path"],
+        "Engineering Home/Runbooks/Onboarding.md"
+    );
 
     {
         let world = confluence.world();
@@ -1135,15 +1390,27 @@ async fn a_page_tree_moves_to_another_space_and_both_end_clean() {
 
     let moved_file = read(root.path(), "ENG/Engineering Home/Runbooks/Onboarding.md");
     assert!(moved_file.contains("space_key: ENG"), "{moved_file}");
-    assert!(root.path().join("ENG/Engineering Home/Runbooks/Onboarding/Week One.md").exists());
-    assert!(!root.path().join("DOCS/Team Handbook/Onboarding.md").exists());
+    assert!(root
+        .path()
+        .join("ENG/Engineering Home/Runbooks/Onboarding/Week One.md")
+        .exists());
+    assert!(!root
+        .path()
+        .join("DOCS/Team Handbook/Onboarding.md")
+        .exists());
     assert!(!root.path().join("DOCS/Team Handbook/Onboarding").exists());
 
     for key in ["DOCS", "ENG"] {
         let out = run(&root.path().join(key), &["status", "--json"]);
         assert_eq!(code(&out), 0, "{key}: {}", stderr(&out));
-        let pages = envelope(&out, "status")["result"]["pages"].as_array().unwrap().clone();
-        assert!(pages.iter().all(|p| p["state"] == "unchanged"), "{key}: {pages:?}");
+        let pages = envelope(&out, "status")["result"]["pages"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert!(
+            pages.iter().all(|p| p["state"] == "unchanged"),
+            "{key}: {pages:?}"
+        );
     }
     let out = run(root.path(), &["instance", "doctor", "--json"]);
     let env = envelope(&out, "instance");
@@ -1159,14 +1426,19 @@ async fn moves_that_cannot_be_made_are_refused_before_any_write() {
     let (server, confluence) = server().await;
     let root = instance_root(&server);
 
-    let out = run(root.path(), &["instance", "mv", "1001", "ENG:", "--dry-run", "--json"]);
+    let out = run(
+        root.path(),
+        &["instance", "mv", "1001", "ENG:", "--dry-run", "--json"],
+    );
     assert_eq!(code(&out), 7, "{}", stderr(&out));
     assert!(envelope(&out, "instance")["errors"][0]["message"]
         .as_str()
         .unwrap()
         .contains("home page"));
 
-    let week = root.path().join("DOCS/Team Handbook/Onboarding/Week One.md");
+    let week = root
+        .path()
+        .join("DOCS/Team Handbook/Onboarding/Week One.md");
     let mut text = std::fs::read_to_string(&week).unwrap();
     text.push_str("\nUnpushed.\n");
     std::fs::write(&week, text).unwrap();
@@ -1183,29 +1455,65 @@ async fn moves_that_cannot_be_made_are_refused_before_any_write() {
             },
         );
     }
-    let out =
-        run(root.path(), &["instance", "mv", "DOCS:Team Handbook/Onboarding.md", "ENG:", "--json"]);
+    let out = run(
+        root.path(),
+        &[
+            "instance",
+            "mv",
+            "DOCS:Team Handbook/Onboarding.md",
+            "ENG:",
+            "--json",
+        ],
+    );
     assert_eq!(code(&out), 7, "{}", stderr(&out));
-    let message = envelope(&out, "instance")["errors"][0]["message"].as_str().unwrap().to_string();
-    assert!(message.contains("Week One.md: has local changes"), "{message}");
+    let message = envelope(&out, "instance")["errors"][0]["message"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        message.contains("Week One.md: has local changes"),
+        "{message}"
+    );
     assert!(message.contains(r#"title "Onboarding""#), "{message}");
 
     let held = std::fs::File::create(root.path().join("ENG/.confed.lock")).unwrap();
     held.lock().unwrap();
     let out = run(
         root.path(),
-        &["instance", "mv", "DOCS:Team Handbook/Policies.md", "ENG:", "-y", "--json"],
+        &[
+            "instance",
+            "mv",
+            "DOCS:Team Handbook/Policies.md",
+            "ENG:",
+            "-y",
+            "--json",
+        ],
     );
     assert_eq!(code(&out), 7, "{}", stderr(&out));
     drop(held);
 
-    let out =
-        run(root.path(), &["instance", "mv", "DOCS:Team Handbook/Policies.md", "DOCS:", "--json"]);
+    let out = run(
+        root.path(),
+        &[
+            "instance",
+            "mv",
+            "DOCS:Team Handbook/Policies.md",
+            "DOCS:",
+            "--json",
+        ],
+    );
     assert_eq!(code(&out), 2, "{}", stderr(&out));
-    let out = run(root.path(), &["instance", "mv", "NOPE:x.md", "ENG:", "--json"]);
+    let out = run(
+        root.path(),
+        &["instance", "mv", "NOPE:x.md", "ENG:", "--json"],
+    );
     assert_eq!(code(&out), 2, "{}", stderr(&out));
 
-    assert!(confluence.world().writes.is_empty(), "{:?}", confluence.world().writes);
+    assert!(
+        confluence.world().writes.is_empty(),
+        "{:?}",
+        confluence.world().writes
+    );
 }
 
 #[tokio::test]
@@ -1214,16 +1522,23 @@ async fn single_space_commands_point_at_instance_mv_for_another_space() {
     let root = instance_root(&server);
     let docs = root.path().join("DOCS");
 
-    let out =
-        run(&docs, &["mv", "Team Handbook/Policies.md", "../ENG/Engineering Home/Policies.md"]);
+    let out = run(
+        &docs,
+        &[
+            "mv",
+            "Team Handbook/Policies.md",
+            "../ENG/Engineering Home/Policies.md",
+        ],
+    );
     assert_eq!(code(&out), 2, "{}", stderr(&out));
     let err = stderr(&out);
     assert!(err.contains("confed instance mv \"DOCS:Team Handbook/Policies.md\" \"ENG:Engineering Home/Policies.md\""), "{err}");
     assert!(docs.join("Team Handbook/Policies.md").exists());
 
     let path = docs.join("Team Handbook/Policies.md");
-    let text =
-        std::fs::read_to_string(&path).unwrap().replace("parent_id: '1001'", "parent_id: '2001'");
+    let text = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("parent_id: '1001'", "parent_id: '2001'");
     std::fs::write(&path, text).unwrap();
     let out = run(&docs, &["push", "-m", "move it", "--json"]);
     assert_eq!(code(&out), 7, "{}", stderr(&out));
@@ -1233,7 +1548,11 @@ async fn single_space_commands_point_at_instance_mv_for_another_space() {
         message.contains(r#"confed instance mv "DOCS:Team Handbook/Policies.md" 2001"#),
         "the hint is a command that works as it is: {message}"
     );
-    assert!(confluence.world().writes.is_empty(), "{:?}", confluence.world().writes);
+    assert!(
+        confluence.world().writes.is_empty(),
+        "{:?}",
+        confluence.world().writes
+    );
 }
 
 #[tokio::test]
@@ -1243,18 +1562,31 @@ async fn an_interrupted_move_is_reported_and_resumed_to_the_same_end() {
     confluence.world().broken_updates.push("1004".into());
 
     let src = "DOCS:Team Handbook/Onboarding.md";
-    let out = run(root.path(), &["instance", "mv", src, "ENG:", "-y", "-m", "move", "--json"]);
+    let out = run(
+        root.path(),
+        &["instance", "mv", src, "ENG:", "-y", "-m", "move", "--json"],
+    );
     assert_eq!(code(&out), 7, "{}", stderr(&out));
     let env = envelope(&out, "instance");
-    let hint = env["errors"][0]["hint"].as_str().unwrap_or_default().to_string();
+    let hint = env["errors"][0]["hint"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
     assert!(hint.contains("confed instance resume mv-"), "{env}");
-    assert_eq!(confluence.world().pages["1002"].space, "ENG", "the server moved");
+    assert_eq!(
+        confluence.world().pages["1002"].space,
+        "ENG",
+        "the server moved"
+    );
 
     let out = run(&root.path().join("DOCS"), &["status", "--json"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let out = run(root.path(), &["instance", "status", "--json"]);
     let env = envelope(&out, "instance");
-    assert!(env["warnings"].to_string().contains("unfinished move"), "{env}");
+    assert!(
+        env["warnings"].to_string().contains("unfinished move"),
+        "{env}"
+    );
     let out = run(root.path(), &["instance", "doctor", "--json"]);
     let env = envelope(&out, "instance");
     let journal = env["result"]["instance"]["checks"]
@@ -1265,7 +1597,13 @@ async fn an_interrupted_move_is_reported_and_resumed_to_the_same_end() {
         .unwrap()
         .clone();
     assert_eq!(journal["status"], "fail");
-    assert!(journal["detail"].as_str().unwrap().contains("after `local_src_removed`"), "{journal}");
+    assert!(
+        journal["detail"]
+            .as_str()
+            .unwrap()
+            .contains("after `local_src_removed`"),
+        "{journal}"
+    );
 
     let out = run(root.path(), &["instance", "abort", "--json"]);
     assert_eq!(code(&out), 7, "{}", stderr(&out));
@@ -1275,7 +1613,9 @@ async fn an_interrupted_move_is_reported_and_resumed_to_the_same_end() {
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let env = envelope(&out, "instance");
     assert_eq!(env["result"]["resumed_from"], "local_src_removed");
-    assert!(confluence.world().pages["1004"].body.contains(r#"ri:space-key="ENG""#));
+    assert!(confluence.world().pages["1004"]
+        .body
+        .contains(r#"ri:space-key="ENG""#));
 
     let out = run(root.path(), &["instance", "doctor", "--json"]);
     let env = envelope(&out, "instance");
@@ -1288,8 +1628,14 @@ async fn an_interrupted_move_is_reported_and_resumed_to_the_same_end() {
     }
     for key in ["DOCS", "ENG"] {
         let out = run(&root.path().join(key), &["status", "--json"]);
-        let pages = envelope(&out, "status")["result"]["pages"].as_array().unwrap().clone();
-        assert!(pages.iter().all(|p| p["state"] == "unchanged"), "{key}: {pages:?}");
+        let pages = envelope(&out, "status")["result"]["pages"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert!(
+            pages.iter().all(|p| p["state"] == "unchanged"),
+            "{key}: {pages:?}"
+        );
     }
     let out = run(root.path(), &["instance", "resume", "--json"]);
     assert_eq!(code(&out), 0, "nothing left to resume: {}", stderr(&out));
@@ -1302,14 +1648,23 @@ async fn a_refused_move_changes_nothing_and_can_be_aborted() {
     confluence.world().refuse_moves = Some(403);
 
     let src = "DOCS:Team Handbook/Onboarding.md";
-    let out = run(root.path(), &["instance", "mv", src, "ENG:", "-y", "--json"]);
+    let out = run(
+        root.path(),
+        &["instance", "mv", src, "ENG:", "-y", "--json"],
+    );
     assert_eq!(code(&out), 7, "{}", stderr(&out));
     let env = envelope(&out, "instance");
     assert_eq!(env["errors"][0]["kind"], json!("no_permission"), "{env}");
     let message = env["errors"][0]["message"].as_str().unwrap();
-    assert!(message.contains("HTTP 403") && message.contains("permission"), "{message}");
+    assert!(
+        message.contains("HTTP 403") && message.contains("permission"),
+        "{message}"
+    );
     assert_eq!(confluence.world().pages["1002"].space, "DOCS");
-    assert!(root.path().join("DOCS/Team Handbook/Onboarding.md").exists());
+    assert!(root
+        .path()
+        .join("DOCS/Team Handbook/Onboarding.md")
+        .exists());
 
     for key in ["DOCS", "ENG"] {
         let out = run(&root.path().join(key), &["status", "--json"]);
@@ -1330,8 +1685,16 @@ async fn a_refused_move_changes_nothing_and_can_be_aborted() {
 
     let out = run(root.path(), &["instance", "abort", "--json"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
-    let out = run(root.path(), &["instance", "journal", "--discard", &id, "--json"]);
-    assert_eq!(code(&out), 0, "a finished entry goes without --yes: {}", stderr(&out));
+    let out = run(
+        root.path(),
+        &["instance", "journal", "--discard", &id, "--json"],
+    );
+    assert_eq!(
+        code(&out),
+        0,
+        "a finished entry goes without --yes: {}",
+        stderr(&out)
+    );
     let out = run(root.path(), &["instance", "journal", "--json"]);
     assert_eq!(envelope(&out, "instance")["result"]["entries"], json!([]));
     let out = run(root.path(), &["instance", "doctor", "--offline", "--json"]);
@@ -1345,7 +1708,9 @@ async fn a_refused_move_changes_nothing_and_can_be_aborted() {
         .clone();
     assert_eq!(journal["status"], "pass");
     let out = run(&root.path().join("DOCS"), &["status", "--json"]);
-    assert!(!envelope(&out, "status")["warnings"].to_string().contains("unfinished move"));
+    assert!(!envelope(&out, "status")["warnings"]
+        .to_string()
+        .contains("unfinished move"));
 }
 
 #[tokio::test]
@@ -1356,7 +1721,10 @@ async fn on_data_center_without_the_rest_move_the_web_action_moves_the_tree() {
 
     let src = "DOCS:Team Handbook/Onboarding.md";
     let dst = "ENG:Engineering Home/Runbooks.md";
-    let out = run(root.path(), &["instance", "mv", src, dst, "--dry-run", "--json"]);
+    let out = run(
+        root.path(),
+        &["instance", "mv", src, dst, "--dry-run", "--json"],
+    );
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let env = envelope(&out, "instance");
     let warned = env["warnings"]
@@ -1365,21 +1733,37 @@ async fn on_data_center_without_the_rest_move_the_web_action_moves_the_tree() {
         .iter()
         .any(|w| w.as_str().unwrap().contains("pages/movepage.action"));
     assert!(warned, "the dry run says which way it will move: {env}");
-    assert!(confluence.world().writes.is_empty(), "{:?}", confluence.world().writes);
+    assert!(
+        confluence.world().writes.is_empty(),
+        "{:?}",
+        confluence.world().writes
+    );
 
-    let out = run(root.path(), &["instance", "mv", src, dst, "-y", "-m", "move", "--json"]);
+    let out = run(
+        root.path(),
+        &["instance", "mv", src, dst, "-y", "-m", "move", "--json"],
+    );
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     {
         let world = confluence.world();
         assert_eq!(world.pages["1002"].space, "ENG");
         assert_eq!(world.pages["1003"].space, "ENG");
         assert_eq!(world.pages["1002"].parent.as_deref(), Some("2002"));
-        assert!(world.writes.iter().any(|w| w == "POST /pages/movepage.action"));
+        assert!(world
+            .writes
+            .iter()
+            .any(|w| w == "POST /pages/movepage.action"));
     }
     for key in ["DOCS", "ENG"] {
         let out = run(&root.path().join(key), &["status", "--json"]);
-        let pages = envelope(&out, "status")["result"]["pages"].as_array().unwrap().clone();
-        assert!(pages.iter().all(|p| p["state"] == "unchanged"), "{key}: {pages:?}");
+        let pages = envelope(&out, "status")["result"]["pages"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert!(
+            pages.iter().all(|p| p["state"] == "unchanged"),
+            "{key}: {pages:?}"
+        );
     }
 }
 
@@ -1393,16 +1777,32 @@ async fn a_dry_run_on_a_server_that_cannot_move_is_exit_9() {
         world.no_web_move = true;
     }
     let src = "DOCS:Team Handbook/Onboarding.md";
-    let out = run(root.path(), &["instance", "mv", src, "ENG:", "--dry-run", "--json"]);
+    let out = run(
+        root.path(),
+        &["instance", "mv", src, "ENG:", "--dry-run", "--json"],
+    );
     assert_eq!(code(&out), 9, "{}", stderr(&out));
     let env = envelope(&out, "instance");
     let message = env["errors"][0]["message"].as_str().unwrap();
-    assert!(message.contains("cannot move pages between spaces"), "{message}");
-    assert!(confluence.world().writes.is_empty(), "{:?}", confluence.world().writes);
+    assert!(
+        message.contains("cannot move pages between spaces"),
+        "{message}"
+    );
+    assert!(
+        confluence.world().writes.is_empty(),
+        "{:?}",
+        confluence.world().writes
+    );
 
-    let out = run(&root.path().join("DOCS"), &["whoami", "--probe-move", "--json"]);
+    let out = run(
+        &root.path().join("DOCS"),
+        &["whoami", "--probe-move", "--json"],
+    );
     let env = envelope(&out, "whoami");
-    assert_eq!(env["result"]["capabilities"]["move_between_spaces"], "unavailable");
+    assert_eq!(
+        env["result"]["capabilities"]["move_between_spaces"],
+        "unavailable"
+    );
 }
 
 /// `confed clone ~id` does not make a folder named `~id`, which a shell reads
@@ -1452,9 +1852,15 @@ async fn a_web_action_that_wants_a_session_token_gets_one() {
         world.xsrf = Xsrf::TokenOnly;
     }
     let src = "DOCS:Team Handbook/Onboarding.md";
-    let out = run(root.path(), &["instance", "mv", src, "ENG:", "--dry-run", "--json"]);
+    let out = run(
+        root.path(),
+        &["instance", "mv", src, "ENG:", "--dry-run", "--json"],
+    );
     assert_eq!(code(&out), 0, "{}", stderr(&out));
-    let out = run(root.path(), &["instance", "mv", src, "ENG:", "-y", "-m", "move", "--json"]);
+    let out = run(
+        root.path(),
+        &["instance", "mv", src, "ENG:", "-y", "-m", "move", "--json"],
+    );
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     assert_eq!(confluence.world().pages["1002"].space, "ENG");
 }
@@ -1469,27 +1875,56 @@ async fn a_server_whose_web_action_refuses_scripts_still_shows_the_whole_plan() 
         world.xsrf = Xsrf::RefusesAll;
     }
     let src = "DOCS:Team Handbook/Onboarding.md";
-    let out = run(root.path(), &["instance", "mv", src, "ENG:", "--dry-run", "--json"]);
+    let out = run(
+        root.path(),
+        &["instance", "mv", src, "ENG:", "--dry-run", "--json"],
+    );
     assert_eq!(code(&out), 9, "{}", stderr(&out));
     let env = envelope(&out, "instance");
     let result = &env["result"];
-    assert_eq!(result["pages"].as_array().unwrap().len(), 2, "the plan is there: {env}");
+    assert_eq!(
+        result["pages"].as_array().unwrap().len(),
+        2,
+        "the plan is there: {env}"
+    );
     assert!(!result["links"].as_array().unwrap().is_empty());
-    assert!(result["blocked"].as_str().unwrap().contains("XSRF"), "{env}");
+    assert!(
+        result["blocked"].as_str().unwrap().contains("XSRF"),
+        "{env}"
+    );
     let error = &env["errors"][0];
     assert_eq!(error["code"], "UNSUPPORTED");
-    assert!(error["hint"].as_str().unwrap().contains("confed instance pull"));
+    assert!(error["hint"]
+        .as_str()
+        .unwrap()
+        .contains("confed instance pull"));
 
     let out = run(root.path(), &["instance", "mv", src, "ENG:", "--json"]);
     assert_eq!(code(&out), 9, "{}", stderr(&out));
 
-    let out = run(root.path(), &["instance", "mv", "1001", "ENG:", "--dry-run", "--json"]);
+    let out = run(
+        root.path(),
+        &["instance", "mv", "1001", "ENG:", "--dry-run", "--json"],
+    );
     assert_eq!(code(&out), 7, "{}", stderr(&out));
-    let message = envelope(&out, "instance")["errors"][0]["message"].as_str().unwrap().to_string();
-    assert!(message.contains("home page") && message.contains("XSRF"), "{message}");
-    assert!(confluence.world().writes.is_empty(), "{:?}", confluence.world().writes);
+    let message = envelope(&out, "instance")["errors"][0]["message"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        message.contains("home page") && message.contains("XSRF"),
+        "{message}"
+    );
+    assert!(
+        confluence.world().writes.is_empty(),
+        "{:?}",
+        confluence.world().writes
+    );
 
-    let out = run(&root.path().join("DOCS"), &["doctor", "--probe-move", "--json"]);
+    let out = run(
+        &root.path().join("DOCS"),
+        &["doctor", "--probe-move", "--json"],
+    );
     let env = envelope(&out, "doctor");
     let check = env["result"]["checks"]
         .as_array()
@@ -1518,7 +1953,11 @@ async fn nothing_probes_a_page_unless_asked_and_offline_asks_the_server_nothing(
     let checks = env["result"]["instance"]["checks"].as_array().unwrap();
     assert!(!checks.iter().any(|c| c["name"] == "move between spaces"));
     assert!(confluence.world().requests > before);
-    assert_eq!(confluence.world().move_requests, moves_before, "no move request, not even a probe");
+    assert_eq!(
+        confluence.world().move_requests,
+        moves_before,
+        "no move request, not even a probe"
+    );
     let out = run(&docs, &["whoami", "--json"]);
     assert!(envelope(&out, "whoami")["result"]["capabilities"]
         .get("move_between_spaces")
@@ -1527,7 +1966,11 @@ async fn nothing_probes_a_page_unless_asked_and_offline_asks_the_server_nothing(
     let before = confluence.world().requests;
     let out = run(root.path(), &["instance", "doctor", "--offline", "--json"]);
     assert!(code(&out) == 0 || code(&out) == 1, "{}", stderr(&out));
-    assert_eq!(confluence.world().requests, before, "--offline sends nothing, in any space");
+    assert_eq!(
+        confluence.world().requests,
+        before,
+        "--offline sends nothing, in any space"
+    );
 }
 
 /// As for `confed mv`, `--before`/`--after` alone say where to: the page
@@ -1560,10 +2003,19 @@ async fn reordering_happens_on_the_server_or_not_at_all() {
     let (server, confluence) = server().await;
     let root = instance_root(&server);
     let docs = root.path().join("DOCS");
-    let args = ["mv", "Team Handbook/Policies.md", "--before", "Team Handbook/Onboarding.md"];
+    let args = [
+        "mv",
+        "Team Handbook/Policies.md",
+        "--before",
+        "Team Handbook/Onboarding.md",
+    ];
 
     let out = run(&docs, &args);
-    assert_eq!(code(&out), 2, "without --push there is nothing that could carry it");
+    assert_eq!(
+        code(&out),
+        2,
+        "without --push there is nothing that could carry it"
+    );
 
     let mut with_push = args.to_vec();
     with_push.extend(["--push", "--json"]);
@@ -1579,7 +2031,11 @@ async fn reordering_happens_on_the_server_or_not_at_all() {
     confluence.world().no_rest_move = true;
     let out = run(&docs, &with_push);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
-    assert!(confluence.world().writes.iter().any(|w| w == "POST /pages/movepage.action"));
+    assert!(confluence
+        .world()
+        .writes
+        .iter()
+        .any(|w| w == "POST /pages/movepage.action"));
 }
 
 #[tokio::test]
@@ -1595,7 +2051,12 @@ async fn a_space_cloned_into_a_root_without_a_shared_credential_gets_its_own() {
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     assert!(root.path().join("OPS/.session.db").exists());
     let out = run(&root.path().join("OPS"), &["fetch", "--json"]);
-    assert_eq!(code(&out), 0, "the new space works on its own: {}", stderr(&out));
+    assert_eq!(
+        code(&out),
+        0,
+        "the new space works on its own: {}",
+        stderr(&out)
+    );
 }
 
 #[tokio::test]
@@ -1603,9 +2064,15 @@ async fn doctor_says_unreachable_the_way_other_commands_do() {
     let (server, _) = server().await;
     let root = instance_root(&server);
     let elsewhere = ["--base-url", "http://127.0.0.1:9", "--token", "t", "--json"];
-    let out = run(&root.path().join("DOCS"), &[&["doctor"][..], &elsewhere].concat());
+    let out = run(
+        &root.path().join("DOCS"),
+        &[&["doctor"][..], &elsewhere].concat(),
+    );
     assert_eq!(code(&out), 5, "{}", stderr(&out));
-    let out = run(&root.path().join("DOCS"), &[&["status", "--fetch"][..], &elsewhere].concat());
+    let out = run(
+        &root.path().join("DOCS"),
+        &[&["status", "--fetch"][..], &elsewhere].concat(),
+    );
     assert_eq!(code(&out), 5, "{}", stderr(&out));
 }
 
@@ -1629,21 +2096,48 @@ async fn every_page_under_the_home_page_moves_in_one_plan_and_is_verified() {
     let root = instance_root(&server);
     let dst = "ENG:Engineering Home/Runbooks.md";
 
-    let out =
-        run(root.path(), &["instance", "mv", "--children-of", "DOCS:", dst, "--dry-run", "--json"]);
+    let out = run(
+        root.path(),
+        &[
+            "instance",
+            "mv",
+            "--children-of",
+            "DOCS:",
+            dst,
+            "--dry-run",
+            "--json",
+        ],
+    );
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let env = envelope(&out, "instance");
-    assert_eq!(env["result"]["roots"], json!(["1002", "1004"]), "in their order, home page left");
+    assert_eq!(
+        env["result"]["roots"],
+        json!(["1002", "1004"]),
+        "in their order, home page left"
+    );
     assert_eq!(env["result"]["summary"]["pages"], 3);
     assert!(confluence.world().writes.is_empty());
 
     let out = run(
         root.path(),
-        &["instance", "mv", "--children-of", "DOCS:", dst, "-y", "-m", "hand over", "--json"],
+        &[
+            "instance",
+            "mv",
+            "--children-of",
+            "DOCS:",
+            dst,
+            "-y",
+            "-m",
+            "hand over",
+            "--json",
+        ],
     );
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let result = envelope(&out, "instance")["result"].clone();
-    assert!(result["journal_id"].as_str().unwrap().starts_with("mv-"), "one journal entry");
+    assert!(
+        result["journal_id"].as_str().unwrap().starts_with("mv-"),
+        "one journal entry"
+    );
     assert_eq!(
         result["verified"],
         json!({
@@ -1656,7 +2150,11 @@ async fn every_page_under_the_home_page_moves_in_one_plan_and_is_verified() {
         })
     );
     let world = confluence.world();
-    let moves: Vec<&String> = world.writes.iter().filter(|w| w.contains("/move/")).collect();
+    let moves: Vec<&String> = world
+        .writes
+        .iter()
+        .filter(|w| w.contains("/move/"))
+        .collect();
     assert_eq!(
         moves,
         [
@@ -1687,16 +2185,45 @@ async fn several_sources_move_together_and_a_nested_one_is_refused() {
     let (server, confluence) = server().await;
     let root = instance_root(&server);
 
-    let out = run(root.path(), &["instance", "mv", "1004", "1002", "ENG:", "--dry-run", "--json"]);
+    let out = run(
+        root.path(),
+        &[
+            "instance",
+            "mv",
+            "1004",
+            "1002",
+            "ENG:",
+            "--dry-run",
+            "--json",
+        ],
+    );
     assert_eq!(code(&out), 0, "{}", stderr(&out));
-    assert_eq!(envelope(&out, "instance")["result"]["roots"], json!(["1004", "1002"]), "as named");
+    assert_eq!(
+        envelope(&out, "instance")["result"]["roots"],
+        json!(["1004", "1002"]),
+        "as named"
+    );
 
-    let out = run(root.path(), &["instance", "mv", "1002", "1003", "ENG:", "--dry-run", "--json"]);
+    let out = run(
+        root.path(),
+        &[
+            "instance",
+            "mv",
+            "1002",
+            "1003",
+            "ENG:",
+            "--dry-run",
+            "--json",
+        ],
+    );
     assert_eq!(code(&out), 7, "{}", stderr(&out));
     let env = envelope(&out, "instance");
     assert_eq!(env["result"]["blocking"][0]["kind"], "nested_source");
 
-    let out = run(root.path(), &["instance", "mv", "1002", "2002", "OPS:", "--json"]);
+    let out = run(
+        root.path(),
+        &["instance", "mv", "1002", "2002", "OPS:", "--json"],
+    );
     assert_eq!(code(&out), 2, "{}", stderr(&out));
     assert!(confluence.world().writes.is_empty());
 }
@@ -1708,8 +2235,16 @@ async fn a_dry_run_that_cannot_run_still_shows_the_whole_plan_and_what_to_rename
     add_page(&confluence, "2005", "Onboarding", "ENG", "2001");
     let src = "DOCS:Team Handbook/Onboarding.md";
 
-    let out = run(root.path(), &["instance", "mv", src, "ENG:", "--dry-run", "--json"]);
-    assert_eq!(code(&out), 7, "still a failure for scripts: {}", stderr(&out));
+    let out = run(
+        root.path(),
+        &["instance", "mv", src, "ENG:", "--dry-run", "--json"],
+    );
+    assert_eq!(
+        code(&out),
+        7,
+        "still a failure for scripts: {}",
+        stderr(&out)
+    );
     let env = envelope(&out, "instance");
     let result = &env["result"];
     assert_eq!(result["summary"]["pages"], 2, "the plan is there: {result}");
@@ -1718,11 +2253,23 @@ async fn a_dry_run_that_cannot_run_still_shows_the_whole_plan_and_what_to_rename
     assert_eq!(blocker["kind"], "title_taken");
     assert_eq!(blocker["existing_page_id"], "2005");
     assert_eq!(blocker["suggested_title"], "Onboarding (DOCS)");
-    assert!(env["errors"][0]["message"].as_str().unwrap().contains(r#"title "Onboarding""#));
+    assert!(env["errors"][0]["message"]
+        .as_str()
+        .unwrap()
+        .contains(r#"title "Onboarding""#));
 
     let out = run(
         root.path(),
-        &["instance", "mv", src, "ENG:", "--on-conflict", "suffix", "--dry-run", "--json"],
+        &[
+            "instance",
+            "mv",
+            src,
+            "ENG:",
+            "--on-conflict",
+            "suffix",
+            "--dry-run",
+            "--json",
+        ],
     );
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     assert_eq!(
@@ -1747,7 +2294,10 @@ async fn a_destination_given_by_url_and_not_pulled_yet_is_pulled_alone() {
     let dest = format!("{}/spaces/ENG/pages/2003/Platform", server.uri());
     let source = format!("{}/pages/viewpage.action?pageId=1004", server.uri());
 
-    let out = run(root.path(), &["instance", "mv", &source, &dest, "--dry-run", "--json"]);
+    let out = run(
+        root.path(),
+        &["instance", "mv", &source, &dest, "--dry-run", "--json"],
+    );
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let env = envelope(&out, "instance");
     assert_eq!(env["result"]["new_parent_id"], "2003");
@@ -1755,8 +2305,17 @@ async fn a_destination_given_by_url_and_not_pulled_yet_is_pulled_alone() {
         env["result"]["pulled"],
         json!([{ "space": "ENG", "page_id": "2003", "path": "Engineering Home/Platform.md" }])
     );
-    assert!(root.path().join("ENG/Engineering Home/Platform.md").exists());
-    assert!(!root.path().join("ENG/Engineering Home/Unrelated.md").exists(), "only what it needs");
+    assert!(root
+        .path()
+        .join("ENG/Engineering Home/Platform.md")
+        .exists());
+    assert!(
+        !root
+            .path()
+            .join("ENG/Engineering Home/Unrelated.md")
+            .exists(),
+        "only what it needs"
+    );
     assert!(confluence.world().writes.is_empty());
 
     let out = run(
@@ -1790,14 +2349,23 @@ async fn locate_and_tree_name_pages_by_id_url_and_path() {
 
     let out = run(root.path(), &["instance", "locate", "2003", "--json"]);
     assert_eq!(code(&out), 6, "{}", stderr(&out));
-    let out = run(root.path(), &["instance", "locate", "2003", "--remote", "--json"]);
+    let out = run(
+        root.path(),
+        &["instance", "locate", "2003", "--remote", "--json"],
+    );
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let env = envelope(&out, "instance");
     let page = &env["result"]["pages"][0];
-    assert_eq!((page["space"].clone(), page["local"].clone()), (json!("ENG"), json!(false)));
+    assert_eq!(
+        (page["space"].clone(), page["local"].clone()),
+        (json!("ENG"), json!(false))
+    );
     assert_eq!(page["remote_version"], 1);
 
-    let out = run(root.path(), &["instance", "tree", "1001", "--depth", "1", "--json"]);
+    let out = run(
+        root.path(),
+        &["instance", "tree", "1001", "--depth", "1", "--json"],
+    );
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let env = envelope(&out, "instance");
     let ids: Vec<&str> = env["result"]["pages"]
@@ -1806,9 +2374,16 @@ async fn locate_and_tree_name_pages_by_id_url_and_path() {
         .iter()
         .map(|p| p["page_id"].as_str().unwrap())
         .collect();
-    assert_eq!(ids, ["1002", "1004"], "children only, not the files beside them");
+    assert_eq!(
+        ids,
+        ["1002", "1004"],
+        "children only, not the files beside them"
+    );
 
-    let out = run(root.path(), &["instance", "tree", "ENG:", "--remote", "--json"]);
+    let out = run(
+        root.path(),
+        &["instance", "tree", "ENG:", "--remote", "--json"],
+    );
     let env = envelope(&out, "instance");
     let platform = env["result"]["pages"]
         .as_array()
@@ -1817,11 +2392,20 @@ async fn locate_and_tree_name_pages_by_id_url_and_path() {
         .find(|p| p["page_id"] == "2003")
         .cloned()
         .unwrap();
-    assert_eq!((platform["local"].clone(), platform["depth"].clone()), (json!(false), json!(1)));
+    assert_eq!(
+        (platform["local"].clone(), platform["depth"].clone()),
+        (json!(false), json!(1))
+    );
 
-    let out = run(&root.path().join("DOCS"), &["tree", "Team Handbook/Onboarding.md", "--json"]);
+    let out = run(
+        &root.path().join("DOCS"),
+        &["tree", "Team Handbook/Onboarding.md", "--json"],
+    );
     assert_eq!(code(&out), 0, "{}", stderr(&out));
-    assert_eq!(envelope(&out, "tree")["result"]["pages"][0]["page_id"], "1003");
+    assert_eq!(
+        envelope(&out, "tree")["result"]["pages"][0]["page_id"],
+        "1003"
+    );
 }
 
 #[tokio::test]
@@ -1836,24 +2420,47 @@ async fn status_summarizes_and_select_prints_just_what_is_asked() {
     assert_eq!(docs["counts_by_state"], json!({ "unchanged": 4 }));
     assert!(docs.get("pages").is_none());
 
-    let out =
-        run(root.path(), &["instance", "status", "--summary", "--select", "spaces.*.result.clean"]);
+    let out = run(
+        root.path(),
+        &[
+            "instance",
+            "status",
+            "--summary",
+            "--select",
+            "spaces.*.result.clean",
+        ],
+    );
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let selected: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(selected, json!([true, true]));
 
     let select = |path: &str| -> Value {
-        let out = run(root.path(), &["instance", "status", "--summary", "--select", path]);
+        let out = run(
+            root.path(),
+            &["instance", "status", "--summary", "--select", path],
+        );
         assert_eq!(code(&out), 0, "{path}: {}", stderr(&out));
         serde_json::from_slice(&out.stdout).unwrap()
     };
     assert_eq!(select("spaces[space_key=ENG].dir"), json!(["ENG"]));
-    assert_eq!(select("spaces.0.result.counts_by_state.*"), json!({ "unchanged": 4 }));
+    assert_eq!(
+        select("spaces.0.result.counts_by_state.*"),
+        json!({ "unchanged": 4 })
+    );
 
-    let out = run(root.path(), &["instance", "status", "--select", "spaces[space_key=ENG"]);
+    let out = run(
+        root.path(),
+        &["instance", "status", "--select", "spaces[space_key=ENG"],
+    );
     assert_eq!(code(&out), 2, "{}", stderr(&out));
     let env = envelope(&out, "instance");
-    assert!(env["errors"][0]["message"].as_str().unwrap().contains("--select"), "{env}");
+    assert!(
+        env["errors"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("--select"),
+        "{env}"
+    );
 }
 
 #[tokio::test]
@@ -1864,7 +2471,11 @@ async fn old_agent_docs_are_named_by_every_instance_command() {
         let path = root.path().join(file);
         let text = std::fs::read_to_string(&path).unwrap();
         let (_, rest) = text.split_once('\n').unwrap();
-        std::fs::write(&path, format!("<!-- confed:agent-docs version=0.0.1 -->\n{rest}")).unwrap();
+        std::fs::write(
+            &path,
+            format!("<!-- confed:agent-docs version=0.0.1 -->\n{rest}"),
+        )
+        .unwrap();
     }
     let out = run(root.path(), &["instance", "status", "--json"]);
     let env = envelope(&out, "instance");
@@ -1881,27 +2492,42 @@ async fn old_agent_docs_are_named_by_every_instance_command() {
         "{warning}"
     );
 
-    let out = run(root.path(), &["instance", "doctor", "--fix", "--offline", "--json"]);
+    let out = run(
+        root.path(),
+        &["instance", "doctor", "--fix", "--offline", "--json"],
+    );
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let out = run(root.path(), &["instance", "status", "--json"]);
-    assert!(envelope(&out, "instance")["warnings"].as_array().unwrap().is_empty());
+    assert!(envelope(&out, "instance")["warnings"]
+        .as_array()
+        .unwrap()
+        .is_empty());
 }
 
 #[tokio::test]
 async fn progress_can_be_read_as_json_lines_and_a_closed_pipe_is_no_panic() {
     let (server, _) = server().await;
     let root = instance_root(&server);
-    let out = run(root.path(), &["instance", "pull", "--progress", "jsonl", "--json"]);
+    let out = run(
+        root.path(),
+        &["instance", "pull", "--progress", "jsonl", "--json"],
+    );
     assert_eq!(code(&out), 0, "{}", stderr(&out));
-    let events: Vec<Value> =
-        stderr(&out).lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let events: Vec<Value> = stderr(&out)
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
     assert!(
-        events.iter().any(|e| e["event"] == "stage_done" && e["stage"] == "Listing pages"),
+        events
+            .iter()
+            .any(|e| e["event"] == "stage_done" && e["stage"] == "Listing pages"),
         "{events:?}"
     );
     assert!(events.iter().all(|e| e["elapsed_ms"].is_u64()));
 
-    let mut child = confed(root.path(), &["instance", "status", "--json"]).spawn().unwrap();
+    let mut child = confed(root.path(), &["instance", "status", "--json"])
+        .spawn()
+        .unwrap();
     drop(child.stdout.take());
     let out = child.wait_with_output().unwrap();
     assert!(!stderr(&out).contains("panicked"), "{}", stderr(&out));
@@ -1951,21 +2577,38 @@ async fn a_new_space_is_created_cloned_registered_and_listed_after_a_dry_run() {
     let root = instance_root(&server);
     let writes = confluence.world().writes.len();
 
-    let create =
-        ["instance", "create", "NOTES", "--name", "Заметки", "--description", "Shared notes"];
-    let out = run(root.path(), &[&create[..], &["--dry-run", "--json"]].concat());
+    let create = [
+        "instance",
+        "create",
+        "NOTES",
+        "--name",
+        "Заметки",
+        "--description",
+        "Shared notes",
+    ];
+    let out = run(
+        root.path(),
+        &[&create[..], &["--dry-run", "--json"]].concat(),
+    );
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let env = envelope(&out, "instance");
     let result = &env["result"];
     assert_eq!(result["action"], "create");
     assert_eq!(result["dry_run"], true);
     assert_eq!(result["checks"]["key_free"], true);
-    assert_eq!(result["checks"]["may_create"], true, "the probe tells a key refusal from a 403");
+    assert_eq!(
+        result["checks"]["may_create"], true,
+        "the probe tells a key refusal from a 403"
+    );
     assert_eq!(result["dir"], "NOTES");
     assert_eq!(result["planned"].as_array().unwrap().len(), 3);
     assert!(!root.path().join("NOTES").exists());
     assert!(confluence.world().created.is_empty());
-    assert_eq!(confluence.world().writes.len(), writes, "a dry run writes nothing");
+    assert_eq!(
+        confluence.world().writes.len(),
+        writes,
+        "a dry run writes nothing"
+    );
 
     let out = run(root.path(), &[&create[..], &["-y", "--json"]].concat());
     assert_eq!(code(&out), 0, "{}", stderr(&out));
@@ -1974,15 +2617,24 @@ async fn a_new_space_is_created_cloned_registered_and_listed_after_a_dry_run() {
     assert_eq!(result["space"]["key"], "NOTES");
     assert_eq!(result["space"]["id"], "600");
     assert_eq!(result["space"]["name"], "Заметки");
-    assert_eq!(result["space"]["home_page_id"], "9001", "read back: the create answer omits it");
-    assert_eq!(result["space"]["url"], format!("{}/display/NOTES", server.uri()));
+    assert_eq!(
+        result["space"]["home_page_id"], "9001",
+        "read back: the create answer omits it"
+    );
+    assert_eq!(
+        result["space"]["url"],
+        format!("{}/display/NOTES", server.uri())
+    );
     assert_eq!(result["cloned"], json!({ "dir": "NOTES", "pages": 1 }));
     assert_eq!(confluence.world().created, [("NOTES".to_string(), false)]);
     assert!(root.path().join("NOTES/Заметки Home.md").exists());
     assert!(read(root.path(), "CLAUDE.md").contains("| `NOTES` | `NOTES/` |"));
     assert!(read(root.path(), "NOTES/CLAUDE.md").contains("**NOTES**"));
 
-    let out = run(root.path(), &["instance", "status", "--space", "NOTES", "--json"]);
+    let out = run(
+        root.path(),
+        &["instance", "status", "--space", "NOTES", "--json"],
+    );
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let env = envelope(&out, "instance");
     let notes = &env["result"]["spaces"][0];
@@ -1991,7 +2643,16 @@ async fn a_new_space_is_created_cloned_registered_and_listed_after_a_dry_run() {
 
     let out = run(
         root.path(),
-        &["instance", "create", "PRIV", "--name", "Private", "--private", "--no-clone", "--json"],
+        &[
+            "instance",
+            "create",
+            "PRIV",
+            "--name",
+            "Private",
+            "--private",
+            "--no-clone",
+            "--json",
+        ],
     );
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let env = envelope(&out, "instance");
@@ -2007,45 +2668,106 @@ async fn a_taken_key_and_a_missing_permission_are_exit_7_each_with_its_kind() {
     let root = instance_root(&server);
     {
         let mut world = confluence.world();
-        world.spaces.insert("OLD".into(), (504, "Old Notes".into(), None));
+        world
+            .spaces
+            .insert("OLD".into(), (504, "Old Notes".into(), None));
         world.archived.push("OLD".into());
     }
     let writes = confluence.world().writes.len();
 
-    for (key, taken_by) in [("OLD", "archived space"), ("DOCS", "space"), (PERSONAL, "personal")] {
-        let out =
-            run(root.path(), &["instance", "create", key, "--name", "X", "--dry-run", "--json"]);
+    for (key, taken_by) in [
+        ("OLD", "archived space"),
+        ("DOCS", "space"),
+        (PERSONAL, "personal"),
+    ] {
+        let out = run(
+            root.path(),
+            &[
+                "instance",
+                "create",
+                key,
+                "--name",
+                "X",
+                "--dry-run",
+                "--json",
+            ],
+        );
         assert_eq!(code(&out), 7, "{key}: {}", stderr(&out));
         let env = envelope(&out, "instance");
         assert_eq!(kinds(&env), ["key_taken"], "{key}");
         assert_eq!(env["errors"][0]["code"], "STATE");
-        assert!(env["errors"][0]["message"].as_str().unwrap().contains(taken_by), "{env}");
-        assert_eq!(env["result"]["checks"]["key_free"], false, "the plan is still shown");
+        assert!(
+            env["errors"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains(taken_by),
+            "{env}"
+        );
+        assert_eq!(
+            env["result"]["checks"]["key_free"], false,
+            "the plan is still shown"
+        );
     }
 
     confluence.world().no_create_permission = true;
-    let out =
-        run(root.path(), &["instance", "create", "NEW", "--name", "X", "--dry-run", "--json"]);
+    let out = run(
+        root.path(),
+        &[
+            "instance",
+            "create",
+            "NEW",
+            "--name",
+            "X",
+            "--dry-run",
+            "--json",
+        ],
+    );
     assert_eq!(code(&out), 7, "{}", stderr(&out));
     let env = envelope(&out, "instance");
     assert_eq!(kinds(&env), ["no_permission"]);
     assert_eq!(env["result"]["checks"]["may_create"], false);
 
-    let out =
-        run(root.path(), &["instance", "create", "OLD", "--name", "X", "--dry-run", "--json"]);
+    let out = run(
+        root.path(),
+        &[
+            "instance",
+            "create",
+            "OLD",
+            "--name",
+            "X",
+            "--dry-run",
+            "--json",
+        ],
+    );
     assert_eq!(code(&out), 7);
-    assert_eq!(kinds(&envelope(&out, "instance")), ["key_taken", "no_permission"]);
-    assert_eq!(confluence.world().writes.len(), writes, "dry runs write nothing");
+    assert_eq!(
+        kinds(&envelope(&out, "instance")),
+        ["key_taken", "no_permission"]
+    );
+    assert_eq!(
+        confluence.world().writes.len(),
+        writes,
+        "dry runs write nothing"
+    );
 
-    let out = run(root.path(), &["instance", "create", "NEW", "--name", "X", "-y", "--json"]);
+    let out = run(
+        root.path(),
+        &["instance", "create", "NEW", "--name", "X", "-y", "--json"],
+    );
     assert_eq!(code(&out), 7, "{}", stderr(&out));
     let env = envelope(&out, "instance");
     assert_eq!(kinds(&env), ["no_permission"]);
-    assert!(env["errors"][0]["message"].as_str().unwrap().contains("Create Space"));
+    assert!(env["errors"][0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("Create Space"));
     assert!(!root.path().join("NEW").exists());
 
     confluence.world().no_create_permission = false;
-    let out = run(root.path(), &["instance", "create", "OLD", "--name", "X", "-y", "--json"]);
+    let out = run(
+        root.path(),
+        &["instance", "create", "OLD", "--name", "X", "-y", "--json"],
+    );
     assert_eq!(code(&out), 7);
     assert_eq!(kinds(&envelope(&out, "instance")), ["key_taken"]);
     assert!(confluence.world().created.is_empty());
@@ -2059,23 +2781,43 @@ async fn a_bad_key_or_a_missing_name_is_exit_2_before_the_server_is_asked() {
 
     for (args, kind, says) in [
         (&["NO-TES", "--name", "X"][..], "invalid_key", "A-Z"),
-        (&["notes", "--name", "X"], "invalid_key", "did you mean NOTES"),
+        (
+            &["notes", "--name", "X"],
+            "invalid_key",
+            "did you mean NOTES",
+        ),
         (&["NOTES"], "name_required", "--name"),
         (&["NOTES", "--name", " "], "name_required", "--name"),
     ] {
-        let out = run(root.path(), &[&["instance", "create"][..], args, &["--json"]].concat());
+        let out = run(
+            root.path(),
+            &[&["instance", "create"][..], args, &["--json"]].concat(),
+        );
         assert_eq!(code(&out), 2, "{args:?}: {}", stderr(&out));
         let env = envelope(&out, "instance");
         assert_eq!(kinds(&env), [kind], "{args:?}");
         assert_eq!(env["errors"][0]["code"], "USAGE");
-        let text = format!("{} {}", env["errors"][0]["message"], env["errors"][0]["hint"]);
+        let text = format!(
+            "{} {}",
+            env["errors"][0]["message"], env["errors"][0]["hint"]
+        );
         assert!(text.contains(says), "{args:?}: {text}");
     }
     let long = "A".repeat(256);
-    let out = run(root.path(), &["instance", "create", &long, "--name", "X", "--json"]);
+    let out = run(
+        root.path(),
+        &["instance", "create", &long, "--name", "X", "--json"],
+    );
     assert_eq!(code(&out), 2);
-    assert!(envelope(&out, "instance")["errors"][0]["message"].as_str().unwrap().contains("255"));
-    assert_eq!(confluence.world().requests, requests, "nothing was asked of the server");
+    assert!(envelope(&out, "instance")["errors"][0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("255"));
+    assert_eq!(
+        confluence.world().requests,
+        requests,
+        "nothing was asked of the server"
+    );
 }
 
 #[tokio::test]
@@ -2084,18 +2826,41 @@ async fn a_clone_that_fails_after_the_create_says_so_and_instance_clone_finishes
     let root = instance_root(&server);
     confluence.world().locked_out.push("NOTES".into());
 
-    let out = run(root.path(), &["instance", "create", "NOTES", "--name", "Notes", "-y", "--json"]);
+    let out = run(
+        root.path(),
+        &[
+            "instance", "create", "NOTES", "--name", "Notes", "-y", "--json",
+        ],
+    );
     assert_eq!(code(&out), 8, "{}", stderr(&out));
     let env = envelope(&out, "instance");
     assert_eq!(kinds(&env), ["clone_failed"]);
-    assert_eq!(env["result"]["space"]["key"], "NOTES", "the space is reported");
+    assert_eq!(
+        env["result"]["space"]["key"], "NOTES",
+        "the space is reported"
+    );
     assert_eq!(env["result"]["cloned"], Value::Null);
     let error = &env["errors"][0];
-    assert!(error["message"].as_str().unwrap().contains("was created on the server"), "{error}");
-    assert!(error["hint"].as_str().unwrap().contains("confed instance clone NOTES"), "{error}");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("was created on the server"),
+        "{error}"
+    );
+    assert!(
+        error["hint"]
+            .as_str()
+            .unwrap()
+            .contains("confed instance clone NOTES"),
+        "{error}"
+    );
     assert_eq!(confluence.world().created.len(), 1);
 
-    let out = run(root.path(), &["instance", "create", "NOTES", "--name", "Notes", "--json"]);
+    let out = run(
+        root.path(),
+        &["instance", "create", "NOTES", "--name", "Notes", "--json"],
+    );
     assert_eq!(code(&out), 7);
 
     confluence.world().locked_out.clear();
@@ -2105,7 +2870,10 @@ async fn a_clone_that_fails_after_the_create_says_so_and_instance_clone_finishes
     assert_eq!(env["result"]["spaces"][0]["status"], "cloned", "{env}");
     assert_eq!(env["result"]["spaces"][0]["pages"], 1);
     assert!(root.path().join("NOTES/Notes Home.md").exists());
-    let out = run(root.path(), &["instance", "status", "--space", "NOTES", "--json"]);
+    let out = run(
+        root.path(),
+        &["instance", "status", "--space", "NOTES", "--json"],
+    );
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     assert_eq!(confluence.world().created.len(), 1, "never created twice");
 }
@@ -2114,28 +2882,48 @@ async fn a_clone_that_fails_after_the_create_says_so_and_instance_clone_finishes
 async fn space_create_only_creates_the_space() {
     let (server, confluence) = server().await;
     let dir = tempfile::tempdir().unwrap();
-    let flags = ["--base-url", &server.uri(), "--flavor", "dc", "--token", TOKEN, "--json"];
+    let flags = [
+        "--base-url",
+        &server.uri(),
+        "--flavor",
+        "dc",
+        "--token",
+        TOKEN,
+        "--json",
+    ];
 
     let out = run(
         dir.path(),
-        &[&["space", "create", "SOLO", "--name", "Solo", "--dry-run"][..], &flags].concat(),
+        &[
+            &["space", "create", "SOLO", "--name", "Solo", "--dry-run"][..],
+            &flags,
+        ]
+        .concat(),
     );
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let env = envelope(&out, "space");
     assert_eq!(env["result"]["dry_run"], true);
     assert!(confluence.world().created.is_empty());
 
-    let out =
-        run(dir.path(), &[&["space", "create", "SOLO", "--name", "Solo"][..], &flags].concat());
+    let out = run(
+        dir.path(),
+        &[&["space", "create", "SOLO", "--name", "Solo"][..], &flags].concat(),
+    );
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let env = envelope(&out, "space");
     assert_eq!(env["result"]["action"], "create");
     assert_eq!(env["result"]["space"]["key"], "SOLO");
     assert_eq!(env["result"]["space"]["home_page_id"], "9001");
-    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "no workspace is made");
+    assert_eq!(
+        std::fs::read_dir(dir.path()).unwrap().count(),
+        0,
+        "no workspace is made"
+    );
 
-    let out =
-        run(dir.path(), &[&["space", "create", "SOLO", "--name", "Solo"][..], &flags].concat());
+    let out = run(
+        dir.path(),
+        &[&["space", "create", "SOLO", "--name", "Solo"][..], &flags].concat(),
+    );
     assert_eq!(code(&out), 7);
     assert_eq!(kinds(&envelope(&out, "space")), ["key_taken"]);
 }
@@ -2145,7 +2933,10 @@ async fn admin_runs_at_the_root_with_the_shared_credential() {
     let (server, _) = server().await;
     let root = instance_root(&server);
 
-    let out = run(root.path(), &["admin", "group", "members", "docs-team", "--json"]);
+    let out = run(
+        root.path(),
+        &["admin", "group", "members", "docs-team", "--json"],
+    );
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let value = envelope(&out, "admin");
     assert_eq!(value["result"]["members"].as_array().unwrap().len(), 2);
@@ -2160,9 +2951,18 @@ async fn admin_at_a_root_without_a_shared_credential_uses_a_workspaces_own() {
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     assert!(!root.path().join(".confed-instance-session.db").exists());
 
-    let out = run(root.path(), &["admin", "group", "members", "docs-team", "--json"]);
+    let out = run(
+        root.path(),
+        &["admin", "group", "members", "docs-team", "--json"],
+    );
     assert_eq!(code(&out), 0, "{}", stderr(&out));
-    assert_eq!(envelope(&out, "admin")["result"]["members"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        envelope(&out, "admin")["result"]["members"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
 }
 
 #[tokio::test]
@@ -2178,31 +2978,74 @@ async fn perms_at_the_root_take_the_space_as_a_flag_or_a_target_and_say_when_non
         assert_eq!(code(&out), 0, "{args:?}: {}", stderr(&out));
         let value = envelope(&out, "admin");
         assert_eq!(value["result"]["space"], "DOCS", "{args:?}");
-        assert_eq!(value["result"]["permissions"].as_array().unwrap().len(), 6, "{args:?}");
+        assert_eq!(
+            value["result"]["permissions"].as_array().unwrap().len(),
+            6,
+            "{args:?}"
+        );
     }
 
     let out = run(root.path(), &["admin", "perms", "list", "OPS:", "--json"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
-    assert_eq!(envelope(&out, "admin")["result"]["permissions"].as_array().unwrap().len(), 1);
-    let out = run(root.path(), &["admin", "perms", "list", "NOSUCH:", "--json"]);
+    assert_eq!(
+        envelope(&out, "admin")["result"]["permissions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let out = run(
+        root.path(),
+        &["admin", "perms", "list", "NOSUCH:", "--json"],
+    );
     assert_eq!(code(&out), 6, "{}", stderr(&out));
 
     let before = server.received_requests().await.unwrap().len();
     for args in [
         &["admin", "perms", "list", "--json"][..],
-        &["admin", "perms", "grant", "group:docs-team", "--op", "space:read", "--json"],
+        &[
+            "admin",
+            "perms",
+            "grant",
+            "group:docs-team",
+            "--op",
+            "space:read",
+            "--json",
+        ],
     ] {
         let out = run(root.path(), args);
         assert_eq!(code(&out), 2, "{args:?}: {}", stderr(&out));
         let value = envelope(&out, "admin");
         assert_eq!(value["errors"][0]["kind"], "space_required", "{args:?}");
-        assert!(value["errors"][0]["hint"].as_str().unwrap().contains("DOCS, ENG"), "{value}");
+        assert!(
+            value["errors"][0]["hint"]
+                .as_str()
+                .unwrap()
+                .contains("DOCS, ENG"),
+            "{value}"
+        );
     }
     assert_eq!(server.received_requests().await.unwrap().len(), before);
 
     for args in [
-        &["admin", "perms", "grant", "group:docs-readers", "ENG:", "--op", "space:read"][..],
-        &["admin", "perms", "grant", "ENG:", "group:docs-readers", "--op", "comment:create"],
+        &[
+            "admin",
+            "perms",
+            "grant",
+            "group:docs-readers",
+            "ENG:",
+            "--op",
+            "space:read",
+        ][..],
+        &[
+            "admin",
+            "perms",
+            "grant",
+            "ENG:",
+            "group:docs-readers",
+            "--op",
+            "comment:create",
+        ],
     ] {
         let out = run(root.path(), &[args, &["--json"]].concat());
         assert_eq!(code(&out), 0, "{args:?}: {}", stderr(&out));
@@ -2220,7 +3063,14 @@ async fn listings_are_narrowed_by_the_command_not_by_a_script() {
         envelope(&out, "admin")["result"].clone()
     };
 
-    let team = result(&["admin", "perms", "list", "DOCS:", "--subject", "group:docs-team"]);
+    let team = result(&[
+        "admin",
+        "perms",
+        "list",
+        "DOCS:",
+        "--subject",
+        "group:docs-team",
+    ]);
     assert_eq!(team["subject"], "group:docs-team");
     let operations: Vec<&str> = team["permissions"]
         .as_array()
@@ -2234,8 +3084,19 @@ async fn listings_are_narrowed_by_the_command_not_by_a_script() {
     let compact = result(&["admin", "perms", "list", "DOCS:", "--compact"]);
     assert!(compact.get("permissions").is_none(), "{compact}");
     let subjects = compact["subjects"].as_array().unwrap();
-    let named: Vec<&str> = subjects.iter().map(|s| s["subject"].as_str().unwrap()).collect();
-    assert_eq!(named, ["group:confluence-users", "group:docs-team", "user:alice.ng", "anonymous"]);
+    let named: Vec<&str> = subjects
+        .iter()
+        .map(|s| s["subject"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        named,
+        [
+            "group:confluence-users",
+            "group:docs-team",
+            "user:alice.ng",
+            "anonymous"
+        ]
+    );
     assert_eq!(
         subjects[1],
         json!({ "subject": "group:docs-team", "type": "group", "id": "docs-team",
@@ -2245,11 +3106,28 @@ async fn listings_are_narrowed_by_the_command_not_by_a_script() {
     assert_eq!(subjects[2]["name"], "Alice Ng");
     assert_eq!(subjects[2]["id"], "ff80a1");
 
-    let alice =
-        result(&["admin", "perms", "list", "DOCS:", "--subject", "user:alice.ng", "--compact"]);
+    let alice = result(&[
+        "admin",
+        "perms",
+        "list",
+        "DOCS:",
+        "--subject",
+        "user:alice.ng",
+        "--compact",
+    ]);
     assert_eq!(alice["subjects"].as_array().unwrap().len(), 1);
-    assert_eq!(alice["subjects"][0]["operations"], json!(["space:administer"]));
-    let nobody = result(&["admin", "perms", "list", "DOCS:", "--subject", "group:docs-readers"]);
+    assert_eq!(
+        alice["subjects"][0]["operations"],
+        json!(["space:administer"])
+    );
+    let nobody = result(&[
+        "admin",
+        "perms",
+        "list",
+        "DOCS:",
+        "--subject",
+        "group:docs-readers",
+    ]);
     assert_eq!(nobody["permissions"], json!([]));
 
     let out = run(
@@ -2265,12 +3143,18 @@ async fn listings_are_narrowed_by_the_command_not_by_a_script() {
     );
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let selected: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(selected, json!(["space:read", "page:create", "comment:create"]));
+    assert_eq!(
+        selected,
+        json!(["space:read", "page:create", "comment:create"])
+    );
 
     let out = run(root.path(), &["admin", "perms", "list", "DOCS:"]);
     let human = String::from_utf8_lossy(&out.stdout).into_owned();
     assert!(human.contains("user:alice.ng (Alice Ng)"), "{human}");
-    assert!(human.contains("space:read page:create comment:create"), "{human}");
+    assert!(
+        human.contains("space:read page:create comment:create"),
+        "{human}"
+    );
 
     let groups = result(&["admin", "group", "list", "--match", "DOCS"]);
     assert_eq!(
@@ -2286,9 +3170,15 @@ async fn spaces_narrows_to_the_spaces_named_without_listing_the_site() {
     let (server, _) = server().await;
     let root = instance_root(&server);
     let rows = |args: &[&str]| -> Vec<Value> {
-        let out = run(root.path(), &[&["instance", "spaces", "--json"], args].concat());
+        let out = run(
+            root.path(),
+            &[&["instance", "spaces", "--json"], args].concat(),
+        );
         assert_eq!(code(&out), 0, "{args:?}: {}", stderr(&out));
-        envelope(&out, "instance")["result"]["spaces"].as_array().unwrap().clone()
+        envelope(&out, "instance")["result"]["spaces"]
+            .as_array()
+            .unwrap()
+            .clone()
     };
 
     let before = server.received_requests().await.unwrap().len();
@@ -2304,7 +3194,11 @@ async fn spaces_narrows_to_the_spaces_named_without_listing_the_site() {
         .iter()
         .map(|r| r.url.path().to_string())
         .collect();
-    assert_eq!(asked, ["/rest/api/space/OPS"], "one space is asked for by its key");
+    assert_eq!(
+        asked,
+        ["/rest/api/space/OPS"],
+        "one space is asked for by its key"
+    );
 
     let docs = rows(&["--remote", "--space", "DOCS"]);
     assert_eq!(docs.len(), 1);
@@ -2316,15 +3210,26 @@ async fn spaces_narrows_to_the_spaces_named_without_listing_the_site() {
     assert_eq!(rows(&["--remote", "--space", "DOCS,OPS"]).len(), 2);
 
     for args in [&["--remote", "--space", "NOSUCH"][..], &["--space", "OPS"]] {
-        let out = run(root.path(), &[&["instance", "spaces", "--json"], args].concat());
+        let out = run(
+            root.path(),
+            &[&["instance", "spaces", "--json"], args].concat(),
+        );
         assert_eq!(code(&out), 6, "{args:?}: {}", stderr(&out));
-        assert_eq!(envelope(&out, "instance")["errors"][0]["kind"], "unknown_space");
+        assert_eq!(
+            envelope(&out, "instance")["errors"][0]["kind"],
+            "unknown_space"
+        );
     }
 }
 
 /// The usernames in a `members` list.
 fn usernames(members: &Value) -> Vec<&str> {
-    members.as_array().unwrap().iter().map(|m| m["username"].as_str().unwrap()).collect()
+    members
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["username"].as_str().unwrap())
+        .collect()
 }
 
 #[tokio::test]
@@ -2339,19 +3244,45 @@ async fn a_change_reports_what_it_came_to() {
     };
 
     let readers = "group:docs-readers";
-    let granted =
-        result(&["perms", "grant", readers, "DOCS:", "--op", "space:read,comment:create"]);
-    assert_eq!(granted["operations"], json!(["space:read", "comment:create"]));
+    let granted = result(&[
+        "perms",
+        "grant",
+        readers,
+        "DOCS:",
+        "--op",
+        "space:read,comment:create",
+    ]);
+    assert_eq!(
+        granted["operations"],
+        json!(["space:read", "comment:create"])
+    );
     assert_eq!(granted["held"], json!(["space:read", "comment:create"]));
     let granted = result(&["perms", "grant", readers, "DOCS:", "--op", "page:create"]);
     assert_eq!(granted["operations"], json!(["page:create"]));
-    assert_eq!(granted["held"], json!(["space:read", "comment:create", "page:create"]));
+    assert_eq!(
+        granted["held"],
+        json!(["space:read", "comment:create", "page:create"])
+    );
     let revoked = result(&["perms", "revoke", readers, "DOCS:", "--op", "space:read"]);
     assert_eq!(revoked["held"], json!(["comment:create", "page:create"]));
-    let alice = result(&["perms", "grant", "user:alice.ng", "DOCS:", "--op", "page:delete"]);
+    let alice = result(&[
+        "perms",
+        "grant",
+        "user:alice.ng",
+        "DOCS:",
+        "--op",
+        "page:delete",
+    ]);
     assert_eq!(alice["held"], json!(["space:administer", "page:delete"]));
 
-    let out = admin(&["group", "add", "docs-readers", "alice.ng", "carol", "nobody"]);
+    let out = admin(&[
+        "group",
+        "add",
+        "docs-readers",
+        "alice.ng",
+        "carol",
+        "nobody",
+    ]);
     assert_eq!(code(&out), 8, "{}", stderr(&out));
     let env = envelope(&out, "admin");
     assert_eq!(env["result"]["users"], json!(["alice.ng"]));
@@ -2386,17 +3317,31 @@ async fn a_change_reports_what_it_came_to() {
 async fn a_group_is_created_with_the_members_of_another() {
     let (server, confluence) = server().await;
     let root = instance_root(&server);
-    let admin =
-        |args: &[&str]| run(root.path(), &[&["admin", "group"], args, &["--json"]].concat());
+    let admin = |args: &[&str]| {
+        run(
+            root.path(),
+            &[&["admin", "group"], args, &["--json"]].concat(),
+        )
+    };
 
-    let out = admin(&["create", "notes-team", "--members-from", "docs-team", "--dry-run"]);
+    let out = admin(&[
+        "create",
+        "notes-team",
+        "--members-from",
+        "docs-team",
+        "--dry-run",
+    ]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let plan = envelope(&out, "admin")["result"].clone();
     assert_eq!(plan["dry_run"], true);
     assert_eq!(plan["users"], json!(["alice.ng", "bob.lee"]));
     assert_eq!(plan["planned"].as_array().unwrap().len(), 3, "{plan}");
     assert!(!confluence.world().groups.contains_key("notes-team"));
-    assert!(confluence.world().writes.is_empty(), "{:?}", confluence.world().writes);
+    assert!(
+        confluence.world().writes.is_empty(),
+        "{:?}",
+        confluence.world().writes
+    );
 
     let out = admin(&["create", "notes-team", "--members-from", "docs-team"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
@@ -2405,25 +3350,43 @@ async fn a_group_is_created_with_the_members_of_another() {
     assert_eq!(made["group"]["name"], "notes-team");
     assert_eq!(made["members_from"], "docs-team");
     assert_eq!(made["users"], json!(["alice.ng", "bob.lee"]));
-    assert_eq!(usernames(&made["members"]), ["alice.ng", "bob.lee"], "read back from the server");
-    assert_eq!(confluence.world().groups["notes-team"], ["alice.ng", "bob.lee"]);
+    assert_eq!(
+        usernames(&made["members"]),
+        ["alice.ng", "bob.lee"],
+        "read back from the server"
+    );
+    assert_eq!(
+        confluence.world().groups["notes-team"],
+        ["alice.ng", "bob.lee"]
+    );
 
     let out = admin(&["create", "other-team", "--members-from", "nosuch"]);
     assert_eq!(code(&out), 6, "{}", stderr(&out));
     assert!(!confluence.world().groups.contains_key("other-team"));
     for dry in [&[][..], &["--dry-run"]] {
-        let out =
-            admin(&[&["create", "notes-team", "--members-from", "docs-readers"], dry].concat());
+        let out = admin(
+            &[
+                &["create", "notes-team", "--members-from", "docs-readers"],
+                dry,
+            ]
+            .concat(),
+        );
         assert_eq!(code(&out), 4, "{dry:?}: {}", stderr(&out));
         let env = envelope(&out, "admin");
         assert_eq!(kinds(&env), ["group_exists"]);
-        assert!(env["errors"][0]["hint"].as_str().unwrap().contains("group add notes-team"));
+        assert!(env["errors"][0]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("group add notes-team"));
     }
     let out = admin(&["add", "notes-team", "--members-from", "docs-readers"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let added = envelope(&out, "admin")["result"].clone();
     assert_eq!(added["users"], json!(["carol"]));
-    assert_eq!(usernames(&added["members"]), ["alice.ng", "bob.lee", "carol"]);
+    assert_eq!(
+        usernames(&added["members"]),
+        ["alice.ng", "bob.lee", "carol"]
+    );
 
     let out = admin(&["add", "notes-team", "--members-from", "docs-team"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
@@ -2436,8 +3399,12 @@ async fn a_group_is_created_with_the_members_of_another() {
 async fn one_subjects_permissions_are_copied_to_another_space_and_read_back() {
     let (server, confluence) = server().await;
     let root = instance_root(&server);
-    let copy =
-        |args: &[&str]| run(root.path(), &[&["admin", "perms", "copy", "--json"], args].concat());
+    let copy = |args: &[&str]| {
+        run(
+            root.path(),
+            &[&["admin", "perms", "copy", "--json"], args].concat(),
+        )
+    };
     let team = ["space:read", "page:create", "comment:create"];
     let renamed = [
         "--from",
@@ -2454,12 +3421,23 @@ async fn one_subjects_permissions_are_copied_to_another_space_and_read_back() {
     assert_eq!(code(&out), 6, "{}", stderr(&out));
     let env = envelope(&out, "admin");
     assert_eq!(kinds(&env), ["unknown_group"]);
-    assert!(env["errors"][0]["hint"].as_str().unwrap().contains("group create notes-team"));
+    assert!(env["errors"][0]["hint"]
+        .as_str()
+        .unwrap()
+        .contains("group create notes-team"));
     assert!(confluence.world().writes.is_empty());
 
     let out = run(
         root.path(),
-        &["admin", "group", "create", "notes-team", "--members-from", "docs-team", "--json"],
+        &[
+            "admin",
+            "group",
+            "create",
+            "notes-team",
+            "--members-from",
+            "docs-team",
+            "--json",
+        ],
     );
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let writes = confluence.world().writes.len();
@@ -2472,14 +3450,20 @@ async fn one_subjects_permissions_are_copied_to_another_space_and_read_back() {
         (json!(true), json!("perms.copy"))
     );
     assert_eq!(plan["copied"][0]["granted"], json!(team));
-    assert!(plan["copied"][0].get("held").is_none(), "nothing changed, nothing to read back");
+    assert!(
+        plan["copied"][0].get("held").is_none(),
+        "nothing changed, nothing to read back"
+    );
     assert_eq!(plan["planned"].as_array().unwrap().len(), 1, "{plan}");
     assert_eq!(confluence.world().writes.len(), writes);
 
     let out = copy(&renamed);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let done = envelope(&out, "admin")["result"].clone();
-    assert_eq!((done["from"].clone(), done["to"].clone()), (json!("DOCS"), json!("ENG")));
+    assert_eq!(
+        (done["from"].clone(), done["to"].clone()),
+        (json!("DOCS"), json!("ENG"))
+    );
     assert_eq!(
         (done["subject"].clone(), done["as"].clone()),
         (json!("group:docs-team"), json!("group:notes-team"))
@@ -2504,12 +3488,28 @@ async fn one_subjects_permissions_are_copied_to_another_space_and_read_back() {
 
     for (args, exit, kind) in [
         (
-            &["--from", "DOCS", "--to", "ENG", "--subject", "group:docs-readers"][..],
+            &[
+                "--from",
+                "DOCS",
+                "--to",
+                "ENG",
+                "--subject",
+                "group:docs-readers",
+            ][..],
             6,
             "nothing_to_copy",
         ),
         (
-            &["--from", "DOCS", "--to", "ENG", "--subject", "user:alice.ng", "--as", "user:nobody"],
+            &[
+                "--from",
+                "DOCS",
+                "--to",
+                "ENG",
+                "--subject",
+                "user:alice.ng",
+                "--as",
+                "user:nobody",
+            ],
             6,
             "unknown_user",
         ),
@@ -2527,8 +3527,12 @@ async fn one_subjects_permissions_are_copied_to_another_space_and_read_back() {
 async fn every_grant_of_a_space_is_copied_and_one_that_fails_stops_no_other() {
     let (server, confluence) = server().await;
     let root = instance_root(&server);
-    let copy =
-        |args: &[&str]| run(root.path(), &[&["admin", "perms", "copy", "--json"], args].concat());
+    let copy = |args: &[&str]| {
+        run(
+            root.path(),
+            &[&["admin", "perms", "copy", "--json"], args].concat(),
+        )
+    };
 
     let out = copy(&["--from", "DOCS", "--to", "OPS"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
@@ -2540,7 +3544,11 @@ async fn every_grant_of_a_space_is_copied_and_one_that_fails_stops_no_other() {
         .map(|e| {
             assert_eq!(e["from"], e["subject"], "each to itself");
             let count = |key: &str| e[key].as_array().unwrap().len();
-            (e["subject"].as_str().unwrap(), count("granted"), count("already_granted"))
+            (
+                e["subject"].as_str().unwrap(),
+                count("granted"),
+                count("already_granted"),
+            )
         })
         .collect();
     assert_eq!(
@@ -2554,14 +3562,27 @@ async fn every_grant_of_a_space_is_copied_and_one_that_fails_stops_no_other() {
     );
     assert_eq!(done["copied"][2]["held"], json!(["space:administer"]));
     let ops = confluence.world().grants["OPS"].clone();
-    assert!(ops.contains(&("user/ff80a1".into(), "space".into(), "administer".into())), "{ops:?}");
-    assert!(ops.contains(&("anonymous".into(), "space".into(), "read".into())), "{ops:?}");
-    assert_eq!(ops.len(), 6, "what OPS granted already stays, once: {ops:?}");
+    assert!(
+        ops.contains(&("user/ff80a1".into(), "space".into(), "administer".into())),
+        "{ops:?}"
+    );
+    assert!(
+        ops.contains(&("anonymous".into(), "space".into(), "read".into())),
+        "{ops:?}"
+    );
+    assert_eq!(
+        ops.len(),
+        6,
+        "what OPS granted already stays, once: {ops:?}"
+    );
 
     {
         let mut world = confluence.world();
         let grants = world.grants.get_mut("DOCS").unwrap();
-        grants.insert(0, ("group/gone-team".into(), "page".into(), "delete".into()));
+        grants.insert(
+            0,
+            ("group/gone-team".into(), "page".into(), "delete".into()),
+        );
         grants.push(("user/ff80zz".into(), "space".into(), "read".into()));
     }
     let out = copy(&["--from", "DOCS", "--to", "ENG"]);
@@ -2574,7 +3595,10 @@ async fn every_grant_of_a_space_is_copied_and_one_that_fails_stops_no_other() {
         (copied[0]["subject"].clone(), copied[0]["ok"].clone()),
         (json!("group:gone-team"), json!(false))
     );
-    assert_eq!((copied[0]["granted"].clone(), copied[0]["held"].clone()), (json!([]), json!([])));
+    assert_eq!(
+        (copied[0]["granted"].clone(), copied[0]["held"].clone()),
+        (json!([]), json!([]))
+    );
     assert!(copied[1..].iter().all(|e| e["ok"] == true), "{copied:?}");
     assert_eq!(
         env["result"]["skipped"],
@@ -2588,16 +3612,33 @@ async fn a_new_space_takes_another_spaces_permissions_in_the_same_command() {
     let (server, confluence) = server().await;
     let root = instance_root(&server);
     let create = |args: &[&str]| {
-        let base = ["instance", "create", "NOTES", "--name", "Team Notes", "--json"];
+        let base = [
+            "instance",
+            "create",
+            "NOTES",
+            "--name",
+            "Team Notes",
+            "--json",
+        ];
         run(root.path(), &[&base[..], args].concat())
     };
-    let mapped = ["--permissions-from", "DOCS", "--map", "group:docs-team=group:notes-team"];
+    let mapped = [
+        "--permissions-from",
+        "DOCS",
+        "--map",
+        "group:docs-team=group:notes-team",
+    ];
     let team = ["space:read", "page:create", "comment:create"];
 
     for (args, kind) in [
         (&mapped[..], "unknown_group"),
         (
-            &["--permissions-from", "DOCS", "--map", "group:docs-readers=group:docs-team"],
+            &[
+                "--permissions-from",
+                "DOCS",
+                "--map",
+                "group:docs-readers=group:docs-team",
+            ],
             "nothing_to_copy",
         ),
     ] {
@@ -2606,9 +3647,22 @@ async fn a_new_space_takes_another_spaces_permissions_in_the_same_command() {
         assert_eq!(kinds(&envelope(&out, "instance")), [kind], "{args:?}");
     }
     assert_eq!(code(&create(&["--permissions-from", "NOSUCH", "-y"])), 6);
-    assert_eq!(code(&create(&["--permissions-from", "DOCS", "--map", "docs-team", "-y"])), 2);
+    assert_eq!(
+        code(&create(&[
+            "--permissions-from",
+            "DOCS",
+            "--map",
+            "docs-team",
+            "-y"
+        ])),
+        2
+    );
     assert!(confluence.world().created.is_empty());
-    assert!(confluence.world().writes.is_empty(), "{:?}", confluence.world().writes);
+    assert!(
+        confluence.world().writes.is_empty(),
+        "{:?}",
+        confluence.world().writes
+    );
 
     let out = create(&[&mapped[..], &["--create-groups", "--dry-run"]].concat());
     assert_eq!(code(&out), 0, "{}", stderr(&out));
@@ -2617,15 +3671,26 @@ async fn a_new_space_takes_another_spaces_permissions_in_the_same_command() {
         plan["permissions"]["groups_created"],
         json!([{ "group": "notes-team", "members_from": "docs-team", "users": ["alice.ng", "bob.lee"] }])
     );
-    assert_eq!(plan["permissions"]["copied"][1]["subject"], "group:notes-team");
+    assert_eq!(
+        plan["permissions"]["copied"][1]["subject"],
+        "group:notes-team"
+    );
     assert_eq!(plan["permissions"]["copied"][1]["granted"], json!(team));
-    let steps: Vec<&str> =
-        plan["planned"].as_array().unwrap().iter().map(|s| s.as_str().unwrap()).collect();
+    let steps: Vec<&str> = plan["planned"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s.as_str().unwrap())
+        .collect();
     assert!(
         steps.contains(&"create group notes-team with the 2 members of docs-team"),
         "{steps:?}"
     );
-    assert!(confluence.world().writes.is_empty(), "{:?}", confluence.world().writes);
+    assert!(
+        confluence.world().writes.is_empty(),
+        "{:?}",
+        confluence.world().writes
+    );
 
     let out = create(&[&mapped[..], &["--create-groups", "-y"]].concat());
     assert_eq!(code(&out), 0, "{}", stderr(&out));
@@ -2638,18 +3703,34 @@ async fn a_new_space_takes_another_spaces_permissions_in_the_same_command() {
         (json!("DOCS"), json!("NOTES"))
     );
     assert_eq!(permissions["groups_created"][0]["group"], "notes-team");
-    assert_eq!(usernames(&permissions["groups_created"][0]["members"]), ["alice.ng", "bob.lee"]);
+    assert_eq!(
+        usernames(&permissions["groups_created"][0]["members"]),
+        ["alice.ng", "bob.lee"]
+    );
     assert_eq!(
         permissions["copied"][1],
         json!({ "from": "group:docs-team", "subject": "group:notes-team", "ok": true,
                 "granted": team, "already_granted": [], "held": team })
     );
-    assert_eq!(permissions["copied"][0]["subject"], "group:confluence-users");
-    assert_eq!(permissions["copied"][0]["already_granted"], json!(["space:read"]));
+    assert_eq!(
+        permissions["copied"][0]["subject"],
+        "group:confluence-users"
+    );
+    assert_eq!(
+        permissions["copied"][0]["already_granted"],
+        json!(["space:read"])
+    );
     let world = confluence.world();
     assert_eq!(world.groups["notes-team"], ["alice.ng", "bob.lee"]);
-    assert_eq!(world.grants["NOTES"].len(), 6, "{:?}", world.grants["NOTES"]);
-    assert!(!world.grants["NOTES"].iter().any(|(who, _, _)| who == "group/docs-team"));
+    assert_eq!(
+        world.grants["NOTES"].len(),
+        6,
+        "{:?}",
+        world.grants["NOTES"]
+    );
+    assert!(!world.grants["NOTES"]
+        .iter()
+        .any(|(who, _, _)| who == "group/docs-team"));
 }
 
 #[tokio::test]
@@ -2679,18 +3760,39 @@ async fn permissions_that_fail_after_the_create_say_so_and_perms_copy_finishes_t
     assert_eq!(code(&out), 8, "{}", stderr(&out));
     let env = envelope(&out, "instance");
     assert_eq!(kinds(&env), ["unknown_group"]);
-    assert_eq!(env["result"]["space"]["key"], "NOTES", "the space was created");
+    assert_eq!(
+        env["result"]["space"]["key"], "NOTES",
+        "the space was created"
+    );
     assert_eq!(env["result"]["cloned"]["dir"], "NOTES", "and cloned");
     let copied = env["result"]["permissions"]["copied"].as_array().unwrap();
-    assert_eq!(copied.iter().filter(|e| e["ok"] == true).count(), 4, "{copied:?}");
-    let warning =
-        env["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap()).collect::<String>();
-    assert!(warning.contains("confed admin perms copy --from DOCS --to NOTES"), "{warning}");
+    assert_eq!(
+        copied.iter().filter(|e| e["ok"] == true).count(),
+        4,
+        "{copied:?}"
+    );
+    let warning = env["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| w.as_str().unwrap())
+        .collect::<String>();
+    assert!(
+        warning.contains("confed admin perms copy --from DOCS --to NOTES"),
+        "{warning}"
+    );
 
-    confluence.world().groups.insert("gone-team".into(), Vec::new());
+    confluence
+        .world()
+        .groups
+        .insert("gone-team".into(), Vec::new());
     let writes = confluence.world().writes.len();
-    let out =
-        run(root.path(), &["admin", "perms", "copy", "--from", "DOCS", "--to", "NOTES", "--json"]);
+    let out = run(
+        root.path(),
+        &[
+            "admin", "perms", "copy", "--from", "DOCS", "--to", "NOTES", "--json",
+        ],
+    );
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let granted: Vec<usize> = envelope(&out, "admin")["result"]["copied"]
         .as_array()
@@ -2708,16 +3810,26 @@ async fn doctor_fix_writes_the_administration_section_and_its_examples_run() {
     let root = instance_root(&server);
 
     let path = root.path().join("CLAUDE.md");
-    std::fs::write(&path, "<!-- confed:agent-docs version=0.0.1 -->\n# confed instance root\n")
-        .unwrap();
+    std::fs::write(
+        &path,
+        "<!-- confed:agent-docs version=0.0.1 -->\n# confed instance root\n",
+    )
+    .unwrap();
     let out = run(root.path(), &["instance", "doctor", "--fix", "--json"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let guide = read(root.path(), "CLAUDE.md");
     assert!(guide.contains("## Administration"), "{guide}");
-    for task in ["**Who can read a space**", "**Copy a group**", "**Copy a space's permissions**"] {
+    for task in [
+        "**Who can read a space**",
+        "**Copy a group**",
+        "**Copy a space's permissions**",
+    ] {
         assert!(guide.contains(task), "{task}");
     }
-    assert!(guide.contains("--select 'spaces.*.result.clean'"), "quoted, for zsh");
+    assert!(
+        guide.contains("--select 'spaces.*.result.clean'"),
+        "quoted, for zsh"
+    );
     assert!(!guide.contains("--select spaces"), "never unquoted");
 
     let select = |args: &[&str]| -> Value {
@@ -2734,13 +3846,27 @@ async fn doctor_fix_writes_the_administration_section_and_its_examples_run() {
         "--select",
         "subjects[operations=space:read].subject",
     ]);
-    assert_eq!(readers, json!(["group:confluence-users", "group:docs-team", "anonymous"]));
     assert_eq!(
-        select(&["instance", "status", "--select", "spaces[ok=false].space_key"]),
+        readers,
+        json!(["group:confluence-users", "group:docs-team", "anonymous"])
+    );
+    assert_eq!(
+        select(&[
+            "instance",
+            "status",
+            "--select",
+            "spaces[ok=false].space_key"
+        ]),
         json!([])
     );
-    let flags =
-        select(&["commands", "admin", "group", "create", "--select", "commands.0.flags.*.long"]);
+    let flags = select(&[
+        "commands",
+        "admin",
+        "group",
+        "create",
+        "--select",
+        "commands.0.flags.*.long",
+    ]);
     assert_eq!(flags, json!(["--members-from", "--dry-run"]));
 }
 
@@ -2754,18 +3880,37 @@ async fn a_space_and_a_group_like_anothers_take_three_calls_that_confirm_themsel
     let call = |args: &[&str]| -> Value {
         let out = run(root.path(), args);
         assert_eq!(code(&out), 0, "{args:?}: {}", stderr(&out));
-        let command = if args[0] == "instance" { "instance" } else { "admin" };
+        let command = if args[0] == "instance" {
+            "instance"
+        } else {
+            "admin"
+        };
         let env = envelope(&out, command);
         assert_eq!(env["errors"], json!([]), "{args:?}");
         env["result"].clone()
     };
 
-    let space = call(&["instance", "create", "NOTES", "--name", "Team Notes", "-y", "--json"]);
+    let space = call(&[
+        "instance",
+        "create",
+        "NOTES",
+        "--name",
+        "Team Notes",
+        "-y",
+        "--json",
+    ]);
     assert_eq!(space["space"]["key"], "NOTES");
     assert_eq!(space["cloned"]["dir"], "NOTES");
 
-    let group =
-        call(&["admin", "group", "create", "notes-team", "--members-from", "docs-team", "--json"]);
+    let group = call(&[
+        "admin",
+        "group",
+        "create",
+        "notes-team",
+        "--members-from",
+        "docs-team",
+        "--json",
+    ]);
     assert_eq!(group["group"]["name"], "notes-team");
     assert_eq!(usernames(&group["members"]), ["alice.ng", "bob.lee"]);
     assert_eq!(group["unknown_users"], json!([]));

@@ -39,7 +39,10 @@ struct GroupDto {
 
 impl GroupDto {
     fn into_domain(self) -> Group {
-        Group { name: self.name, id: self.id }
+        Group {
+            name: self.name,
+            id: self.id,
+        }
     }
 }
 
@@ -152,7 +155,10 @@ impl CloudClient {
             .into_iter()
             .filter_map(|g| Some((g.id?, g.name)))
             .collect();
-        Ok(Names { groups, users: HashMap::new() })
+        Ok(Names {
+            groups,
+            users: HashMap::new(),
+        })
     }
 
     async fn principal(
@@ -178,7 +184,12 @@ impl CloudClient {
         };
         match kind {
             PrincipalKind::Anonymous => Principal::anonymous(),
-            _ => Principal { kind, id, name, username: None },
+            _ => Principal {
+                kind,
+                id,
+                name,
+                username: None,
+            },
         }
     }
 
@@ -214,14 +225,18 @@ impl CloudClient {
     }
 
     pub(crate) async fn admin_create_group(&self, name: &str) -> ApiResult<Group> {
-        let created: GroupDto =
-            self.http.post_json("rest/api/group", &json!({ "name": name })).await?;
+        let created: GroupDto = self
+            .http
+            .post_json("rest/api/group", &json!({ "name": name }))
+            .await?;
         Ok(created.into_domain())
     }
 
     pub(crate) async fn admin_delete_group(&self, name: &str) -> ApiResult<()> {
         let id = self.group_id(name).await?;
-        self.http.delete(&format!("rest/api/group/by-id?id={}", encode(&id))).await
+        self.http
+            .delete(&format!("rest/api/group/by-id?id={}", encode(&id)))
+            .await
     }
 
     pub(crate) async fn admin_group_members(
@@ -270,7 +285,11 @@ impl CloudClient {
     /// Sites without role-based access control have no such endpoint, and
     /// grant permissions.
     pub(crate) async fn admin_role_mode(&self) -> ApiResult<RoleMode> {
-        match self.http.get_json::<RoleModeDto>("api/v2/space-role-mode", &[]).await {
+        match self
+            .http
+            .get_json::<RoleModeDto>("api/v2/space-role-mode", &[])
+            .await
+        {
             Ok(answer) => Ok(match answer.mode.as_deref() {
                 Some("ROLES") => RoleMode::Roles,
                 Some("ROLES_TRANSITION") => RoleMode::Transition,
@@ -300,11 +319,15 @@ impl CloudClient {
         let mut names = self.names().await?;
         let mut out = Vec::with_capacity(raw.len());
         for permission in raw {
-            let kind =
-                kind_of(permission.principal.kind.as_deref(), permission.principal.id.as_deref());
+            let kind = kind_of(
+                permission.principal.kind.as_deref(),
+                permission.principal.id.as_deref(),
+            );
             out.push(SpacePermission {
                 id: permission.id,
-                principal: self.principal(&mut names, kind, permission.principal.id).await,
+                principal: self
+                    .principal(&mut names, kind, permission.principal.id)
+                    .await,
                 operation: SpaceOperation::new(
                     permission.operation.target_type,
                     permission.operation.key,
@@ -361,7 +384,11 @@ impl CloudClient {
         }
         for id in ids {
             self.http
-                .delete(&format!("rest/api/space/{}/permission/{}", encode(space_key), encode(&id)))
+                .delete(&format!(
+                    "rest/api/space/{}/permission/{}",
+                    encode(space_key),
+                    encode(&id)
+                ))
                 .await?;
         }
         Ok(())
@@ -402,13 +429,16 @@ impl CloudClient {
         let mut names = self.names().await?;
         let mut out = Vec::with_capacity(raw.len());
         for assignment in raw {
-            let Some(role_id) = assignment.role_id else { continue };
+            let Some(role_id) = assignment.role_id else {
+                continue;
+            };
             let kind = kind_of(
                 assignment.principal.principal_type.as_deref(),
                 assignment.principal.principal_id.as_deref(),
             );
-            let principal =
-                self.principal(&mut names, kind, assignment.principal.principal_id).await;
+            let principal = self
+                .principal(&mut names, kind, assignment.principal.principal_id)
+                .await;
             out.push(RoleAssignment { principal, role_id });
         }
         Ok(out)
@@ -425,7 +455,10 @@ impl CloudClient {
             Subject::User(account) => ("USER", account.clone()),
             Subject::Group(name) => ("GROUP", self.group_id(name).await?),
             Subject::Anonymous => {
-                return Err(ApiError::unsupported(self.flavor(), ANONYMOUS_ROLE.to_string()))
+                return Err(ApiError::unsupported(
+                    self.flavor(),
+                    ANONYMOUS_ROLE.to_string(),
+                ))
             }
         };
         let mut entry = json!({ "principal": { "principalType": kind, "principalId": id } });
@@ -435,7 +468,10 @@ impl CloudClient {
         let numeric = self.numeric(space_key).await?;
         let _: serde_json::Value = self
             .http
-            .post_json(&format!("api/v2/spaces/{numeric}/role-assignments"), &json!([entry]))
+            .post_json(
+                &format!("api/v2/spaces/{numeric}/role-assignments"),
+                &json!([entry]),
+            )
             .await?;
         Ok(())
     }

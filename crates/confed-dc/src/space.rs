@@ -23,7 +23,11 @@ impl DcClient {
     pub(crate) async fn dc_find_space(&self, key: &str) -> ApiResult<Option<Space>> {
         // `~` is unreserved in a URL (ADR-0013#d262)
         let path = format!("rest/api/space/{}", encode_path(key).replace("%7E", "~"));
-        match self.http.get_json::<v1::Space>(&path, &[("expand", "homepage".to_string())]).await {
+        match self
+            .http
+            .get_json::<v1::Space>(&path, &[("expand", "homepage".to_string())])
+            .await
+        {
             Ok(space) => Ok(Some(space.into_domain())),
             Err(ApiError::NotFound(_)) => Ok(None),
             Err(e) => Err(e),
@@ -35,13 +39,20 @@ impl DcClient {
         if let Some(text) = new.description.as_deref().filter(|d| !d.is_empty()) {
             body["description"] = json!({ "plain": { "value": text, "representation": "plain" } });
         }
-        let path = if new.private { "rest/api/space/_private" } else { "rest/api/space" };
+        let path = if new.private {
+            "rest/api/space/_private"
+        } else {
+            "rest/api/space"
+        };
         let answer = self.http.post_json_answer(path, &body).await?;
         if !(200..300).contains(&answer.status) {
             return Err(refused(answer.status, &answer.body, &new.key, path));
         }
-        let created: v1::Space = serde_json::from_str(&answer.body)
-            .map_err(|e| ApiError::Decode { context: format!("POST {path}"), source: e })?;
+        let created: v1::Space =
+            serde_json::from_str(&answer.body).map_err(|e| ApiError::Decode {
+                context: format!("POST {path}"),
+                source: e,
+            })?;
         let mut space = created.into_domain();
         // A create does not name the home page (SPEC-0001#s86)
         if space.homepage_id.is_none() {

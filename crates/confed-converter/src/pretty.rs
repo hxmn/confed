@@ -225,9 +225,10 @@ fn minify_level(nodes: &[Node], src: &str, container: bool, out: &mut String) {
 /// A childless element is all open tag.
 fn tags<'s>(el: &Element, src: &'s str) -> (&'s str, &'s str) {
     match (el.children.first(), el.children.last()) {
-        (Some(first), Some(last)) => {
-            (verbatim(src, (el.span.0, first.span().0)), verbatim(src, (last.span().1, el.span.1)))
-        }
+        (Some(first), Some(last)) => (
+            verbatim(src, (el.span.0, first.span().0)),
+            verbatim(src, (last.span().1, el.span.1)),
+        ),
         _ => (verbatim(src, el.span), ""),
     }
 }

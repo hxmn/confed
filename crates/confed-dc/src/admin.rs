@@ -70,7 +70,9 @@ impl DcClient {
         since: (u32, u32),
         operation: &str,
     ) -> ApiResult<()> {
-        let Some(version) = self.cached_version().await else { return Ok(()) };
+        let Some(version) = self.cached_version().await else {
+            return Ok(());
+        };
         match major_minor(&version) {
             Some(found) if found < since => Err(ApiError::unsupported(
                 self.flavor(),
@@ -84,8 +86,11 @@ impl DcClient {
     }
 
     async fn user_key(&self, username: &str) -> ApiResult<String> {
-        let user = self.lookup_user(&UserReference::Username(username.to_string())).await?;
-        user.user_key.ok_or_else(|| ApiError::NotFound(format!("user {username} has no userkey")))
+        let user = self
+            .lookup_user(&UserReference::Username(username.to_string()))
+            .await?;
+        user.user_key
+            .ok_or_else(|| ApiError::NotFound(format!("user {username} has no userkey")))
     }
 
     /// The path segment of a space permission endpoint that names `subject`.
@@ -100,7 +105,8 @@ impl DcClient {
     }
 
     pub(crate) async fn admin_create_user(&self, user: &NewUser) -> ApiResult<User> {
-        self.require_version(ADMIN_USERS_SINCE, "create a user").await?;
+        self.require_version(ADMIN_USERS_SINCE, "create a user")
+            .await?;
         let mut body = json!({
             "userName": user.username,
             "fullName": user.full_name,
@@ -110,8 +116,10 @@ impl DcClient {
         if let Some(password) = &user.password {
             body["password"] = json!(password.expose());
         }
-        let created: ApiResult<serde_json::Value> =
-            self.http.post_json_sensitive("rest/api/admin/user", &body).await;
+        let created: ApiResult<serde_json::Value> = self
+            .http
+            .post_json_sensitive("rest/api/admin/user", &body)
+            .await;
         // The password's copy is wiped once sent (ADR-0013#d260)
         if let Some(serde_json::Value::String(password)) = body.get_mut("password") {
             zeroize::Zeroize::zeroize(password);
@@ -131,7 +139,8 @@ impl DcClient {
         username: &str,
         update: &UserUpdate,
     ) -> ApiResult<()> {
-        self.require_version(ADMIN_USERS_SINCE, "change a user's profile").await?;
+        self.require_version(ADMIN_USERS_SINCE, "change a user's profile")
+            .await?;
         let mut body = serde_json::Map::new();
         if let Some(name) = &update.full_name {
             body.insert("fullName".into(), json!(name));
@@ -141,7 +150,10 @@ impl DcClient {
         }
         let _: serde_json::Value = self
             .http
-            .put_json(&format!("rest/api/admin/user/{}", encode_path(username)), &body)
+            .put_json(
+                &format!("rest/api/admin/user/{}", encode_path(username)),
+                &body,
+            )
             .await?;
         Ok(())
     }
@@ -151,16 +163,21 @@ impl DcClient {
         username: &str,
         enabled: bool,
     ) -> ApiResult<()> {
-        self.require_version(ADMIN_USERS_SINCE, "disable or enable a user").await?;
+        self.require_version(ADMIN_USERS_SINCE, "disable or enable a user")
+            .await?;
         let action = if enabled { "enable" } else { "disable" };
         self.http
-            .put_empty(&format!("rest/api/admin/user/{}/{action}", encode_path(username)))
+            .put_empty(&format!(
+                "rest/api/admin/user/{}/{action}",
+                encode_path(username)
+            ))
             .await
     }
 
     /// Deleting a user is a background task; follow it to the end.
     pub(crate) async fn admin_delete_user(&self, username: &str) -> ApiResult<()> {
-        self.require_version(ADMIN_USERS_SINCE, "delete a user").await?;
+        self.require_version(ADMIN_USERS_SINCE, "delete a user")
+            .await?;
         let answer: serde_json::Value = self
             .http
             .delete_json(&format!("rest/api/admin/user/{}", encode_path(username)))
@@ -185,26 +202,45 @@ impl DcClient {
             None,
         )
         .await?;
-        Ok(raw.into_iter().map(|g| Group { name: g.name, id: None }).collect())
+        Ok(raw
+            .into_iter()
+            .map(|g| Group {
+                name: g.name,
+                id: None,
+            })
+            .collect())
     }
 
     pub(crate) async fn admin_list_groups(&self, limit: Option<usize>) -> ApiResult<Vec<Group>> {
         let raw: Vec<GroupDto> =
             collect_offset(&self.http, "rest/api/group", &[], PAGE_SIZE, limit).await?;
-        Ok(raw.into_iter().map(|g| Group { name: g.name, id: None }).collect())
+        Ok(raw
+            .into_iter()
+            .map(|g| Group {
+                name: g.name,
+                id: None,
+            })
+            .collect())
     }
 
     pub(crate) async fn admin_create_group(&self, name: &str) -> ApiResult<Group> {
-        self.require_version(ADMIN_USERS_SINCE, "create a group").await?;
+        self.require_version(ADMIN_USERS_SINCE, "create a group")
+            .await?;
         // Data Center refuses a group without `type` (SPEC-0001#s71)
         let body = json!({ "type": "group", "name": name });
         let created: Option<GroupDto> = self.http.post_json("rest/api/admin/group", &body).await?;
-        Ok(Group { name: created.map(|g| g.name).unwrap_or_else(|| name.to_string()), id: None })
+        Ok(Group {
+            name: created.map(|g| g.name).unwrap_or_else(|| name.to_string()),
+            id: None,
+        })
     }
 
     pub(crate) async fn admin_delete_group(&self, name: &str) -> ApiResult<()> {
-        self.require_version(ADMIN_USERS_SINCE, "delete a group").await?;
-        self.http.delete(&format!("rest/api/admin/group/{}", encode_path(name))).await
+        self.require_version(ADMIN_USERS_SINCE, "delete a group")
+            .await?;
+        self.http
+            .delete(&format!("rest/api/admin/group/{}", encode_path(name)))
+            .await
     }
 
     pub(crate) async fn admin_group_members(
@@ -240,9 +276,17 @@ impl DcClient {
         username: &str,
         add: bool,
     ) -> ApiResult<()> {
-        let operation = if add { "add a user to a group" } else { "remove a user from a group" };
+        let operation = if add {
+            "add a user to a group"
+        } else {
+            "remove a user from a group"
+        };
         self.require_version(ADMIN_USERS_SINCE, operation).await?;
-        let path = format!("rest/api/user/{}/group/{}", encode_path(username), encode_path(group));
+        let path = format!(
+            "rest/api/user/{}/group/{}",
+            encode_path(username),
+            encode_path(group)
+        );
         if add {
             self.http.put_empty(&path).await
         } else {
@@ -254,10 +298,14 @@ impl DcClient {
         &self,
         space_key: &str,
     ) -> ApiResult<Vec<SpacePermission>> {
-        self.require_version(SPACE_PERMISSIONS_SINCE, "list space permissions").await?;
+        self.require_version(SPACE_PERMISSIONS_SINCE, "list space permissions")
+            .await?;
         let raw: Vec<PermissionDto> = self
             .http
-            .get_json(&format!("rest/api/space/{}/permissions", encode_path(space_key)), &[])
+            .get_json(
+                &format!("rest/api/space/{}/permissions", encode_path(space_key)),
+                &[],
+            )
             .await?;
         // Data Center 9.1 names a user only by userkey (SPEC-0001#s73)
         let mut people: HashMap<String, Option<User>> = HashMap::new();
@@ -276,8 +324,10 @@ impl DcClient {
                     let mut name = subject.display_name;
                     if let (true, Some(key)) = (username.is_none(), &subject.user_key) {
                         if !people.contains_key(key) {
-                            let found =
-                                self.lookup_user(&UserReference::UserKey(key.clone())).await.ok();
+                            let found = self
+                                .lookup_user(&UserReference::UserKey(key.clone()))
+                                .await
+                                .ok();
                             people.insert(key.clone(), found);
                         }
                         if let Some(user) = &people[key] {
@@ -319,8 +369,13 @@ impl DcClient {
         operations: &[SpaceOperation],
         grant: bool,
     ) -> ApiResult<()> {
-        let operation = if grant { "grant space permissions" } else { "revoke space permissions" };
-        self.require_version(SPACE_PERMISSIONS_SINCE, operation).await?;
+        let operation = if grant {
+            "grant space permissions"
+        } else {
+            "revoke space permissions"
+        };
+        self.require_version(SPACE_PERMISSIONS_SINCE, operation)
+            .await?;
         let body: Vec<serde_json::Value> = operations
             .iter()
             .map(|op| json!({ "targetType": op.target, "operationKey": op.key }))

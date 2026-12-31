@@ -63,7 +63,10 @@ impl<'a> Picker<'a> {
             list_height: 20,
             ws: Some(ws),
         };
-        let on_current = picker.rows().iter().position(|row| picker.is_current(row.node));
+        let on_current = picker
+            .rows()
+            .iter()
+            .position(|row| picker.is_current(row.node));
         picker.cursor = on_current.unwrap_or(0);
         picker.refresh_preview();
         Ok(picker)
@@ -206,7 +209,11 @@ impl Picker<'static> {
 pub fn draw(frame: &mut Frame<'_>, picker: &mut Picker<'_>) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Min(3), Constraint::Length(1)])
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Min(3),
+            Constraint::Length(1),
+        ])
         .split(frame.area());
 
     frame.render_widget(
@@ -237,7 +244,11 @@ pub fn draw(frame: &mut Frame<'_>, picker: &mut Picker<'_>) {
     let footer = if !picker.status.is_empty() {
         Span::raw(format!(" {}", picker.status))
     } else {
-        let esc = if picker.query.is_empty() { "cancel" } else { "clear the search" };
+        let esc = if picker.query.is_empty() {
+            "cancel"
+        } else {
+            "clear the search"
+        };
         Span::styled(
             format!(" type to search by title  ↑ ↓ move  Enter choose  Esc {esc}"),
             Style::default().fg(Color::DarkGray),
@@ -248,14 +259,20 @@ pub fn draw(frame: &mut Frame<'_>, picker: &mut Picker<'_>) {
 
 fn draw_search(frame: &mut Frame<'_>, picker: &Picker<'_>, area: Rect) {
     let query = Line::from(picker.query.as_str());
-    let column = area.x.saturating_add(1).saturating_add(query.width() as u16);
+    let column = area
+        .x
+        .saturating_add(1)
+        .saturating_add(query.width() as u16);
     frame.set_cursor_position(Position::new(
         column.min(area.right().saturating_sub(2)),
         area.y.saturating_add(1),
     ));
     frame.render_widget(
-        Paragraph::new(query)
-            .block(Block::default().borders(Borders::ALL).title(" Search by title ")),
+        Paragraph::new(query).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(" Search by title "),
+        ),
         area,
     );
 }
@@ -270,7 +287,11 @@ fn draw_list(frame: &mut Frame<'_>, picker: &mut Picker<'_>, area: Rect) {
         .iter()
         .map(|row| {
             let node = &picker.tree.nodes[row.node];
-            let style = if node.page_id.is_some() { Style::default() } else { dim };
+            let style = if node.page_id.is_some() {
+                Style::default()
+            } else {
+                dim
+            };
             let mut spans = vec![
                 Span::raw("  ".repeat(row.depth)),
                 Span::styled(node.label().to_string(), style),
@@ -308,7 +329,14 @@ fn draw_preview(frame: &mut Frame<'_>, picker: &Picker<'_>, area: Rect) {
     let title = match picker.selected() {
         Some(row) => {
             let node = &picker.tree.nodes[row.node];
-            format!(" {} ", if node.path.is_empty() { node.label() } else { &node.path })
+            format!(
+                " {} ",
+                if node.path.is_empty() {
+                    node.label()
+                } else {
+                    &node.path
+                }
+            )
         }
         None => " Nothing selected ".to_string(),
     };
@@ -343,8 +371,12 @@ mod tests {
             let dir = tempfile::tempdir().expect("temp dir");
             let mut ws = Workspace::create(dir.path()).expect("workspace");
             ws.state().set_meta("space_key", "DOCS").unwrap();
-            ws.state().set_meta("base_url", "https://mock.test").unwrap();
-            ws.state().set_meta("flavor", Flavor::Cloud.as_str()).unwrap();
+            ws.state()
+                .set_meta("base_url", "https://mock.test")
+                .unwrap();
+            ws.state()
+                .set_meta("flavor", Flavor::Cloud.as_str())
+                .unwrap();
 
             let mock = Arc::new(MockClient::new(Flavor::Cloud));
             mock.seed_page("1001", "Runbook", None, "<p>Original text.</p>");
@@ -354,15 +386,26 @@ mod tests {
             let client: Arc<dyn ConfluenceClient> = mock.clone();
             let engine = SyncEngine::new(
                 client,
-                SpaceId { key: "DOCS".into(), numeric: Some("1001".into()) },
+                SpaceId {
+                    key: "DOCS".into(),
+                    numeric: Some("1001".into()),
+                },
                 2,
             );
-            let runtime =
-                tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("runtime");
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .expect("runtime");
             runtime
                 .block_on(engine.pull(&mut ws, &PullOptions::everything()))
                 .expect("initial pull");
-            Self { ws, mock, engine, runtime, _dir: dir }
+            Self {
+                ws,
+                mock,
+                engine,
+                runtime,
+                _dir: dir,
+            }
         }
     }
 
@@ -377,7 +420,11 @@ mod tests {
     }
 
     fn titles(picker: &Picker<'_>) -> Vec<String> {
-        picker.rows().iter().map(|row| picker.tree.nodes[row.node].label().to_string()).collect()
+        picker
+            .rows()
+            .iter()
+            .map(|row| picker.tree.nodes[row.node].label().to_string())
+            .collect()
     }
 
     #[test]
@@ -410,7 +457,11 @@ mod tests {
 
         press(&mut picker, KeyCode::Enter);
         assert_eq!(picker.outcome, None);
-        assert!(picker.status.contains("No page has that title"), "{}", picker.status);
+        assert!(
+            picker.status.contains("No page has that title"),
+            "{}",
+            picker.status
+        );
     }
 
     #[test]
@@ -449,7 +500,9 @@ mod tests {
     #[test]
     fn a_page_that_was_fetched_but_not_pulled_can_be_chosen() {
         let mut space = Space::new();
-        space.mock.seed_page("1004", "House style", None, "<p>Short sentences.</p>");
+        space
+            .mock
+            .seed_page("1004", "House style", None, "<p>Short sentences.</p>");
         space
             .runtime
             .block_on(space.engine.fetch(&mut space.ws, &FetchOptions::default()))
@@ -458,7 +511,11 @@ mod tests {
         let mut picker = Picker::new(&space.ws, None).expect("picker");
         type_text(&mut picker, "house");
         assert_eq!(titles(&picker), ["House style"]);
-        assert!(picker.content[0].text.starts_with("Not pulled yet"), "{:?}", picker.content);
+        assert!(
+            picker.content[0].text.starts_with("Not pulled yet"),
+            "{:?}",
+            picker.content
+        );
         press(&mut picker, KeyCode::Enter);
         assert_eq!(picker.outcome, Some(Outcome::Chosen("1004".into())));
     }

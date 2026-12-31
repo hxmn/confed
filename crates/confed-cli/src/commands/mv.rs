@@ -40,7 +40,12 @@ fn move_locally(ctx: &mut Context, args: &MvArgs) -> Result<Planned> {
                 || (!target.ends_with(".md") && ws.absolute(&target).is_dir());
             let target = match ws.state().get_page(&page_id)?.filter(|_| into) {
                 Some(record) => {
-                    let name = record.local_path.rsplit('/').next().unwrap_or_default().to_string();
+                    let name = record
+                        .local_path
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or_default()
+                        .to_string();
                     let dir = target.trim_end_matches('/');
                     if dir.is_empty() {
                         name
@@ -66,8 +71,16 @@ fn move_locally(ctx: &mut Context, args: &MvArgs) -> Result<Planned> {
             }
         }
     };
-    let sibling = if reorder { Some(reorder_target(ctx, &page_id, args)?) } else { None };
-    Ok(Planned { page_id, moved, sibling })
+    let sibling = if reorder {
+        Some(reorder_target(ctx, &page_id, args)?)
+    } else {
+        None
+    };
+    Ok(Planned {
+        page_id,
+        moved,
+        sibling,
+    })
 }
 
 fn result(planned: &Planned, pushed: bool, reordered: bool) -> serde_json::Value {
@@ -90,7 +103,8 @@ pub fn run(ctx: &mut Context, args: &MvArgs) -> Result<Output> {
         "Moved {} -> {}\n{}",
         planned.moved.from,
         planned.moved.to,
-        ctx.style.dim("Run `confed push` to apply it on the server.\n")
+        ctx.style
+            .dim("Run `confed push` to apply it on the server.\n")
     );
     Ok(Output::new(result(&planned, false, false), human))
 }
@@ -109,28 +123,46 @@ pub async fn run_and_push(ctx: &mut Context, args: &MvArgs) -> Result<Output> {
     let ws = ctx.workspace_mut()?;
     let _lock = ws.lock()?;
     let outcome = engine
-        .push(ws, &PushOptions { scope: vec![new_path.clone()], ..Default::default() })
+        .push(
+            ws,
+            &PushOptions {
+                scope: vec![new_path.clone()],
+                ..Default::default()
+            },
+        )
         .await?;
     if let Some(refused) = outcome.cross_space.first().or(outcome.skipped.first()) {
-        return Err(ConfedError::state(format!("{}: {}", refused.path, refused.reason)));
+        return Err(ConfedError::state(format!(
+            "{}: {}",
+            refused.path, refused.reason
+        )));
     }
     if let Some(failed) = outcome.failed.first() {
-        return Err(ConfedError::Other(format!("{}: {}", failed.page_id, failed.error)));
+        return Err(ConfedError::Other(format!(
+            "{}: {}",
+            failed.page_id, failed.error
+        )));
     }
     let pushed = !outcome.pushed.is_empty() || !outcome.created.is_empty();
     let mut reordered = false;
     let sibling = match (args.position, &planned.sibling) {
         (Some(index), Some(_)) => {
             let ws = ctx.workspace()?;
-            let space =
-                confed_api::SpaceId { key: ws.space_key()?, numeric: ws.space_numeric_id()? };
+            let space = confed_api::SpaceId {
+                key: ws.space_key()?,
+                numeric: ws.space_numeric_id()?,
+            };
             Some(position_target_now(&client, &space, &page_id, index).await?)
         }
         (_, planned) => planned.clone(),
     };
     if let Some(Some(target)) = &sibling {
         client
-            .move_page(&confed_api::PageId::new(&page_id), &target.parent, target.position)
+            .move_page(
+                &confed_api::PageId::new(&page_id),
+                &target.parent,
+                target.position,
+            )
             .await?;
         reordered = true;
         if client.flavor() == confed_api::Flavor::DataCenter {
@@ -187,7 +219,9 @@ fn reorder_target(ctx: &Context, page_id: &str, args: &MvArgs) -> Result<Option<
             position: confed_api::Position::After(numeric(&sibling)?),
         }));
     }
-    let Some(index) = args.position else { return Ok(None) };
+    let Some(index) = args.position else {
+        return Ok(None);
+    };
     let own_parent = parent_of(page_id)?;
     let contained = confed_core::sync::contained_pages(ws)?;
     let listed: Vec<Listed> = ws
@@ -234,7 +268,11 @@ fn position_target(
         .filter(|r| r.parent_id.as_deref() == own_parent && r.page_id != page_id)
         .filter(|r| own_parent.is_some() || !r.contained)
         .collect();
-    siblings.sort_by(|a, b| a.position.cmp(&b.position).then_with(|| a.title.cmp(&b.title)));
+    siblings.sort_by(|a, b| {
+        a.position
+            .cmp(&b.position)
+            .then_with(|| a.title.cmp(&b.title))
+    });
     let index = usize::try_from(index.max(0)).unwrap_or(0);
     let parent = confed_api::PageId::new(own_parent.unwrap_or_default());
     Ok(match (siblings.get(index), siblings.last()) {
@@ -280,7 +318,9 @@ async fn position_target_now(
 /// move between spaces, which only `confed instance mv` makes: say how, with
 /// the paths as that command takes them, and touch nothing (exit 2).
 fn refuse_other_space(ctx: &Context, source: &str, destination: &str) -> Result<()> {
-    let Ok(instance) = ctx.instance() else { return Ok(()) };
+    let Ok(instance) = ctx.instance() else {
+        return Ok(());
+    };
     let ws = ctx.workspace()?;
     let own = ws.space_key()?;
     let (member, rest) = match crate::context::split_space_ref(destination) {
@@ -300,7 +340,9 @@ fn refuse_other_space(ctx: &Context, source: &str, destination: &str) -> Result<
                     other => absolute.push(other),
                 }
             }
-            let Some(member) = instance.member_for_path(&absolute)? else { return Ok(()) };
+            let Some(member) = instance.member_for_path(&absolute)? else {
+                return Ok(());
+            };
             if member.space_key.eq_ignore_ascii_case(&own) {
                 return Ok(());
             }
@@ -362,7 +404,12 @@ mod tests {
             page("4", None, Some(4), "Me"),
             folder,
         ];
-        let at = |index| position_target("4", None, &listed, index).unwrap().unwrap().position;
+        let at = |index| {
+            position_target("4", None, &listed, index)
+                .unwrap()
+                .unwrap()
+                .position
+        };
         assert_eq!(at(0), confed_api::Position::Before(2), "Zulu comes first");
         assert_eq!(at(1), confed_api::Position::Before(1));
         assert_eq!(at(9), confed_api::Position::After(3));

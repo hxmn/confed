@@ -76,7 +76,10 @@ pub struct Frontmatter {
 
 impl Frontmatter {
     pub fn new_local(title: impl Into<String>) -> Self {
-        Self { title: title.into(), ..Default::default() }
+        Self {
+            title: title.into(),
+            ..Default::default()
+        }
     }
 
     pub fn page_id(&self) -> Option<&str> {
@@ -128,7 +131,10 @@ impl MarkdownFile {
         let stripped = marks::strip(&body.into());
         let mut marks = stripped.marks;
         for existing in &self.marks {
-            if !marks.iter().any(|m| m.id == existing.id && m.text == existing.text) {
+            if !marks
+                .iter()
+                .any(|m| m.id == existing.id && m.text == existing.text)
+            {
                 marks.push(existing.clone());
             }
         }
@@ -164,7 +170,12 @@ impl MarkdownFile {
             } else {
                 continue;
             };
-            out.push(PlacedMark { id: m.id.clone(), start, end, note: m.note.clone() });
+            out.push(PlacedMark {
+                id: m.id.clone(),
+                start,
+                end,
+                note: m.note.clone(),
+            });
         }
         out
     }
@@ -186,7 +197,9 @@ impl MarkdownFile {
     /// A table's column padding is layout, not content, and is taken out
     /// first: re-padding a table is not an edit.
     pub fn content_hash(&self) -> String {
-        self.hash_with(&confed_converter::normalize_table_padding(&self.body.replace("\r\n", "\n")))
+        self.hash_with(&confed_converter::normalize_table_padding(
+            &self.body.replace("\r\n", "\n"),
+        ))
     }
 
     /// Whether this file's body is the one `base` was taken of, whatever its
@@ -228,7 +241,12 @@ impl MarkdownFile {
         );
         hasher.update(b"\0body\0");
         // Line endings and edge blank lines are not content (ADR-0013#d167)
-        hasher.update(body.replace("\r\n", "\n").trim_start_matches('\n').trim_end().as_bytes());
+        hasher.update(
+            body.replace("\r\n", "\n")
+                .trim_start_matches('\n')
+                .trim_end()
+                .as_bytes(),
+        );
         crate::state::hex(&hasher.finalize())
     }
 
@@ -286,7 +304,9 @@ impl MarkdownFile {
 /// not confed pages and are skipped by the scanner rather than treated as errors.
 pub fn split(content: &str) -> Option<(&str, &str)> {
     let content = content.strip_prefix('\u{feff}').unwrap_or(content);
-    let rest = content.strip_prefix("---\r\n").or_else(|| content.strip_prefix("---\n"))?;
+    let rest = content
+        .strip_prefix("---\r\n")
+        .or_else(|| content.strip_prefix("---\n"))?;
 
     let mut offset = 0usize;
     for line in rest.split_inclusive('\n') {
@@ -294,7 +314,9 @@ pub fn split(content: &str) -> Option<(&str, &str)> {
         if trimmed == "---" || trimmed == "..." {
             let yaml = &rest[..offset];
             let body = &rest[offset + line.len()..];
-            let body = body.strip_prefix("\r\n").or_else(|| body.strip_prefix('\n'));
+            let body = body
+                .strip_prefix("\r\n")
+                .or_else(|| body.strip_prefix('\n'));
             return Some((yaml, body.unwrap_or(&rest[offset + line.len()..])));
         }
         offset += line.len();
@@ -317,7 +339,9 @@ pub fn parse(content: &str, path: &str) -> Result<MarkdownFile> {
         serde_norway::from_str(yaml)?
     };
     let Value::Mapping(mut map) = value else {
-        return Err(ConfedError::state(format!("{path}: frontmatter must be a YAML mapping")));
+        return Err(ConfedError::state(format!(
+            "{path}: frontmatter must be a YAML mapping"
+        )));
     };
 
     let title = match map.remove(Value::from("title")) {
@@ -377,7 +401,13 @@ pub fn parse(content: &str, path: &str) -> Result<MarkdownFile> {
 
     // A CRLF file must not read as edited (ADR-0013#d168)
     let mut file = MarkdownFile::new(
-        Frontmatter { title, labels, parent_id, managed, extra: map },
+        Frontmatter {
+            title,
+            labels,
+            parent_id,
+            managed,
+            extra: map,
+        },
         body.replace("\r\n", "\n"),
     );
     // Lines are counted from the top of the file, as an editor does (ADR-0013#d169)
@@ -409,13 +439,29 @@ pub fn detect_tampering(file: &Managed, expected: &Managed) -> Vec<Tampering> {
     let mut out = Vec::new();
     let mut check = |field: &'static str, expected: String, found: String| {
         if expected != found {
-            out.push(Tampering { field, expected, found });
+            out.push(Tampering {
+                field,
+                expected,
+                found,
+            });
         }
     };
     check("page_id", expected.page_id.clone(), file.page_id.clone());
-    check("space_key", expected.space_key.clone(), file.space_key.clone());
-    check("version", expected.version.to_string(), file.version.to_string());
-    check("schema", expected.schema.to_string(), file.schema.to_string());
+    check(
+        "space_key",
+        expected.space_key.clone(),
+        file.space_key.clone(),
+    );
+    check(
+        "version",
+        expected.version.to_string(),
+        file.version.to_string(),
+    );
+    check(
+        "schema",
+        expected.schema.to_string(),
+        file.schema.to_string(),
+    );
     out
 }
 
@@ -489,11 +535,19 @@ mod tests {
         padded.body = format!("\n\r\n{}", file.body);
         assert_eq!(padded.content_hash(), file.content_hash());
         let written = parse(&padded.render().unwrap(), "x.md").unwrap();
-        assert_eq!(written.content_hash(), padded.content_hash(), "as written back");
+        assert_eq!(
+            written.content_hash(),
+            padded.content_hash(),
+            "as written back"
+        );
 
         let mut indented = file.clone();
         indented.body = format!("    {}", file.body);
-        assert_ne!(indented.content_hash(), file.content_hash(), "indentation is content");
+        assert_ne!(
+            indented.content_hash(),
+            file.content_hash(),
+            "indentation is content"
+        );
     }
 
     #[test]
@@ -557,7 +611,10 @@ mod tests {
 
     #[test]
     fn body_only_documents_split_correctly() {
-        assert_eq!(split("---\ntitle: x\n---\nbody\n"), Some(("title: x\n", "body\n")));
+        assert_eq!(
+            split("---\ntitle: x\n---\nbody\n"),
+            Some(("title: x\n", "body\n"))
+        );
         assert_eq!(split("no frontmatter"), None);
         assert_eq!(split("---\ntitle: x\n"), None);
     }
@@ -580,11 +637,16 @@ mod tests {
 
     #[test]
     fn marks_follow_their_text_through_a_body_change() {
-        let mut file =
-            parse("---\ntitle: T\n---\n\nA <!--c new q-->draft<!--/c new--> here.\n", "T.md")
-                .unwrap();
+        let mut file = parse(
+            "---\ntitle: T\n---\n\nA <!--c new q-->draft<!--/c new--> here.\n",
+            "T.md",
+        )
+        .unwrap();
         file.set_body("Intro.\n\nA draft here, moved.\n");
-        assert!(file.render().unwrap().contains("A <!--c new q-->draft<!--/c new--> here, moved."));
+        assert!(file
+            .render()
+            .unwrap()
+            .contains("A <!--c new q-->draft<!--/c new--> here, moved."));
 
         file.set_body("draft draft\n");
         assert!(!file.render().unwrap().contains("<!--c"));

@@ -2,7 +2,10 @@ use super::*;
 
 #[test]
 fn scope_patterns_select_paths_and_subtrees() {
-    assert!(path_matches("Handbook/Onboarding.md", "Handbook/Onboarding.md"));
+    assert!(path_matches(
+        "Handbook/Onboarding.md",
+        "Handbook/Onboarding.md"
+    ));
     assert!(path_matches("Handbook/**", "Handbook/Onboarding.md"));
     assert!(path_matches("Handbook/**", "Handbook/Deep/Nested.md"));
     assert!(path_matches("*.md", "Root.md"));
@@ -13,8 +16,14 @@ fn scope_patterns_select_paths_and_subtrees() {
 fn a_folder_or_a_page_selects_its_subtree() {
     for folder in ["Team Handbook", "Team Handbook/", "Team Handbook.md"] {
         assert!(path_matches(folder, "Team Handbook.md"), "{folder}");
-        assert!(path_matches(folder, "Team Handbook/Onboarding.md"), "{folder}");
-        assert!(path_matches(folder, "Team Handbook/Onboarding/Week One.md"), "{folder}");
+        assert!(
+            path_matches(folder, "Team Handbook/Onboarding.md"),
+            "{folder}"
+        );
+        assert!(
+            path_matches(folder, "Team Handbook/Onboarding/Week One.md"),
+            "{folder}"
+        );
         assert!(!path_matches(folder, "Team Handbook 2.md"), "{folder}");
         assert!(!path_matches(folder, "Team Handbook 2/Plan.md"), "{folder}");
     }
@@ -25,11 +34,19 @@ fn a_folder_or_a_page_selects_its_subtree() {
 
 #[test]
 fn a_scope_argument_that_selects_nothing_is_named() {
-    let pages = [("1001", "Team Handbook.md"), ("1002", "Team Handbook/Onboarding.md")];
-    let scope: Vec<String> =
-        ["Team Handbook", "1002", "nosuch.md"].iter().map(|s| s.to_string()).collect();
+    let pages = [
+        ("1001", "Team Handbook.md"),
+        ("1002", "Team Handbook/Onboarding.md"),
+    ];
+    let scope: Vec<String> = ["Team Handbook", "1002", "nosuch.md"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
     assert_eq!(unmatched_scope(&scope, pages), ["nosuch.md"]);
-    assert_eq!(no_page_matches(&["nosuch.md"]).exit_code(), crate::error::ExitCode::NotFound);
+    assert_eq!(
+        no_page_matches(&["nosuch.md"]).exit_code(),
+        crate::error::ExitCode::NotFound
+    );
 }
 
 #[test]
@@ -87,7 +104,10 @@ fn a_remote_deletion_with_local_edits_is_blocked_unless_forced() {
         &remote,
         Some(&status),
         None,
-        &PullOptions { force: true, ..Default::default() },
+        &PullOptions {
+            force: true,
+            ..Default::default()
+        },
         false,
     );
     assert_eq!(forced, PullAction::Delete);
@@ -135,7 +155,10 @@ fn diverged_pages_merge_by_default_and_block_with_no_merge() {
             &remote,
             Some(&status),
             None,
-            &PullOptions { no_merge: true, ..Default::default() },
+            &PullOptions {
+                no_merge: true,
+                ..Default::default()
+            },
             false
         ),
         PullAction::Blocked(_)
@@ -145,7 +168,10 @@ fn diverged_pages_merge_by_default_and_block_with_no_merge() {
             &remote,
             Some(&status),
             None,
-            &PullOptions { force: true, ..Default::default() },
+            &PullOptions {
+                force: true,
+                ..Default::default()
+            },
             false
         ),
         PullAction::Overwrite
@@ -218,9 +244,14 @@ fn the_conversion_context_is_rebuilt_when_its_index_moves() {
         synced_at: now(),
         render_key: String::new(),
     };
-    ws.state().upsert_page(&record("1001", "Team Handbook", "Team Handbook.md")).unwrap();
+    ws.state()
+        .upsert_page(&record("1001", "Team Handbook", "Team Handbook.md"))
+        .unwrap();
     let opts = page_convert_options(&ws, "Team Handbook.md").unwrap();
-    assert_eq!(opts.page_titles.get("1001").map(String::as_str), Some("Team Handbook"));
+    assert_eq!(
+        opts.page_titles.get("1001").map(String::as_str),
+        Some("Team Handbook")
+    );
 
     let before = ws.state().index_generation();
     let mut bumped = record("1001", "Team Handbook", "Team Handbook.md");
@@ -228,14 +259,29 @@ fn the_conversion_context_is_rebuilt_when_its_index_moves() {
     ws.state().upsert_page(&bumped).unwrap();
     assert_eq!(ws.state().index_generation(), before);
 
-    ws.state().upsert_page(&record("1001", "Onboarding", "Onboarding.md")).unwrap();
-    ws.state().upsert_page(&record("1002", "Фраза", "Фраза.md")).unwrap();
+    ws.state()
+        .upsert_page(&record("1001", "Onboarding", "Onboarding.md"))
+        .unwrap();
+    ws.state()
+        .upsert_page(&record("1002", "Фраза", "Фраза.md"))
+        .unwrap();
     let opts = page_convert_options(&ws, "Onboarding.md").unwrap();
-    assert_eq!(opts.page_titles.get("1001").map(String::as_str), Some("Onboarding"));
-    assert_eq!(opts.page_links.by_id.get("1002").map(String::as_str), Some("Фраза.md"));
+    assert_eq!(
+        opts.page_titles.get("1001").map(String::as_str),
+        Some("Onboarding")
+    );
+    assert_eq!(
+        opts.page_links.by_id.get("1002").map(String::as_str),
+        Some("Фраза.md")
+    );
 
     ws.state().set_meta("space_key", "ENG").unwrap();
-    assert_eq!(page_convert_options(&ws, "Onboarding.md").unwrap().space_key, "ENG");
+    assert_eq!(
+        page_convert_options(&ws, "Onboarding.md")
+            .unwrap()
+            .space_key,
+        "ENG"
+    );
 }
 
 #[test]

@@ -36,12 +36,19 @@ pub fn is_storable(name: &str) -> bool {
 /// character in it, a trailing dot or space, or a device name (`CON`,
 /// `aux.txt`).
 pub fn windows_allows(name: &str) -> bool {
-    if name.chars().any(|c| matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') || c.is_control())
+    if name
+        .chars()
+        .any(|c| matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') || c.is_control())
         || name.ends_with(['.', ' '])
     {
         return false;
     }
-    let stem = name.split('.').next().unwrap_or(name).trim_end().to_ascii_uppercase();
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or(name)
+        .trim_end()
+        .to_ascii_uppercase();
     let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || (stem.len() == 4
             && (stem.starts_with("COM") || stem.starts_with("LPT"))
@@ -57,11 +64,15 @@ pub const NAMES_ARE_CASE_SENSITIVE: bool = !cfg!(any(windows, target_os = "macos
 /// Delete stale partial downloads left in a sidecar directory by an interrupted
 /// pull. Returns how many went. Unreadable entries are left alone.
 pub fn remove_stale_partials(sidecar_dir: &Path) -> usize {
-    let Ok(entries) = std::fs::read_dir(sidecar_dir) else { return 0 };
+    let Ok(entries) = std::fs::read_dir(sidecar_dir) else {
+        return 0;
+    };
     let mut removed = 0;
     for entry in entries.filter_map(std::result::Result::ok) {
         let path = entry.path();
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
         if is_partial(name) && path.is_file() && std::fs::remove_file(&path).is_ok() {
             removed += 1;
         }
@@ -164,7 +175,9 @@ pub fn diff_attachments(
             if !path.is_file() {
                 continue;
             }
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
             // confed's own files and partial downloads are never attachments (ADR-0013#d145)
             if name == crate::comments::COMMENTS_FILENAME
                 || name == crate::paths::STORAGE_FILENAME
@@ -183,7 +196,9 @@ pub fn diff_attachments(
             Some(record) => {
                 let hash = file_sha256(path)?;
                 if record.sha256.as_deref() == Some(hash.as_str()) {
-                    actions.push(AttachmentAction::Unchanged { filename: name.clone() });
+                    actions.push(AttachmentAction::Unchanged {
+                        filename: name.clone(),
+                    });
                 } else {
                     actions.push(AttachmentAction::Reupload {
                         attachment_id: record.attachment_id.clone(),
@@ -191,7 +206,9 @@ pub fn diff_attachments(
                     });
                 }
             }
-            None => actions.push(AttachmentAction::Upload { filename: name.clone() }),
+            None => actions.push(AttachmentAction::Upload {
+                filename: name.clone(),
+            }),
         }
     }
 
@@ -238,7 +255,10 @@ mod tests {
         std::fs::write(&path, &bytes).unwrap();
         let mut hasher = Sha256::new();
         hasher.update(&bytes);
-        assert_eq!(file_sha256(&path).unwrap(), crate::state::hex(&hasher.finalize()));
+        assert_eq!(
+            file_sha256(&path).unwrap(),
+            crate::state::hex(&hasher.finalize())
+        );
     }
 
     fn record(id: &str, filename: &str, sha: &str) -> AttachmentRecord {
@@ -256,7 +276,12 @@ mod tests {
 
     #[test]
     fn a_name_that_is_not_a_plain_file_in_the_sidecar_is_not_storable() {
-        for name in ["diagram.png", "quarterly report (final).pdf", "Отчёт.txt", ".hidden"] {
+        for name in [
+            "diagram.png",
+            "quarterly report (final).pdf",
+            "Отчёт.txt",
+            ".hidden",
+        ] {
             assert!(is_storable(name), "{name}");
         }
         for name in [
@@ -276,8 +301,15 @@ mod tests {
 
     #[test]
     fn names_windows_cannot_keep_are_known() {
-        for name in ["a:b.png", "what?.txt", "CON", "aux.txt", "com1.log", "trailing.", "trailing "]
-        {
+        for name in [
+            "a:b.png",
+            "what?.txt",
+            "CON",
+            "aux.txt",
+            "com1.log",
+            "trailing.",
+            "trailing ",
+        ] {
             assert!(!windows_allows(name), "{name:?}");
         }
         for name in ["diagram.png", "con-call.txt", "COM0.txt", "Фото.jpg"] {
@@ -292,10 +324,19 @@ mod tests {
         std::fs::write(dir.path().join("a.txt"), b"abc").unwrap();
         let sha = file_sha256(&dir.path().join("a.txt")).unwrap();
         let recorded = [record("9", "a.txt", &sha)];
-        assert_eq!(diff_attachments(dir.path(), &recorded).unwrap().len(), 1, "listed unchanged");
-        assert!(unpushed_attachments(dir.path(), &recorded).unwrap().is_empty());
+        assert_eq!(
+            diff_attachments(dir.path(), &recorded).unwrap().len(),
+            1,
+            "listed unchanged"
+        );
+        assert!(unpushed_attachments(dir.path(), &recorded)
+            .unwrap()
+            .is_empty());
         std::fs::write(dir.path().join("b.txt"), b"new").unwrap();
-        assert_eq!(unpushed_attachments(dir.path(), &recorded).unwrap().len(), 1);
+        assert_eq!(
+            unpushed_attachments(dir.path(), &recorded).unwrap().len(),
+            1
+        );
     }
 
     #[test]
@@ -307,7 +348,12 @@ mod tests {
 
         let actions =
             diff_attachments(dir.path(), &[record("att1", "diagram.png", &hash)]).unwrap();
-        assert_eq!(actions, vec![AttachmentAction::Unchanged { filename: "diagram.png".into() }]);
+        assert_eq!(
+            actions,
+            vec![AttachmentAction::Unchanged {
+                filename: "diagram.png".into()
+            }]
+        );
         assert!(!actions[0].is_change());
     }
 
@@ -333,7 +379,9 @@ mod tests {
         std::fs::write(dir.path().join("fresh.png"), b"x").unwrap();
 
         let actions = diff_attachments(dir.path(), &[record("att1", "gone.png", "h")]).unwrap();
-        assert!(actions.contains(&AttachmentAction::Upload { filename: "fresh.png".into() }));
+        assert!(actions.contains(&AttachmentAction::Upload {
+            filename: "fresh.png".into()
+        }));
         assert!(actions.contains(&AttachmentAction::Delete {
             attachment_id: "att1".into(),
             filename: "gone.png".into()
@@ -350,7 +398,10 @@ mod tests {
         replaced.downloaded = false;
 
         let actions = diff_attachments(dir.path(), &[unseen, replaced]).unwrap();
-        assert!(actions.is_empty(), "neither is a deletion to push: {actions:?}");
+        assert!(
+            actions.is_empty(),
+            "neither is a deletion to push: {actions:?}"
+        );
     }
 
     #[test]
@@ -364,7 +415,10 @@ mod tests {
         std::fs::remove_file(dir.path().join(".editorconfig")).unwrap();
         let actions =
             diff_attachments(dir.path(), &[record("att1", ".editorconfig", "h")]).unwrap();
-        assert!(matches!(actions[..], [AttachmentAction::Delete { .. }]), "{actions:?}");
+        assert!(
+            matches!(actions[..], [AttachmentAction::Delete { .. }]),
+            "{actions:?}"
+        );
     }
 
     #[test]
@@ -374,16 +428,26 @@ mod tests {
         stale.downloaded = false;
         let refs = to_refs(&[current, stale]);
         assert_eq!(refs[0].sha256.as_deref(), Some("abc"));
-        assert_eq!(refs[1].sha256, None, "the size beside it is the new version's");
+        assert_eq!(
+            refs[1].sha256, None,
+            "the size beside it is the new version's"
+        );
         assert_eq!(refs[1].file, "b.png");
     }
 
     #[test]
     fn confeds_own_sidecar_files_are_never_treated_as_attachments() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join(crate::comments::COMMENTS_FILENAME), "# Comments\n")
-            .unwrap();
-        std::fs::write(dir.path().join(crate::paths::STORAGE_FILENAME), "<p>body</p>").unwrap();
+        std::fs::write(
+            dir.path().join(crate::comments::COMMENTS_FILENAME),
+            "# Comments\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join(crate::paths::STORAGE_FILENAME),
+            "<p>body</p>",
+        )
+        .unwrap();
         std::fs::write(dir.path().join(".hidden"), "x").unwrap();
 
         assert!(
@@ -402,7 +466,9 @@ mod tests {
         let actions = diff_attachments(dir.path(), &[]).unwrap();
         assert_eq!(
             actions,
-            vec![AttachmentAction::Upload { filename: "video.webm".into() }],
+            vec![AttachmentAction::Upload {
+                filename: "video.webm".into()
+            }],
             "only the completed download is content"
         );
     }
@@ -415,7 +481,10 @@ mod tests {
         std::fs::write(dir.path().join("video.webm.confed-part"), b"scratch").unwrap();
 
         assert_eq!(remove_stale_partials(dir.path()), 2);
-        assert!(dir.path().join("video.webm").exists(), "the attachment survives");
+        assert!(
+            dir.path().join("video.webm").exists(),
+            "the attachment survives"
+        );
         assert!(!dir.path().join(".video.webm.confed-part").exists());
         assert!(!dir.path().join("video.webm.confed-part").exists());
 

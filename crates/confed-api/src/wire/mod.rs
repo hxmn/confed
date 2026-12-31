@@ -75,7 +75,10 @@ pub fn display_url_space(url: &str) -> Option<String> {
     if !matches!(first, "spaces" | "display") {
         return None;
     }
-    segments.next().filter(|s| !s.is_empty()).map(|s| s.to_string())
+    segments
+        .next()
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
 }
 
 #[cfg(test)]
@@ -88,8 +91,11 @@ mod tests {
 
     #[test]
     fn absolute_links_pass_through() {
-        let u = resolve_under_base(&base("https://acme.atlassian.net/wiki/"), "https://cdn.test/x")
-            .unwrap();
+        let u = resolve_under_base(
+            &base("https://acme.atlassian.net/wiki/"),
+            "https://cdn.test/x",
+        )
+        .unwrap();
         assert_eq!(u.as_str(), "https://cdn.test/x");
     }
 
@@ -100,7 +106,10 @@ mod tests {
             "/wiki/api/v2/pages?cursor=abc",
         )
         .unwrap();
-        assert_eq!(u.as_str(), "https://acme.atlassian.net/wiki/api/v2/pages?cursor=abc");
+        assert_eq!(
+            u.as_str(),
+            "https://acme.atlassian.net/wiki/api/v2/pages?cursor=abc"
+        );
     }
 
     #[test]
@@ -120,7 +129,10 @@ mod tests {
             "/download/attachments/1/f.png",
         )
         .unwrap();
-        assert_eq!(dc.as_str(), "https://wiki.corp/confluence/download/attachments/1/f.png");
+        assert_eq!(
+            dc.as_str(),
+            "https://wiki.corp/confluence/download/attachments/1/f.png"
+        );
     }
 
     #[test]
@@ -131,10 +143,15 @@ mod tests {
 
     #[test]
     fn relative_links_resolve_under_the_base() {
-        let u =
-            resolve_under_base(&base("https://wiki.corp/confluence/"), "rest/api/space?start=25")
-                .unwrap();
-        assert_eq!(u.as_str(), "https://wiki.corp/confluence/rest/api/space?start=25");
+        let u = resolve_under_base(
+            &base("https://wiki.corp/confluence/"),
+            "rest/api/space?start=25",
+        )
+        .unwrap();
+        assert_eq!(
+            u.as_str(),
+            "https://wiki.corp/confluence/rest/api/space?start=25"
+        );
     }
 
     #[test]
@@ -236,11 +253,17 @@ mod space_tests {
             space_refusal(400, &dc("A space with key DOCS already exists")),
             Some(R::KeyTaken)
         );
-        assert_eq!(space_refusal(400, &dc("Invalid space key")), Some(R::InvalidKey));
+        assert_eq!(
+            space_refusal(400, &dc("Invalid space key")),
+            Some(R::InvalidKey)
+        );
         assert_eq!(space_refusal(403, "{}"), Some(R::NoPermission));
         assert_eq!(space_refusal(409, "{}"), Some(R::KeyTaken));
         assert_eq!(space_refusal(400, &dc("Space name is too long")), None);
-        assert_eq!(server_message(&dc("Invalid space key")), "Invalid space key");
+        assert_eq!(
+            server_message(&dc("Invalid space key")),
+            "Invalid space key"
+        );
         let unauthorized =
             r#"{"statusCode":400,"data":{"authorized":false,"valid":false,"errors":[]}}"#;
         assert_eq!(space_refusal(400, unauthorized), Some(R::NoPermission));

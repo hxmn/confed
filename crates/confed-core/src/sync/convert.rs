@@ -85,9 +85,16 @@ impl ConvertContext {
         }
         let ctx = ConvertContext::load(ws)?;
         let links = ctx.base_links(ws)?;
-        let fresh = CachedContext { generation, ctx: Arc::new(ctx), links: Arc::new(links) };
-        *ws.convert_cache.borrow_mut() =
-            Some(CachedContext { generation, ctx: fresh.ctx.clone(), links: fresh.links.clone() });
+        let fresh = CachedContext {
+            generation,
+            ctx: Arc::new(ctx),
+            links: Arc::new(links),
+        };
+        *ws.convert_cache.borrow_mut() = Some(CachedContext {
+            generation,
+            ctx: fresh.ctx.clone(),
+            links: fresh.links.clone(),
+        });
         Ok(fresh)
     }
 

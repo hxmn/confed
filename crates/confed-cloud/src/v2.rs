@@ -23,7 +23,10 @@ pub struct Space {
 impl Space {
     pub fn into_domain(self) -> confed_api::types::Space {
         confed_api::types::Space {
-            id: SpaceId { key: self.key.clone(), numeric: Some(self.id.as_string()) },
+            id: SpaceId {
+                key: self.key.clone(),
+                numeric: Some(self.id.as_string()),
+            },
             name: self.name.unwrap_or(self.key),
             kind: self.kind,
             homepage_id: self.homepage_id.map(|h| PageId::new(h.as_string())),
@@ -64,7 +67,10 @@ pub struct Body {
 
 impl Body {
     pub fn storage_value(&self) -> String {
-        self.storage.as_ref().and_then(|s| s.value.clone()).unwrap_or_default()
+        self.storage
+            .as_ref()
+            .and_then(|s| s.value.clone())
+            .unwrap_or_default()
     }
 }
 
@@ -127,13 +133,19 @@ impl Page {
                 .map(Id::as_string),
             position: self.position,
             version: version.and_then(|v| v.number).unwrap_or(1),
-            status: self.status.as_deref().map(PageStatus::parse).unwrap_or(PageStatus::Current),
+            status: self
+                .status
+                .as_deref()
+                .map(PageStatus::parse)
+                .unwrap_or(PageStatus::Current),
             labels: self
                 .labels
                 .as_ref()
                 .map(|l| l.results.iter().map(|x| x.name.clone()).collect()),
             // v2 pages name their author only by account id (SPEC-0001#s42)
-            author: version.and_then(|v| v.author_id.clone()).or_else(|| self.author_id.clone()),
+            author: version
+                .and_then(|v| v.author_id.clone())
+                .or_else(|| self.author_id.clone()),
             created_at: self.created_at.clone(),
             updated_at: version.and_then(|v| v.created_at.clone()),
         }
@@ -141,8 +153,15 @@ impl Page {
 
     pub fn into_domain(self, space_key: &str) -> confed_api::types::Page {
         let summary = self.summary(space_key);
-        let body_storage = self.body.as_ref().map(|b| b.storage_value()).unwrap_or_default();
-        confed_api::types::Page { summary, body_storage }
+        let body_storage = self
+            .body
+            .as_ref()
+            .map(|b| b.storage_value())
+            .unwrap_or_default();
+        confed_api::types::Page {
+            summary,
+            body_storage,
+        }
     }
 }
 
@@ -235,11 +254,17 @@ impl Comment {
                 .page_id
                 .map(|p| PageId::new(p.as_string()))
                 .unwrap_or_else(|| fallback_page.clone()),
-            parent_comment_id: self.parent_comment_id.map(|p| CommentId::new(p.as_string())),
+            parent_comment_id: self
+                .parent_comment_id
+                .map(|p| CommentId::new(p.as_string())),
             kind,
             author: version.as_ref().and_then(|v| v.author_id.clone()),
             created_at: version.as_ref().and_then(|v| v.created_at.clone()),
-            body_storage: self.body.as_ref().map(|b| b.storage_value()).unwrap_or_default(),
+            body_storage: self
+                .body
+                .as_ref()
+                .map(|b| b.storage_value())
+                .unwrap_or_default(),
             resolved: status.eq_ignore_ascii_case("resolved"),
             anchor,
         }
@@ -329,9 +354,15 @@ mod tests {
         assert_eq!(domain.summary.version, 7);
         assert_eq!(domain.summary.parent_id, Some(PageId::new("900")));
         assert_eq!(domain.summary.space_key, "DOCS");
-        assert_eq!(domain.summary.labels, Some(vec!["guide".to_string(), "team".to_string()]));
+        assert_eq!(
+            domain.summary.labels,
+            Some(vec!["guide".to_string(), "team".to_string()])
+        );
         assert_eq!(domain.summary.status, PageStatus::Current);
-        assert_eq!(domain.summary.updated_at.as_deref(), Some("2026-02-02T00:00:00Z"));
+        assert_eq!(
+            domain.summary.updated_at.as_deref(),
+            Some("2026-02-02T00:00:00Z")
+        );
     }
 
     #[test]
@@ -377,7 +408,10 @@ mod tests {
         let open = mk("open");
         assert!(!open.resolved);
         assert_eq!(open.anchor.as_ref().unwrap().text, "checklist");
-        assert_eq!(open.anchor.as_ref().unwrap().marker_ref.as_deref(), Some("m-1"));
+        assert_eq!(
+            open.anchor.as_ref().unwrap().marker_ref.as_deref(),
+            Some("m-1")
+        );
         assert!(mk("resolved").resolved);
         assert!(mk("dangling").anchor.unwrap().orphaned);
     }

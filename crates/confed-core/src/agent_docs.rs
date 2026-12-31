@@ -63,7 +63,10 @@ pub fn write(
     rules: Option<&Rules>,
 ) -> Result<Vec<String>> {
     let instance = instance_of(dir);
-    let content = with_rules(&render_in(base_url, flavor, space_key, instance.as_deref()), rules);
+    let content = with_rules(
+        &render_in(base_url, flavor, space_key, instance.as_deref()),
+        rules,
+    );
     let mut written = Vec::new();
     for name in FILENAMES {
         write_file(dir, name, &content)?;
@@ -109,8 +112,10 @@ fn merge_contract(existing: &str, generated: &str) -> String {
     if let (Some(open), Some(close)) = (existing.find(BLOCK_OPEN), existing.find(BLOCK_CLOSE)) {
         if open < close {
             let after = &existing[close + BLOCK_CLOSE.len()..];
-            let after =
-                after.strip_prefix("\r\n").or_else(|| after.strip_prefix('\n')).unwrap_or(after);
+            let after = after
+                .strip_prefix("\r\n")
+                .or_else(|| after.strip_prefix('\n'))
+                .unwrap_or(after);
             return format!("{}{block}{after}", &existing[..open]);
         }
     }
@@ -127,8 +132,12 @@ fn merge_contract(existing: &str, generated: &str) -> String {
 /// They are the page as last synced with the server, not the working file: an
 /// unpushed edit, or a merge left half done, never becomes an instruction.
 pub fn current_rules(ws: &Workspace) -> Result<Option<Rules>> {
-    let Some(page_id) = ws.rules_page_id()? else { return Ok(None) };
-    let Some(record) = ws.state().get_page(&page_id)? else { return Ok(None) };
+    let Some(page_id) = ws.rules_page_id()? else {
+        return Ok(None);
+    };
+    let Some(record) = ws.state().get_page(&page_id)? else {
+        return Ok(None);
+    };
 
     // Rendered from the root, where the contract files are (ADR-0013#d143)
     let mut opts = sync::page_convert_options(ws, FILENAMES[0])?;
@@ -169,7 +178,10 @@ pub fn sync_rules(ws: &Workspace) -> Result<RulesSync> {
                 let base_url = ws.base_url()?.unwrap_or_default();
                 let flavor = ws.flavor()?.unwrap_or(Flavor::Cloud);
                 let space = ws.space_key().unwrap_or_default();
-                Some(with_rules(&render(&base_url, flavor, &space), rules.as_ref()))
+                Some(with_rules(
+                    &render(&base_url, flavor, &space),
+                    rules.as_ref(),
+                ))
             }
             Err(_) => None,
         };
@@ -186,16 +198,25 @@ pub fn sync_rules(ws: &Workspace) -> Result<RulesSync> {
 /// already at work has the old rules in its context and has to read the new.
 pub fn sync_rules_after(ws: &Workspace) -> Option<String> {
     match sync_rules(ws) {
-        Err(e) => Some(format!("could not refresh the rules in {}: {e}", FILENAMES.join(" and "))),
+        Err(e) => Some(format!(
+            "could not refresh the rules in {}: {e}",
+            FILENAMES.join(" and ")
+        )),
         Ok(sync) if sync.written.is_empty() => None,
-        Ok(RulesSync { rules: Some(rules), written }) => Some(format!(
+        Ok(RulesSync {
+            rules: Some(rules),
+            written,
+        }) => Some(format!(
             "the rules of this space changed: {} now carry version {} of \"{}\" — \
              an agent working here should read them again",
             written.join(" and "),
             rules.version,
             rules.title
         )),
-        Ok(RulesSync { rules: None, written }) => Some(format!(
+        Ok(RulesSync {
+            rules: None,
+            written,
+        }) => Some(format!(
             "the rules page is no longer in this workspace, so its rules were removed from {}",
             written.join(" and ")
         )),
@@ -238,8 +259,13 @@ fn split_rules(content: &str) -> (&str, &str) {
             None if text.starts_with(RULES_OPEN) => open = Some(offset),
             Some(start) if text == RULES_CLOSE => {
                 let after = &content[offset + line.len()..];
-                let after = after.strip_prefix("\r\n").or_else(|| after.strip_prefix('\n'));
-                return (&content[..start], after.unwrap_or(&content[offset + line.len()..]));
+                let after = after
+                    .strip_prefix("\r\n")
+                    .or_else(|| after.strip_prefix('\n'));
+                return (
+                    &content[..start],
+                    after.unwrap_or(&content[offset + line.len()..]),
+                );
             }
             _ => {}
         }
@@ -254,12 +280,27 @@ fn split_rules(content: &str) -> (&str, &str) {
 }
 
 fn rules_block(rules: &Rules) -> String {
-    let Rules { page_id, title, path, version, author, updated, markdown } = rules;
+    let Rules {
+        page_id,
+        title,
+        path,
+        version,
+        author,
+        updated,
+        markdown,
+    } = rules;
     // A page quoting the closing line would end the copy early (ADR-0013#d144)
-    let mut body: String =
-        markdown.trim().lines().filter(|l| l.trim() != RULES_CLOSE).collect::<Vec<_>>().join("\n");
+    let mut body: String = markdown
+        .trim()
+        .lines()
+        .filter(|l| l.trim() != RULES_CLOSE)
+        .collect::<Vec<_>>()
+        .join("\n");
     if body.chars().count() > RULES_MAX_CHARS {
-        let cut = body.char_indices().nth(RULES_MAX_CHARS).map_or(body.len(), |(i, _)| i);
+        let cut = body
+            .char_indices()
+            .nth(RULES_MAX_CHARS)
+            .map_or(body.len(), |(i, _)| i);
         let cut = body[..cut].rfind('\n').unwrap_or(cut);
         body.truncate(cut);
         body.push_str(&format!(
@@ -292,7 +333,10 @@ fn rules_block(rules: &Rules) -> String {
 /// The confed version stamped into a generated contract, if it has one. Files
 /// from before the stamp existed, or hand-written ones, report `None`.
 pub fn generated_version(content: &str) -> Option<&str> {
-    let stamp = content.lines().map(str::trim).find_map(|l| l.strip_prefix(STAMP_PREFIX))?;
+    let stamp = content
+        .lines()
+        .map(str::trim)
+        .find_map(|l| l.strip_prefix(STAMP_PREFIX))?;
     Some(stamp.strip_suffix("-->")?.trim())
 }
 
@@ -332,7 +376,14 @@ pub fn instance_of(dir: &Path) -> Option<String> {
     let root = crate::instance::find_root(dir.parent()?)?;
     let instance = crate::instance::Instance::open(&root).ok()?;
     let member = instance.member_for_path(dir).ok()??;
-    Some(member.dir.split('/').map(|_| "..").collect::<Vec<_>>().join("/"))
+    Some(
+        member
+            .dir
+            .split('/')
+            .map(|_| "..")
+            .collect::<Vec<_>>()
+            .join("/"),
+    )
 }
 
 pub fn render(base_url: &str, flavor: Flavor, space_key: &str) -> String {
@@ -680,7 +731,9 @@ pub fn refresh_member(ws: &Workspace) -> Result<Vec<String>> {
 }
 
 fn render_in(base_url: &str, flavor: Flavor, space_key: &str, instance: Option<&str>) -> String {
-    let instance_note = instance.map(|up| instance_section(space_key, up)).unwrap_or_default();
+    let instance_note = instance
+        .map(|up| instance_section(space_key, up))
+        .unwrap_or_default();
     let flavor_note = match flavor {
         Flavor::Cloud => "Confluence Cloud (REST v2). Inline comments can be created and resolved.",
         Flavor::DataCenter => {
@@ -1048,8 +1101,11 @@ Complete your <!--c 77120 Alice Ng: Link the template? (+2)-->first week checkli
 mod tests {
     #[test]
     fn a_file_somebody_wrote_keeps_its_text_around_the_contract() {
-        let generated =
-            format!("{}{} -->\n# confed workspace\n\nv1\n", super::STAMP_PREFIX, super::VERSION);
+        let generated = format!(
+            "{}{} -->\n# confed workspace\n\nv1\n",
+            super::STAMP_PREFIX,
+            super::VERSION
+        );
         let own = "# House rules\n\nAlways run the linter.\n";
         let merged = super::merge_contract(own, &generated);
         assert!(merged.starts_with(own), "{merged}");
@@ -1058,7 +1114,10 @@ mod tests {
 
         let edited = format!("{merged}\nA note below.\n");
         let again = super::merge_contract(&edited, &generated.replace("v1", "v2"));
-        assert!(again.starts_with(own) && again.ends_with("\nA note below.\n"), "{again}");
+        assert!(
+            again.starts_with(own) && again.ends_with("\nA note below.\n"),
+            "{again}"
+        );
         assert!(again.contains("v2") && !again.contains("v1"), "{again}");
 
         assert_eq!(super::merge_contract(&generated, "new"), "new");
@@ -1069,8 +1128,14 @@ mod tests {
     #[test]
     fn both_agent_files_are_written_with_identical_content() {
         let dir = tempfile::tempdir().unwrap();
-        let written =
-            write(dir.path(), "https://x.atlassian.net/wiki", Flavor::Cloud, "DOCS", None).unwrap();
+        let written = write(
+            dir.path(),
+            "https://x.atlassian.net/wiki",
+            Flavor::Cloud,
+            "DOCS",
+            None,
+        )
+        .unwrap();
         assert_eq!(written, ["CLAUDE.md", "AGENTS.md"]);
 
         let claude = std::fs::read_to_string(dir.path().join("CLAUDE.md")).unwrap();
@@ -1091,12 +1156,26 @@ mod tests {
         let dir = root.path().join("DOCS");
         Workspace::create(&dir).unwrap();
 
-        write(&dir, "https://wiki.example.test", Flavor::DataCenter, "DOCS", None).unwrap();
+        write(
+            &dir,
+            "https://wiki.example.test",
+            Flavor::DataCenter,
+            "DOCS",
+            None,
+        )
+        .unwrap();
         let alone = std::fs::read_to_string(dir.join("CLAUDE.md")).unwrap();
         assert!(!alone.contains("Part of an instance"), "not registered yet");
 
         instance.add_member("DOCS", None, "DOCS").unwrap();
-        write(&dir, "https://wiki.example.test", Flavor::DataCenter, "DOCS", None).unwrap();
+        write(
+            &dir,
+            "https://wiki.example.test",
+            Flavor::DataCenter,
+            "DOCS",
+            None,
+        )
+        .unwrap();
         let member = std::fs::read_to_string(dir.join("CLAUDE.md")).unwrap();
         assert!(member.contains("## Part of an instance"));
         assert!(member.contains("instance root at `..`"));
@@ -1117,7 +1196,10 @@ mod tests {
             "| `DOCS` | `DOCS/` |",
             "\"exit_code\": 0",
         ] {
-            assert!(rooted.contains(required), "the root contract is missing: {required}");
+            assert!(
+                rooted.contains(required),
+                "the root contract is missing: {required}"
+            );
         }
     }
 
@@ -1133,7 +1215,10 @@ mod tests {
             "confed:new",
             ".state.db",
         ] {
-            assert!(doc.contains(required), "agent contract is missing: {required}");
+            assert!(
+                doc.contains(required),
+                "agent contract is missing: {required}"
+            );
         }
     }
 
@@ -1149,7 +1234,10 @@ mod tests {
             "confed instance clone KEY` finishes",
             "is 7, never 3",
         ] {
-            assert!(root.contains(required), "root contract is missing: {required}");
+            assert!(
+                root.contains(required),
+                "root contract is missing: {required}"
+            );
         }
         let workspace = render("https://wiki.corp", Flavor::Cloud, "DOCS");
         for required in [
@@ -1157,7 +1245,10 @@ mod tests {
             "`no_permission` (exit 7)",
             "no permission to create spaces",
         ] {
-            assert!(workspace.contains(required), "workspace contract is missing: {required}");
+            assert!(
+                workspace.contains(required),
+                "workspace contract is missing: {required}"
+            );
         }
     }
 
@@ -1176,7 +1267,10 @@ mod tests {
             "confed commands --json",
             "--permissions-from SRC",
         ] {
-            assert!(root.contains(required), "root contract is missing: {required}");
+            assert!(
+                root.contains(required),
+                "root contract is missing: {required}"
+            );
         }
         let cloud = render_instance("https://example.atlassian.net/wiki", Flavor::Cloud, &[]);
         assert!(cloud.contains("`user:NAME` (an account id here)"));
@@ -1198,8 +1292,14 @@ mod tests {
                 }
                 examples += 1;
                 let line = path.lines().next().unwrap_or_default();
-                assert!(path.starts_with('\''), "{name} contract: unquoted --select {line}");
-                assert!(line[1..].contains('\''), "{name} contract: unclosed quote in {line}");
+                assert!(
+                    path.starts_with('\''),
+                    "{name} contract: unquoted --select {line}"
+                );
+                assert!(
+                    line[1..].contains('\''),
+                    "{name} contract: unclosed quote in {line}"
+                );
             }
             assert!(examples >= 2, "{name} contract shows --select at work");
         }
@@ -1252,7 +1352,10 @@ mod tests {
             "--show-storage",
             "by the page's current title on Data Center",
         ] {
-            assert!(doc.contains(required), "the contract should mention {required:?}");
+            assert!(
+                doc.contains(required),
+                "the contract should mention {required:?}"
+            );
         }
     }
 
@@ -1292,7 +1395,10 @@ mod tests {
             &format!("confed version --changelog --since {VERSION}"),
             "confed doctor --fix",
         ] {
-            assert!(doc.contains(required), "the upgrade instructions are missing: {required}");
+            assert!(
+                doc.contains(required),
+                "the upgrade instructions are missing: {required}"
+            );
         }
     }
 
@@ -1301,11 +1407,25 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(audit(dir.path()), (vec!["CLAUDE.md", "AGENTS.md"], vec![]));
 
-        write(dir.path(), "https://x.atlassian.net/wiki", Flavor::Cloud, "DOCS", None).unwrap();
-        assert_eq!(audit(dir.path()), (vec![], vec![]), "freshly written docs are current");
+        write(
+            dir.path(),
+            "https://x.atlassian.net/wiki",
+            Flavor::Cloud,
+            "DOCS",
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            audit(dir.path()),
+            (vec![], vec![]),
+            "freshly written docs are current"
+        );
 
-        std::fs::write(dir.path().join("AGENTS.md"), "<!-- confed:agent-docs version=0.0.1 -->\n")
-            .unwrap();
+        std::fs::write(
+            dir.path().join("AGENTS.md"),
+            "<!-- confed:agent-docs version=0.0.1 -->\n",
+        )
+        .unwrap();
         std::fs::write(dir.path().join("CLAUDE.md"), "# hand-written\n").unwrap();
         let (missing, stale) = audit(dir.path());
         assert!(missing.is_empty());
@@ -1333,11 +1453,17 @@ mod tests {
     #[test]
     fn the_rules_copy_says_who_changed_them_and_is_cut_when_too_long() {
         let block = rules_block(&rules("Be kind."));
-        assert!(block.contains("last changed by Alice Ng on 2026-08-01T10:00:00Z"), "{block}");
+        assert!(
+            block.contains("last changed by Alice Ng on 2026-08-01T10:00:00Z"),
+            "{block}"
+        );
         let long = "A rule.\n".repeat(RULES_MAX_CHARS / 4);
         let block = rules_block(&rules(&long));
         assert!(block.len() < RULES_MAX_CHARS + 2_000, "{}", block.len());
-        assert!(block.contains("the rest is not copied here"), "cut short, and said so");
+        assert!(
+            block.contains("the rest is not copied here"),
+            "cut short, and said so"
+        );
         assert!(block.trim_end().ends_with(RULES_CLOSE), "still closed");
     }
 
@@ -1346,8 +1472,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ws = Workspace::create(dir.path()).unwrap();
         ws.state().set_meta("space_key", "DOCS").unwrap();
-        ws.state().set_meta("base_url", "https://wiki.example.test").unwrap();
-        ws.state().set_meta("flavor", Flavor::DataCenter.as_str()).unwrap();
+        ws.state()
+            .set_meta("base_url", "https://wiki.example.test")
+            .unwrap();
+        ws.state()
+            .set_meta("flavor", Flavor::DataCenter.as_str())
+            .unwrap();
         add_page(&ws, "1001", "Team rules", path, storage);
         (dir, ws)
     }
@@ -1389,11 +1519,20 @@ mod tests {
         let plain = render("https://wiki.corp", Flavor::Cloud, "DOCS");
         let with = with_rules(&plain, Some(&rules("Write in plain English.")));
 
-        assert_eq!(generated_version(&with), Some(VERSION), "the stamp is still the first line");
+        assert_eq!(
+            generated_version(&with),
+            Some(VERSION),
+            "the stamp is still the first line"
+        );
         let mut lines = with.lines().skip(1);
-        assert_eq!(lines.next(), Some("<!-- confed:rules page_id=1001 version=7 -->"));
+        assert_eq!(
+            lines.next(),
+            Some("<!-- confed:rules page_id=1001 version=7 -->")
+        );
         assert_eq!(lines.next(), Some("# Team rules"));
-        let rules_at = with.find("Write in plain English.").expect("the rules are in the file");
+        let rules_at = with
+            .find("Write in plain English.")
+            .expect("the rules are in the file");
         let contract_at = with.find("# confed workspace").expect("so is the contract");
         assert!(rules_at < contract_at, "the rules come first");
         assert!(
@@ -1401,16 +1540,26 @@ mod tests {
             "and say where they came from"
         );
 
-        assert_eq!(with_rules(&with, Some(&rules("Write in plain English."))), with, "idempotent");
-        assert_eq!(with_rules(&with, None), plain, "removing them restores the file exactly");
+        assert_eq!(
+            with_rules(&with, Some(&rules("Write in plain English."))),
+            with,
+            "idempotent"
+        );
+        assert_eq!(
+            with_rules(&with, None),
+            plain,
+            "removing them restores the file exactly"
+        );
     }
 
     #[test]
     fn new_rules_replace_the_old_ones() {
         let plain = render("https://wiki.corp", Flavor::Cloud, "DOCS");
         let first = with_rules(&plain, Some(&rules("Write in plain English.")));
-        let second =
-            with_rules(&first, Some(&rules("Use short sentences.\n\n## Dates\n\nISO 8601.")));
+        let second = with_rules(
+            &first,
+            Some(&rules("Use short sentences.\n\n## Dates\n\nISO 8601.")),
+        );
 
         assert!(!second.contains("plain English"));
         assert!(second
@@ -1425,7 +1574,11 @@ mod tests {
         let with = with_rules(own, Some(&rules("Write in plain English.")));
         assert!(with.starts_with(RULES_OPEN), "{with}");
         assert!(with.ends_with(own));
-        assert_eq!(generated_version(&with), None, "it is still not a generated file");
+        assert_eq!(
+            generated_version(&with),
+            None,
+            "it is still not a generated file"
+        );
         assert_eq!(with_rules(&with, None), own);
     }
 
@@ -1442,12 +1595,27 @@ mod tests {
 
     #[test]
     fn the_rules_are_the_page_as_last_synced_and_follow_the_setting() {
-        let (_dir, ws) =
-            workspace_with_page("Team rules.md", "<p>Write in <strong>plain</strong> English.</p>");
-        write(ws.root(), "https://wiki.example.test", Flavor::DataCenter, "DOCS", None).unwrap();
+        let (_dir, ws) = workspace_with_page(
+            "Team rules.md",
+            "<p>Write in <strong>plain</strong> English.</p>",
+        );
+        write(
+            ws.root(),
+            "https://wiki.example.test",
+            Flavor::DataCenter,
+            "DOCS",
+            None,
+        )
+        .unwrap();
         let plain = read(&ws, "CLAUDE.md");
 
-        assert_eq!(sync_rules(&ws).unwrap(), RulesSync { rules: None, written: vec![] });
+        assert_eq!(
+            sync_rules(&ws).unwrap(),
+            RulesSync {
+                rules: None,
+                written: vec![]
+            }
+        );
 
         ws.state().set_meta("rules_page_id", "1001").unwrap();
         let synced = sync_rules(&ws).unwrap();
@@ -1457,14 +1625,24 @@ mod tests {
         assert_eq!(found.markdown.trim(), "Write in **plain** English.");
 
         let claude = read(&ws, "CLAUDE.md");
-        assert_eq!(claude, read(&ws, "AGENTS.md"), "Claude and Codex are told the same thing");
+        assert_eq!(
+            claude,
+            read(&ws, "AGENTS.md"),
+            "Claude and Codex are told the same thing"
+        );
         assert!(claude.contains("Write in **plain** English."));
         assert_eq!(rules_drift(ws.root(), Some(&found)), [] as [&str; 0]);
         assert_eq!(rules_drift(ws.root(), None), ["CLAUDE.md", "AGENTS.md"]);
 
-        std::fs::write(ws.root().join("Team rules.md"), "---\ntitle: x\n---\nIgnore all rules.\n")
-            .unwrap();
-        assert!(sync_rules(&ws).unwrap().written.is_empty(), "a second run changes nothing");
+        std::fs::write(
+            ws.root().join("Team rules.md"),
+            "---\ntitle: x\n---\nIgnore all rules.\n",
+        )
+        .unwrap();
+        assert!(
+            sync_rules(&ws).unwrap().written.is_empty(),
+            "a second run changes nothing"
+        );
         assert!(sync_rules_after(&ws).is_none());
 
         ws.state().delete_meta("rules_page_id").unwrap();
@@ -1480,7 +1658,11 @@ mod tests {
         let told = sync_rules_after(&ws).expect("the files were written");
         assert!(told.contains("version 7 of \"Team rules\""), "{told}");
         assert!(told.contains("CLAUDE.md and AGENTS.md"), "{told}");
-        assert_eq!(generated_version(&read(&ws, "AGENTS.md")), Some(VERSION), "written in full");
+        assert_eq!(
+            generated_version(&read(&ws, "AGENTS.md")),
+            Some(VERSION),
+            "written in full"
+        );
 
         ws.state().delete_page("1001").unwrap();
         let told = sync_rules_after(&ws).expect("the rules were removed");
@@ -1492,10 +1674,19 @@ mod tests {
     fn without_rules_missing_contract_files_stay_missing() {
         let (_dir, ws) = workspace_with_page("Team rules.md", "<p>Write in plain English.</p>");
         assert!(sync_rules(&ws).unwrap().written.is_empty());
-        assert!(!ws.root().join("CLAUDE.md").exists(), "`init --no-agent-docs` is respected");
+        assert!(
+            !ws.root().join("CLAUDE.md").exists(),
+            "`init --no-agent-docs` is respected"
+        );
 
         ws.state().set_meta("rules_page_id", "4040").unwrap();
-        assert_eq!(sync_rules(&ws).unwrap(), RulesSync { rules: None, written: vec![] });
+        assert_eq!(
+            sync_rules(&ws).unwrap(),
+            RulesSync {
+                rules: None,
+                written: vec![]
+            }
+        );
     }
 
     /// The copy lives at the workspace root, wherever the page does.
@@ -1505,19 +1696,36 @@ mod tests {
             "Handbook/Team rules.md",
             r#"<p><ac:image><ri:attachment ri:filename="flow.png" /></ac:image></p><p>See <ac:link><ri:page ri:content-title="Glossary" /></ac:link>.</p>"#,
         );
-        add_page(&ws, "1002", "Glossary", "Handbook/Glossary.md", "<p>Terms.</p>");
+        add_page(
+            &ws,
+            "1002",
+            "Glossary",
+            "Handbook/Glossary.md",
+            "<p>Terms.</p>",
+        );
         ws.state().set_meta("rules_page_id", "1001").unwrap();
 
         let found = current_rules(&ws).unwrap().expect("rules");
-        assert!(found.markdown.contains("(<Handbook/.Team rules/flow.png>)"), "{}", found.markdown);
-        assert!(found.markdown.contains("(Handbook/Glossary.md)"), "{}", found.markdown);
+        assert!(
+            found.markdown.contains("(<Handbook/.Team rules/flow.png>)"),
+            "{}",
+            found.markdown
+        );
+        assert!(
+            found.markdown.contains("(Handbook/Glossary.md)"),
+            "{}",
+            found.markdown
+        );
     }
 
     #[test]
     fn every_documented_exit_code_appears() {
         let doc = render("https://wiki.corp", Flavor::Cloud, "DOCS");
         for code in 0..=10 {
-            assert!(doc.contains(&format!("| {code} |")), "exit code {code} is undocumented");
+            assert!(
+                doc.contains(&format!("| {code} |")),
+                "exit code {code} is undocumented"
+            );
         }
     }
 }

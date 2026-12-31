@@ -29,7 +29,12 @@ pub enum Found {
     /// `KEY:` alone, or a space's URL: the top of that space.
     SpaceTop { member: Member },
     /// A path that is no page yet: where a page would go, and what it would be called.
-    NewPath { member: Member, parent: Option<String>, title: String, path: String },
+    NewPath {
+        member: Member,
+        parent: Option<String>,
+        title: String,
+        path: String,
+    },
 }
 
 impl Found {
@@ -77,21 +82,25 @@ pub async fn locate(
                 return by_id(instance, client, &members, &id, space.as_deref()).await
             }
             UrlRef::Space { space } => {
-                let member =
-                    instance.member(&space)?.ok_or_else(|| unregistered(&space, &members))?;
+                let member = instance
+                    .member(&space)?
+                    .ok_or_else(|| unregistered(&space, &members))?;
                 (member, String::new())
             }
             UrlRef::Titled { space, title } => {
-                let member =
-                    instance.member(&space)?.ok_or_else(|| unregistered(&space, &members))?;
+                let member = instance
+                    .member(&space)?
+                    .ok_or_else(|| unregistered(&space, &members))?;
                 let page_id = by_title(instance, client, &member, &title).await?;
                 return Ok(Found::Page { member, page_id });
             }
         }
-    } else if let Some((key, path)) =
-        split_space_ref_with(reference, |key| instance.member(key).ok().flatten().is_some())
-    {
-        let member = instance.member(key)?.ok_or_else(|| unregistered(key, &members))?;
+    } else if let Some((key, path)) = split_space_ref_with(reference, |key| {
+        instance.member(key).ok().flatten().is_some()
+    }) {
+        let member = instance
+            .member(key)?
+            .ok_or_else(|| unregistered(key, &members))?;
         (member, path.trim_start_matches('/').to_string())
     } else if !reference.is_empty() && reference.chars().all(|c| c.is_ascii_digit()) {
         return by_id(instance, client, &members, reference, None).await;
@@ -124,10 +133,17 @@ pub async fn locate(
     }
 
     let ws = instance.open_workspace(&member)?;
-    let with_md = if path.ends_with(".md") { path.clone() } else { format!("{path}.md") };
+    let with_md = if path.ends_with(".md") {
+        path.clone()
+    } else {
+        format!("{path}.md")
+    };
     for candidate in [path, with_md.clone()] {
         if let Some(record) = ws.state().get_page_by_path(&candidate)? {
-            return Ok(Found::Page { member, page_id: record.page_id });
+            return Ok(Found::Page {
+                member,
+                page_id: record.page_id,
+            });
         }
     }
     let file = ws.absolute(&with_md);
@@ -136,8 +152,14 @@ pub async fn locate(
             .map_err(|e| ConfedError::io(format!("reading {with_md}"), e))?;
         let parsed = confed_core::frontmatter::parse(&text, &with_md)?;
         return Ok(match parsed.frontmatter.page_id() {
-            Some(id) => Found::Page { member, page_id: id.to_string() },
-            None => Found::LocalOnly { member, path: with_md },
+            Some(id) => Found::Page {
+                member,
+                page_id: id.to_string(),
+            },
+            None => Found::LocalOnly {
+                member,
+                path: with_md,
+            },
         });
     }
     if !as_destination {
@@ -165,7 +187,12 @@ pub async fn locate(
         ),
         None => None,
     };
-    Ok(Found::NewPath { member, parent, title: name.to_string(), path: with_md })
+    Ok(Found::NewPath {
+        member,
+        parent,
+        title: name.to_string(),
+        path: with_md,
+    })
 }
 
 /// A page by id: tracked or listed in a registered workspace (the one its
@@ -177,15 +204,26 @@ async fn by_id(
     id: &str,
     space: Option<&str>,
 ) -> Result<Found> {
-    let mut ordered: Vec<&Member> =
-        members.iter().filter(|m| Some(m.space_key.as_str()) == space).collect();
-    ordered.extend(members.iter().filter(|m| Some(m.space_key.as_str()) != space));
+    let mut ordered: Vec<&Member> = members
+        .iter()
+        .filter(|m| Some(m.space_key.as_str()) == space)
+        .collect();
+    ordered.extend(
+        members
+            .iter()
+            .filter(|m| Some(m.space_key.as_str()) != space),
+    );
     for member in &ordered {
-        let Ok(ws) = instance.open_workspace(member) else { continue };
+        let Ok(ws) = instance.open_workspace(member) else {
+            continue;
+        };
         if ws.state().get_page(id)?.is_some()
             || ws.state().get_remote(id)?.is_some_and(|r| !r.deleted)
         {
-            return Ok(Found::Page { member: (*member).clone(), page_id: id.to_string() });
+            return Ok(Found::Page {
+                member: (*member).clone(),
+                page_id: id.to_string(),
+            });
         }
     }
     let Some(client) = client else {
@@ -196,7 +234,9 @@ async fn by_id(
     let page = match client.get_page(&PageId::new(id), BodyFormat::Storage).await {
         Ok(page) => page,
         Err(ApiError::NotFound(_)) => {
-            return Err(ConfedError::NotFound(format!("there is no page {id} on the server")))
+            return Err(ConfedError::NotFound(format!(
+                "there is no page {id} on the server"
+            )))
         }
         Err(e) => return Err(e.into()),
     };
@@ -207,7 +247,10 @@ async fn by_id(
             format!("`confed instance clone {key}` adds it"),
         )
     })?;
-    Ok(Found::Page { member, page_id: id.to_string() })
+    Ok(Found::Page {
+        member,
+        page_id: id.to_string(),
+    })
 }
 
 /// A page by its exact title in one space: what the workspace knows, then
@@ -219,17 +262,28 @@ async fn by_title(
     title: &str,
 ) -> Result<String> {
     if let Ok(ws) = instance.open_workspace(member) {
-        if let Some(page) = ws.state().all_pages()?.into_iter().find(|p| p.title == title) {
+        if let Some(page) = ws
+            .state()
+            .all_pages()?
+            .into_iter()
+            .find(|p| p.title == title)
+        {
             return Ok(page.page_id);
         }
-        if let Some(page) =
-            ws.state().all_remote()?.into_iter().find(|r| !r.deleted && r.title == title)
+        if let Some(page) = ws
+            .state()
+            .all_remote()?
+            .into_iter()
+            .find(|r| !r.deleted && r.title == title)
         {
             return Ok(page.page_id);
         }
     }
     let not_found = || {
-        ConfedError::NotFound(format!("no page titled \"{title}\" in space {}", member.space_key))
+        ConfedError::NotFound(format!(
+            "no page titled \"{title}\" in space {}",
+            member.space_key
+        ))
     };
     match client {
         Some(client) => match client.find_page_by_title(&member.space_key, title).await {
@@ -246,7 +300,11 @@ pub fn unregistered(key: &str, members: &[Member]) -> ConfedError {
         format!("space {key} is not registered in this instance"),
         format!(
             "registered: {}; `confed instance clone {key}` adds it",
-            members.iter().map(|m| m.space_key.as_str()).collect::<Vec<_>>().join(", ")
+            members
+                .iter()
+                .map(|m| m.space_key.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
         ),
     )
 }
@@ -299,11 +357,17 @@ pub async fn run(
             Some(file) => file.to_string(),
             None => style.dim("not pulled"),
         };
-        let version = row["remote_version"].as_u64().map(|v| format!("  v{v}")).unwrap_or_default();
+        let version = row["remote_version"]
+            .as_u64()
+            .map(|v| format!("  v{v}"))
+            .unwrap_or_default();
         let _ = writeln!(
             human,
             "{space:<8} {place}  {}{}",
-            style.dim(&format!("{} \"{title}\"", row["page_id"].as_str().unwrap_or("-"))),
+            style.dim(&format!(
+                "{} \"{title}\"",
+                row["page_id"].as_str().unwrap_or("-")
+            )),
             style.dim(&version)
         );
         rows.push(row);
@@ -328,11 +392,21 @@ async fn describe(
         Found::LocalOnly { path, .. } => (None, Some(path.clone())),
         Found::SpaceTop { .. } | Found::NewPath { .. } => (None, None),
     };
-    let base = page_id.as_deref().map(|id| ws.state().get_page(id)).transpose()?.flatten();
-    let remote = page_id.as_deref().map(|id| ws.state().get_remote(id)).transpose()?.flatten();
+    let base = page_id
+        .as_deref()
+        .map(|id| ws.state().get_page(id))
+        .transpose()?
+        .flatten();
+    let remote = page_id
+        .as_deref()
+        .map(|id| ws.state().get_remote(id))
+        .transpose()?
+        .flatten();
     let path = path.or_else(|| base.as_ref().map(|b| b.local_path.clone()));
-    let mut title =
-        base.as_ref().map(|b| b.title.clone()).or(remote.as_ref().map(|r| r.title.clone()));
+    let mut title = base
+        .as_ref()
+        .map(|b| b.title.clone())
+        .or(remote.as_ref().map(|r| r.title.clone()));
     let mut remote_version = remote.as_ref().filter(|r| !r.deleted).map(|r| r.version);
     let mut parent_id = remote.as_ref().and_then(|r| r.parent_id.clone());
     let mut on_server = remote.as_ref().map(|r| !r.deleted);
@@ -393,23 +467,35 @@ pub async fn tree(
         Found::Page { member, page_id } => (member.clone(), Some(page_id.clone())),
         Found::SpaceTop { member } => (member.clone(), None),
         Found::LocalOnly { path, .. } | Found::NewPath { path, .. } => {
-            return Err(ConfedError::NotFound(format!("{path} is no page on the server yet")))
+            return Err(ConfedError::NotFound(format!(
+                "{path} is no page on the server yet"
+            )))
         }
     };
     let ws = instance.open_workspace(&member)?;
     let nodes = match &client {
         Some(client) => {
             let numeric = ws.space_numeric_id()?.or(member.space_id.clone());
-            let listed =
-                client.list_pages(&SpaceId { key: member.space_key.clone(), numeric }).await?;
+            let listed = client
+                .list_pages(&SpaceId {
+                    key: member.space_key.clone(),
+                    numeric,
+                })
+                .await?;
             tree::from_listing(&ws, &listed)?
         }
         None => tree::from_state(&ws)?,
     };
     let mut output = tree::render(ctx, &nodes, root.as_deref(), args.depth, &member.space_key)?;
     output.result["dir"] = json!(member.dir);
-    if output.result["pages"].as_array().is_some_and(|p| p.is_empty()) && root.is_some() {
-        output.human.push_str(&format!("{}\n", ctx.style.dim("(no pages under it)")));
+    if output.result["pages"]
+        .as_array()
+        .is_some_and(|p| p.is_empty())
+        && root.is_some()
+    {
+        output
+            .human
+            .push_str(&format!("{}\n", ctx.style.dim("(no pages under it)")));
     }
     Ok(output)
 }

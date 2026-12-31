@@ -141,11 +141,15 @@ pub async fn run(
     let action = command.name();
     let connection = match prepared {
         Prepared::Init(input) => {
-            let I::Init(args) = &command else { unreachable!("prepared for init") };
+            let I::Init(args) = &command else {
+                unreachable!("prepared for init")
+            };
             return tag(setup::init(ctx, args, input).await?, action);
         }
         Prepared::Adopt(connection) => {
-            let I::Adopt(args) = &command else { unreachable!("prepared for adopt") };
+            let I::Adopt(args) = &command else {
+                unreachable!("prepared for adopt")
+            };
             return tag(setup::adopt(ctx, args, connection).await?, action);
         }
         Prepared::Connection(connection) => Some(connection),
@@ -222,7 +226,9 @@ pub fn connection(ctx: &Context, instance: &Instance) -> Result<Connection> {
         }
     }
 
-    let flagged = ctx.resolver.lookup(&config::TOKEN, ctx.global.token.as_deref());
+    let flagged = ctx
+        .resolver
+        .lookup(&config::TOKEN, ctx.global.token.as_deref());
     let secret = match (&flagged, &found) {
         (Some(resolved), _) => {
             source = resolved.source.as_str().to_string();
@@ -256,7 +262,9 @@ pub fn connection(ctx: &Context, instance: &Instance) -> Result<Connection> {
             }
             let own = (|| -> Result<Option<Connection>> {
                 let store = SessionStore::open(&dir)?;
-                let Some(session) = store.load()? else { return Ok(None) };
+                let Some(session) = store.load()? else {
+                    return Ok(None);
+                };
                 let secret = store
                     .load_secret(&session)?
                     .ok_or_else(|| ConfedError::Auth("nothing is stored".into()))?;
@@ -282,7 +290,16 @@ pub fn connection(ctx: &Context, instance: &Instance) -> Result<Connection> {
             }
         }
     }
-    Ok(Connection { base_url, flavor, auth_method, username, secret, source, session, members })
+    Ok(Connection {
+        base_url,
+        flavor,
+        auth_method,
+        username,
+        secret,
+        source,
+        session,
+        members,
+    })
 }
 
 fn prompt_secret(ctx: &Context) -> Result<Secret> {
@@ -319,7 +336,11 @@ pub fn selected(ctx: &Context, instance: &Instance) -> Result<Vec<Member>> {
                     format!("space {key} is not registered in this instance"),
                     format!(
                         "registered: {}; `confed instance clone {key}` adds it",
-                        members.iter().map(|m| m.space_key.as_str()).collect::<Vec<_>>().join(", ")
+                        members
+                            .iter()
+                            .map(|m| m.space_key.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
                     ),
                 ))
             }
@@ -352,7 +373,9 @@ where
     let mut runs: Vec<SpaceRun> = futures::stream::iter(members.iter().cloned())
         .map(|member| async move {
             let outcome = async {
-                let client = clients.map(|c| c.for_member(&member.space_key)).transpose()?;
+                let client = clients
+                    .map(|c| c.for_member(&member.space_key))
+                    .transpose()?;
                 let ws = instance.open_workspace(&member)?;
                 let child = Context::for_member(ctx, ws, client)?;
                 run(child).await
@@ -371,7 +394,9 @@ where
 /// requests in flight across all of them, so this only bounds the local work.
 fn parallelism(ctx: &Context, client: Option<&dyn ConfluenceClient>, spaces: usize) -> usize {
     let cap = match ctx.concurrency() {
-        0 => client.map(|c| c.capabilities().max_request_concurrency).unwrap_or(4),
+        0 => client
+            .map(|c| c.capabilities().max_request_concurrency)
+            .unwrap_or(4),
         n => n,
     };
     cap.clamp(1, spaces.max(1))
@@ -380,11 +405,16 @@ fn parallelism(ctx: &Context, client: Option<&dyn ConfluenceClient>, spaces: usi
 /// Exit code of a fan-out: 0 when every space succeeded, the shared code
 /// when every one failed the same way, 8 otherwise.
 pub fn overall_exit(codes: &[ExitCode]) -> ExitCode {
-    let Some(first) = codes.first() else { return ExitCode::Ok };
+    let Some(first) = codes.first() else {
+        return ExitCode::Ok;
+    };
     if codes.iter().all(|c| c == first) {
         return *first;
     }
-    if codes.iter().all(|c| matches!(c, ExitCode::Ok | ExitCode::Differences)) {
+    if codes
+        .iter()
+        .all(|c| matches!(c, ExitCode::Ok | ExitCode::Differences))
+    {
         return ExitCode::Differences;
     }
     ExitCode::Partial
@@ -431,8 +461,16 @@ pub fn report(ctx: &Context, runs: Vec<SpaceRun>, extra: Value) -> Output {
                     warnings.extend(output.warnings.iter().map(|w| format!("{key}: {w}")));
                 }
                 spaces.push(entry);
-                let mark = if ok { style.bold(&key) } else { style.red(&key) };
-                let _ = writeln!(human, "{mark} {}", style.dim(&format!("({})", run.member.dir)));
+                let mark = if ok {
+                    style.bold(&key)
+                } else {
+                    style.red(&key)
+                };
+                let _ = writeln!(
+                    human,
+                    "{mark} {}",
+                    style.dim(&format!("({})", run.member.dir))
+                );
                 for line in output.human.trim_end().lines() {
                     let _ = writeln!(human, "  {line}");
                 }
@@ -459,13 +497,17 @@ pub fn report(ctx: &Context, runs: Vec<SpaceRun>, extra: Value) -> Output {
         }
     }
     if spaces.is_empty() {
-        let _ =
-            writeln!(human, "No spaces are registered; `confed instance clone <KEY>` adds one.");
+        let _ = writeln!(
+            human,
+            "No spaces are registered; `confed instance clone <KEY>` adds one."
+        );
     }
 
     let mut result = extra;
     result["spaces"] = json!(spaces);
-    let mut output = Output::new(result, human).with_errors(errors).warn_all(warnings);
+    let mut output = Output::new(result, human)
+        .with_errors(errors)
+        .warn_all(warnings);
     output.exit = overall_exit(&codes);
     output
 }

@@ -72,7 +72,9 @@ impl std::str::FromStr for Flavor {
         match s.to_ascii_lowercase().as_str() {
             "cloud" => Ok(Flavor::Cloud),
             "dc" | "datacenter" | "data-center" | "server" => Ok(Flavor::DataCenter),
-            other => Err(format!("unknown flavor `{other}` (expected `cloud` or `dc`)")),
+            other => Err(format!(
+                "unknown flavor `{other}` (expected `cloud` or `dc`)"
+            )),
         }
     }
 }
@@ -125,7 +127,10 @@ pub struct SpaceId {
 
 impl SpaceId {
     pub fn from_key(key: impl Into<String>) -> Self {
-        Self { key: key.into(), numeric: None }
+        Self {
+            key: key.into(),
+            numeric: None,
+        }
     }
 }
 
@@ -542,7 +547,12 @@ pub struct Principal {
 
 impl Principal {
     pub fn anonymous() -> Self {
-        Self { kind: PrincipalKind::Anonymous, id: None, name: None, username: None }
+        Self {
+            kind: PrincipalKind::Anonymous,
+            id: None,
+            name: None,
+            username: None,
+        }
     }
 
     /// The name when known, else the id.
@@ -607,14 +617,20 @@ pub struct InvalidOperation(pub String);
 
 impl SpaceOperation {
     pub fn new(target: impl Into<String>, key: impl Into<String>) -> Self {
-        Self { target: target.into(), key: key.into() }
+        Self {
+            target: target.into(),
+            key: key.into(),
+        }
     }
 
     /// `target:key`, as the command line writes it.
     pub fn parse(text: &str) -> Result<Self, InvalidOperation> {
         match text.trim().split_once(':') {
             Some((target, key)) if !target.trim().is_empty() && !key.trim().is_empty() => {
-                Ok(Self::new(target.trim().to_ascii_lowercase(), key.trim().to_ascii_lowercase()))
+                Ok(Self::new(
+                    target.trim().to_ascii_lowercase(),
+                    key.trim().to_ascii_lowercase(),
+                ))
             }
             _ => Err(InvalidOperation(text.to_string())),
         }
@@ -629,7 +645,9 @@ impl SpaceOperation {
     }
 
     pub fn is_valid_for(&self, flavor: Flavor) -> bool {
-        Self::valid_for(flavor).iter().any(|(t, k)| *t == self.target && *k == self.key)
+        Self::valid_for(flavor)
+            .iter()
+            .any(|(t, k)| *t == self.target && *k == self.key)
     }
 }
 
@@ -710,7 +728,10 @@ mod tests {
     #[test]
     fn capability_gaps_match_the_design() {
         let dc = Capabilities::data_center();
-        assert!(dc.inline_comment_create, "through DC's inline-comment plugin API");
+        assert!(
+            dc.inline_comment_create,
+            "through DC's inline-comment plugin API"
+        );
         assert!(dc.comment_resolve, "inline threads, through the same API");
         assert!(!dc.adf);
         assert!(Capabilities::cloud().inline_comment_create);

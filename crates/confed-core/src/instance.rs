@@ -113,7 +113,11 @@ impl Step {
             "links_rewritten" => Step::LinksRewritten,
             "done" => Step::Done,
             "aborted" => Step::Aborted,
-            other => return Err(ConfedError::Other(format!("unknown journal step `{other}`"))),
+            other => {
+                return Err(ConfedError::Other(format!(
+                    "unknown journal step `{other}`"
+                )))
+            }
         })
     }
 
@@ -158,7 +162,10 @@ impl Instance {
             if let Some(bound) = instance.base_url()? {
                 if !same_instance(&bound, base_url) {
                     return Err(ConfedError::state_with_hint(
-                        format!("{} is already the instance root for {bound}", root.display()),
+                        format!(
+                            "{} is already the instance root for {bound}",
+                            root.display()
+                        ),
                         "use another directory for that instance",
                     ));
                 }
@@ -178,7 +185,10 @@ impl Instance {
             .map_err(|e| ConfedError::Other(format!("could not open {}: {e}", path.display())))?;
         conn.pragma_update(None, "busy_timeout", 5_000)?;
         conn.execute_batch(SCHEMA)?;
-        let instance = Self { root: root.to_path_buf(), conn };
+        let instance = Self {
+            root: root.to_path_buf(),
+            conn,
+        };
         if let Some(version) = instance.get_meta("schema_version")? {
             if version.parse::<u32>().unwrap_or(0) > SCHEMA_VERSION {
                 return Err(ConfedError::state_with_hint(
@@ -277,14 +287,15 @@ impl Instance {
                space_id = COALESCE(excluded.space_id, spaces.space_id), dir = excluded.dir",
             params![space_key, space_id, dir, crate::state::now()],
         )?;
-        self.member(space_key)?.ok_or_else(|| ConfedError::Other("registration vanished".into()))
+        self.member(space_key)?
+            .ok_or_else(|| ConfedError::Other("registration vanished".into()))
     }
 
     pub fn remove_member(&self, space_key: &str) -> Result<bool> {
-        Ok(self
-            .conn
-            .execute("DELETE FROM spaces WHERE space_key = ?1 COLLATE NOCASE", [space_key])?
-            > 0)
+        Ok(self.conn.execute(
+            "DELETE FROM spaces WHERE space_key = ?1 COLLATE NOCASE",
+            [space_key],
+        )? > 0)
     }
 
     pub fn set_enabled(&self, space_key: &str, enabled: bool) -> Result<()> {
@@ -322,7 +333,9 @@ impl Instance {
     pub fn member_for_path(&self, path: &Path) -> Result<Option<Member>> {
         let root = canonicalize_existing(&self.root);
         let path = canonicalize_existing(path);
-        let Ok(relative) = path.strip_prefix(&root) else { return Ok(None) };
+        let Ok(relative) = path.strip_prefix(&root) else {
+            return Ok(None);
+        };
         let relative = relative.to_string_lossy().replace('\\', "/");
         Ok(self
             .members()?
@@ -396,12 +409,19 @@ impl Instance {
     /// Drop an entry from the journal. Nothing else is touched: the server
     /// and the workspaces stay as the entry left them.
     pub fn journal_discard(&self, id: &str) -> Result<bool> {
-        Ok(self.conn.execute("DELETE FROM journal WHERE id = ?1", params![id])? > 0)
+        Ok(self
+            .conn
+            .execute("DELETE FROM journal WHERE id = ?1", params![id])?
+            > 0)
     }
 
     /// Entries that have neither finished nor been aborted, oldest first.
     pub fn journal_unfinished(&self) -> Result<Vec<JournalEntry>> {
-        Ok(self.journal_all()?.into_iter().filter(|e| !e.state.is_final()).collect())
+        Ok(self
+            .journal_all()?
+            .into_iter()
+            .filter(|e| !e.state.is_final())
+            .collect())
     }
 
     pub fn journal_all(&self) -> Result<Vec<JournalEntry>> {
@@ -410,14 +430,33 @@ impl Instance {
              ORDER BY created_at, id",
         )?;
         let rows = stmt.query_map([], journal_from_row)?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()?.into_iter().map(finish_entry).collect()
+        rows.collect::<std::result::Result<Vec<_>, _>>()?
+            .into_iter()
+            .map(finish_entry)
+            .collect()
     }
 }
 
-type RawEntry = (String, String, String, String, String, String, Option<String>);
+type RawEntry = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+);
 
 fn journal_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<RawEntry> {
-    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
+    Ok((
+        r.get(0)?,
+        r.get(1)?,
+        r.get(2)?,
+        r.get(3)?,
+        r.get(4)?,
+        r.get(5)?,
+        r.get(6)?,
+    ))
 }
 
 fn finish_entry(raw: RawEntry) -> Result<JournalEntry> {
@@ -494,7 +533,11 @@ pub fn ensure_gitignore(root: &Path) -> Result<Vec<String>> {
     let already: Vec<&str> = existing.lines().map(str::trim).collect();
     let missing: Vec<String> = IGNORED_PATTERNS
         .iter()
-        .filter(|p| !already.iter().any(|line| line == *p || line.trim_start_matches('/') == **p))
+        .filter(|p| {
+            !already
+                .iter()
+                .any(|line| line == *p || line.trim_start_matches('/') == **p)
+        })
         .map(|p| p.to_string())
         .collect();
     if missing.is_empty() {
@@ -531,7 +574,10 @@ pub fn canonicalize_existing(path: &Path) -> std::path::PathBuf {
     let mut existing = path;
     loop {
         if let Ok(canonical) = existing.canonicalize() {
-            return missing.iter().rev().fold(canonical, |acc, part| acc.join(part));
+            return missing
+                .iter()
+                .rev()
+                .fold(canonical, |acc, part| acc.join(part));
         }
         match (existing.parent(), existing.file_name()) {
             (Some(parent), Some(name)) => {
@@ -562,7 +608,9 @@ mod tests {
         let canonical = canonicalize_existing(&typed);
         assert_eq!(
             canonical,
-            real.canonicalize().unwrap().join("ENG/Engineering Home/Policies.md")
+            real.canonicalize()
+                .unwrap()
+                .join("ENG/Engineering Home/Policies.md")
         );
     }
 
@@ -576,7 +624,10 @@ mod tests {
     #[test]
     fn a_root_records_its_instance_and_is_found_from_below() {
         let (dir, instance) = root();
-        assert_eq!(instance.base_url().unwrap().as_deref(), Some("https://wiki.example.test"));
+        assert_eq!(
+            instance.base_url().unwrap().as_deref(),
+            Some("https://wiki.example.test")
+        );
         assert_eq!(instance.flavor().unwrap(), Some(Flavor::DataCenter));
         assert!(instance.get_meta("created_at").unwrap().is_some());
 
@@ -619,16 +670,25 @@ mod tests {
         assert_eq!(docs.dir, "Docs");
 
         let err = instance.add_member("OPS", None, "ENG").unwrap_err();
-        assert!(err.to_string().contains("already registered for space ENG"), "{err}");
+        assert!(
+            err.to_string().contains("already registered for space ENG"),
+            "{err}"
+        );
 
         assert_eq!(instance.member("docs").unwrap().unwrap().space_key, "DOCS");
         instance.set_enabled("ENG", false).unwrap();
-        let keys: Vec<String> =
-            instance.enabled_members().unwrap().into_iter().map(|m| m.space_key).collect();
+        let keys: Vec<String> = instance
+            .enabled_members()
+            .unwrap()
+            .into_iter()
+            .map(|m| m.space_key)
+            .collect();
         assert_eq!(keys, ["DOCS"]);
 
         std::fs::create_dir_all(dir.path().join("Docs/Team Handbook")).unwrap();
-        let found = instance.member_for_path(&dir.path().join("Docs/Team Handbook")).unwrap();
+        let found = instance
+            .member_for_path(&dir.path().join("Docs/Team Handbook"))
+            .unwrap();
         assert_eq!(found.unwrap().space_key, "DOCS");
         assert!(instance.member_for_path(dir.path()).unwrap().is_none());
 
@@ -644,7 +704,9 @@ mod tests {
         assert!(id.starts_with("mv-"));
         assert_eq!(instance.journal_unfinished().unwrap().len(), 1);
 
-        instance.journal_advance(&id, Step::ServerMoved, &plan).unwrap();
+        instance
+            .journal_advance(&id, Step::ServerMoved, &plan)
+            .unwrap();
         instance.journal_fail(&id, "network down").unwrap();
         let entry = instance.journal_entry(&id).unwrap().unwrap();
         assert_eq!(entry.state, Step::ServerMoved);
@@ -652,7 +714,12 @@ mod tests {
 
         instance.journal_advance(&id, Step::Done, &plan).unwrap();
         assert!(instance.journal_unfinished().unwrap().is_empty());
-        assert!(instance.journal_entry(&id).unwrap().unwrap().error.is_none());
+        assert!(instance
+            .journal_entry(&id)
+            .unwrap()
+            .unwrap()
+            .error
+            .is_none());
         assert!(Step::Planned < Step::ServerMoved && Step::LinksRewritten < Step::Done);
     }
 

@@ -55,7 +55,12 @@ pub async fn init(
     let docs = if args.no_agent_docs {
         Vec::new()
     } else {
-        agent_docs::write_instance(&root, &input.base_url, connected.flavor, &instance.members()?)?
+        agent_docs::write_instance(
+            &root,
+            &input.base_url,
+            connected.flavor,
+            &instance.members()?,
+        )?
     };
 
     let style = &ctx.style;
@@ -133,7 +138,11 @@ fn refuse_inside_workspace(root: &Path) -> Result<()> {
     };
     if let Ok(ws) = Workspace::discover(&probe) {
         return Err(ConfedError::state_with_hint(
-            format!("{} is inside the workspace {}", root.display(), ws.root().display()),
+            format!(
+                "{} is inside the workspace {}",
+                root.display(),
+                ws.root().display()
+            ),
             "an instance root holds workspaces; make it the directory above them",
         ));
     }
@@ -186,9 +195,12 @@ fn survey(root: &Path, dirs: &[PathBuf]) -> Result<Vec<Found>> {
         let dir = dir
             .canonicalize()
             .map_err(|e| ConfedError::io(format!("resolving {}", dir.display()), e))?;
-        let rel = dir.strip_prefix(&root).map(|p| p.to_string_lossy().replace('\\', "/")).map_err(
-            |_| ConfedError::usage(format!("{} is not under {}", dir.display(), root.display())),
-        )?;
+        let rel = dir
+            .strip_prefix(&root)
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .map_err(|_| {
+                ConfedError::usage(format!("{} is not under {}", dir.display(), root.display()))
+            })?;
         let ws = Workspace::open(&dir)?;
         let has_session = SessionStore::exists(&dir);
         let session = if has_session { ws.session()? } else { None };
@@ -196,8 +208,10 @@ fn survey(root: &Path, dirs: &[PathBuf]) -> Result<Vec<Found>> {
             .base_url()?
             .or_else(|| session.as_ref().map(|s| s.base_url.clone()))
             .unwrap_or_default();
-        let flavor =
-            ws.flavor()?.or(session.as_ref().map(|s| s.flavor)).unwrap_or(Flavor::DataCenter);
+        let flavor = ws
+            .flavor()?
+            .or(session.as_ref().map(|s| s.flavor))
+            .unwrap_or(Flavor::DataCenter);
         found.push(Found {
             key: ws.space_key()?,
             numeric: ws.space_numeric_id()?,
@@ -277,7 +291,9 @@ pub fn prepare_adopt(ctx: &mut Context, args: &InstanceAdoptArgs) -> Result<Opti
     }
 
     let first = &found[0];
-    let flagged = ctx.resolver.lookup(&confed_core::config::TOKEN, ctx.global.token.as_deref());
+    let flagged = ctx
+        .resolver
+        .lookup(&confed_core::config::TOKEN, ctx.global.token.as_deref());
     let source = with_session.first();
     let session = match source {
         Some(f) => Workspace::open(&f.dir)?.session()?,
@@ -285,11 +301,11 @@ pub fn prepare_adopt(ctx: &mut Context, args: &InstanceAdoptArgs) -> Result<Opti
     };
     let secret = match (&flagged, source, &session) {
         (Some(resolved), _, _) => confed_api::Secret::new(resolved.value.clone()),
-        (None, Some(f), Some(session)) => {
-            SessionStore::open(&f.dir)?.load_secret(session)?.ok_or_else(|| {
+        (None, Some(f), Some(session)) => SessionStore::open(&f.dir)?
+            .load_secret(session)?
+            .ok_or_else(|| {
                 ConfedError::Auth(format!("{} stores no secret to share; pass --token", f.rel))
-            })?
-        }
+            })?,
         _ => {
             return Err(ConfedError::missing_value(
                 "API token to share (no workspace stores one)",
@@ -300,7 +316,10 @@ pub fn prepare_adopt(ctx: &mut Context, args: &InstanceAdoptArgs) -> Result<Opti
     };
     let username = ctx
         .resolver
-        .lookup(&confed_core::config::USERNAME, ctx.global.username.as_deref())
+        .lookup(
+            &confed_core::config::USERNAME,
+            ctx.global.username.as_deref(),
+        )
         .map(|r| r.value)
         .or_else(|| session.as_ref().and_then(|s| s.username.clone()));
     Ok(Some(Connection {
@@ -325,11 +344,16 @@ pub async fn adopt(
     args: &InstanceAdoptArgs,
     connection: Option<Connection>,
 ) -> Result<Output> {
-    let root = ctx.cwd.canonicalize().map_err(|e| ConfedError::io("resolving the root", e))?;
+    let root = ctx
+        .cwd
+        .canonicalize()
+        .map_err(|e| ConfedError::io("resolving the root", e))?;
     let found = survey(&root, &args.dirs)?;
     let first = &found[0];
-    let registered: Vec<Value> =
-        found.iter().map(|f| json!({ "space_key": f.key, "dir": f.rel })).collect();
+    let registered: Vec<Value> = found
+        .iter()
+        .map(|f| json!({ "space_key": f.key, "dir": f.rel }))
+        .collect();
 
     let style = &ctx.style;
     let mut human = String::new();
@@ -359,7 +383,12 @@ pub async fn adopt(
     let instance = Instance::create(&root, &first.base_url, first.flavor)?;
     for f in &found {
         instance.add_member(&f.key, f.numeric.as_deref(), &f.rel)?;
-        let _ = writeln!(human, "  registered  {} {}", style.bold(&pad(&f.key, width)), f.rel);
+        let _ = writeln!(
+            human,
+            "  registered  {} {}",
+            style.bold(&pad(&f.key, width)),
+            f.rel
+        );
     }
     let gitignore = instance::ensure_gitignore(&root)?;
 
@@ -378,7 +407,9 @@ pub async fn adopt(
         })?;
         // Sharing must not sign a workspace in as somebody else (ADR-0013#d42)
         for f in found.iter().filter(|f| f.has_session) {
-            let Some(own) = Workspace::open(&f.dir)?.session()? else { continue };
+            let Some(own) = Workspace::open(&f.dir)?.session()? else {
+                continue;
+            };
             let same_server = crate::context::same_origin(&own.base_url, &connection.base_url);
             let same_user = match (&own.username, &connection.username) {
                 (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
@@ -411,10 +442,19 @@ pub async fn adopt(
         let wanted = args
             .credential_store
             .as_deref()
-            .map(|s| if s == "keyring" { SecretBackend::Keyring } else { SecretBackend::Sqlite })
+            .map(|s| {
+                if s == "keyring" {
+                    SecretBackend::Keyring
+                } else {
+                    SecretBackend::Sqlite
+                }
+            })
             .or(connection.session.as_ref().map(|s| s.secret_backend));
         let backend = store_shared(&root, &session, &connection.secret, wanted)?;
-        let stored = Session { secret_backend: backend, ..session };
+        let stored = Session {
+            secret_backend: backend,
+            ..session
+        };
 
         let mut moved_from = Vec::new();
         for f in found.iter().filter(|f| f.has_session) {
@@ -437,7 +477,11 @@ pub async fn adopt(
             user.display_name,
             connection.base_url,
             describe_backend(backend),
-            if moved_from.is_empty() { "no workspace".to_string() } else { moved_from.join(", ") }
+            if moved_from.is_empty() {
+                "no workspace".to_string()
+            } else {
+                moved_from.join(", ")
+            }
         );
         credentials = json!({
             "shared": true,
@@ -497,7 +541,9 @@ fn credential_plan(ctx: &Context, args: &InstanceAdoptArgs, found: &[Found]) -> 
         return Ok(json!({ "would_share": false, "summary": summary }));
     }
 
-    let flagged = ctx.resolver.lookup(&confed_core::config::TOKEN, ctx.global.token.as_deref());
+    let flagged = ctx
+        .resolver
+        .lookup(&confed_core::config::TOKEN, ctx.global.token.as_deref());
     let source_session = sessions.first().map(|(_, s)| s.clone());
     let source = match (&flagged, sessions.first()) {
         (Some(r), _) => r.source.as_str().to_string(),
@@ -521,17 +567,33 @@ fn credential_plan(ctx: &Context, args: &InstanceAdoptArgs, found: &[Found]) -> 
     let store = match args.credential_store.as_deref() {
         Some("keyring") => SecretBackend::Keyring,
         Some(_) => SecretBackend::Sqlite,
-        None => source_session.as_ref().map(|s| s.secret_backend).unwrap_or(SecretBackend::Keyring),
+        None => source_session
+            .as_ref()
+            .map(|s| s.secret_backend)
+            .unwrap_or(SecretBackend::Keyring),
     };
-    let shared = source_session.map(|s| Session { secret_backend: store, ..s });
-    let removed: Vec<String> =
-        sessions.iter().map(|(f, _)| format!("{}/.session.db", f.rel)).collect();
+    let shared = source_session.map(|s| Session {
+        secret_backend: store,
+        ..s
+    });
+    let removed: Vec<String> = sessions
+        .iter()
+        .map(|(f, _)| format!("{}/.session.db", f.rel))
+        .collect();
     let mut keyring_deleted: Vec<String> = sessions
         .iter()
         .filter(|(_, own)| own.secret_backend == SecretBackend::Keyring)
-        .filter(|(_, own)| shared.as_ref().is_none_or(|sh| !session::same_keyring_entry(own, sh)))
+        .filter(|(_, own)| {
+            shared
+                .as_ref()
+                .is_none_or(|sh| !session::same_keyring_entry(own, sh))
+        })
         .map(|(_, own)| {
-            format!("confed: {}|{}", own.base_url, own.username.clone().unwrap_or_default())
+            format!(
+                "confed: {}|{}",
+                own.base_url,
+                own.username.clone().unwrap_or_default()
+            )
         })
         .collect();
     keyring_deleted.sort();
@@ -572,7 +634,11 @@ pub async fn spaces(
     let wanted = ctx.global.space.clone();
     let asked = |key: &str| wanted.is_empty() || wanted.iter().any(|w| w.eq_ignore_ascii_case(key));
     let mut rows: Vec<Value> = Vec::new();
-    for member in instance.members()?.into_iter().filter(|m| asked(&m.space_key)) {
+    for member in instance
+        .members()?
+        .into_iter()
+        .filter(|m| asked(&m.space_key))
+    {
         rows.push(local_row(&instance, &member));
     }
     let unknown = |key: &str, where_: &str, hint: String| {
@@ -618,21 +684,30 @@ pub async fn spaces(
             None => true,
         });
         listed.sort_by(|a, b| a.id.key.cmp(&b.id.key));
-        let registered: Vec<String> =
-            instance.members()?.into_iter().map(|m| m.space_key).collect();
+        let registered: Vec<String> = instance
+            .members()?
+            .into_iter()
+            .map(|m| m.space_key)
+            .collect();
         let folders: std::collections::HashMap<String, String> =
             futures::stream::iter(listed.iter().filter(|s| !registered.contains(&s.id.key)))
                 .map(|space| {
                     let (client, instance) = (client.clone(), &instance);
                     async move {
-                        (space.id.key.clone(), folder_for(client.as_ref(), instance, space).await)
+                        (
+                            space.id.key.clone(),
+                            folder_for(client.as_ref(), instance, space).await,
+                        )
                     }
                 })
                 .buffer_unordered(client.capabilities().max_request_concurrency.max(1))
                 .collect()
                 .await;
         for space in &listed {
-            match rows.iter_mut().find(|r| r["space_key"] == json!(space.id.key)) {
+            match rows
+                .iter_mut()
+                .find(|r| r["space_key"] == json!(space.id.key))
+            {
                 Some(row) => {
                     row["name"] = json!(space.name);
                     row["type"] = json!(space.kind);
@@ -662,7 +737,10 @@ pub async fn spaces(
         if args.space_type.is_some() || args.status.is_some() {
             rows.retain(|r| r["on_server"] == json!(true));
         }
-    } else if let Some(key) = wanted.iter().find(|w| !rows.iter().any(|r| asked_row(r, w))) {
+    } else if let Some(key) = wanted
+        .iter()
+        .find(|w| !rows.iter().any(|r| asked_row(r, w)))
+    {
         return Err(unknown(
             key,
             "is registered in this instance",
@@ -672,8 +750,12 @@ pub async fn spaces(
 
     let style = &ctx.style;
     let text = |row: &Value, k: &str| row[k].as_str().unwrap_or("").to_string();
-    let num =
-        |row: &Value, k: &str| row[k].as_u64().map(|n| n.to_string()).unwrap_or_else(|| "-".into());
+    let num = |row: &Value, k: &str| {
+        row[k]
+            .as_u64()
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "-".into())
+    };
     let dir_of = |row: &Value| match row["cloned"].as_bool().unwrap_or(false) {
         true => text(row, "dir"),
         false => format!("not cloned ({})", text(row, "dir")),
@@ -703,16 +785,25 @@ pub async fn spaces(
             num(row, "pages"),
             num(row, "dirty"),
             num(row, "conflicts"),
-            if fetched.is_empty() { "-".to_string() } else { fetched }
+            if fetched.is_empty() {
+                "-".to_string()
+            } else {
+                fetched
+            }
         );
     }
-    Ok(Output::new(json!({ "root": instance.root().display().to_string(), "spaces": rows }), human)
-        .warn_all(warnings))
+    Ok(Output::new(
+        json!({ "root": instance.root().display().to_string(), "spaces": rows }),
+        human,
+    )
+    .warn_all(warnings))
 }
 
 /// Whether `row` is the space `--space` named as `key`.
 fn asked_row(row: &Value, key: &str) -> bool {
-    row["space_key"].as_str().is_some_and(|k| k.eq_ignore_ascii_case(key))
+    row["space_key"]
+        .as_str()
+        .is_some_and(|k| k.eq_ignore_ascii_case(key))
 }
 
 /// What a registered workspace looks like on disk.
@@ -723,16 +814,29 @@ fn local_row(instance: &Instance, member: &Member) -> Value {
         "enabled": member.enabled,
         "cloned": false,
     });
-    let Ok(ws) = instance.open_workspace(member) else { return row };
+    let Ok(ws) = instance.open_workspace(member) else {
+        return row;
+    };
     row["cloned"] = json!(true);
     row["name"] = json!(ws.state().get_meta("space_name").ok().flatten());
     row["last_fetch"] = json!(ws.state().get_meta("last_fetch_at").ok().flatten());
     row["pages"] = json!(ws.state().all_pages().map(|p| p.len()).unwrap_or(0));
     if let Ok(scan) = worktree::scan(&ws) {
-        let dirty = scan.pages.iter().filter(|p| p.state.has_local_work()).count();
-        let conflicts =
-            scan.pages.iter().filter(|p| p.state == worktree::PageState::Conflicted).count();
-        let behind = scan.pages.iter().filter(|p| p.state.has_remote_work()).count();
+        let dirty = scan
+            .pages
+            .iter()
+            .filter(|p| p.state.has_local_work())
+            .count();
+        let conflicts = scan
+            .pages
+            .iter()
+            .filter(|p| p.state == worktree::PageState::Conflicted)
+            .count();
+        let behind = scan
+            .pages
+            .iter()
+            .filter(|p| p.state.has_remote_work())
+            .count();
         row["dirty"] = json!(dirty);
         row["conflicts"] = json!(conflicts);
         row["behind"] = json!(behind);
@@ -742,7 +846,11 @@ fn local_row(instance: &Instance, member: &Member) -> Value {
 
 /// The width a column needs for its heading and every cell.
 fn column(cells: impl Iterator<Item = String>, heading: &str) -> usize {
-    cells.map(|c| display_width(&c)).chain([display_width(heading)]).max().unwrap_or(0)
+    cells
+        .map(|c| display_width(&c))
+        .chain([display_width(heading)])
+        .max()
+        .unwrap_or(0)
 }
 
 /// Columns on a terminal: wide characters take two cells.
@@ -790,7 +898,11 @@ async fn folder_for(
         Flavor::DataCenter => confed_api::UserReference::UserKey(id.to_string()),
         Flavor::Cloud => confed_api::UserReference::AccountId(id.to_string()),
     };
-    let username = client.lookup_user(&reference).await.ok().and_then(|u| u.username);
+    let username = client
+        .lookup_user(&reference)
+        .await
+        .ok()
+        .and_then(|u| u.username);
     let candidates = [
         username.filter(|n| safe_dir_name(n)),
         Some(id.to_string()).filter(|id| safe_dir_name(id) && !looks_like_an_id(id)),
@@ -799,8 +911,9 @@ async fn folder_for(
     let members = instance.members().unwrap_or_default();
     for name in candidates.into_iter().flatten() {
         let dir = format!("@{name}");
-        let taken =
-            members.iter().any(|m| m.dir.eq_ignore_ascii_case(&dir) && m.space_key != space.id.key);
+        let taken = members
+            .iter()
+            .any(|m| m.dir.eq_ignore_ascii_case(&dir) && m.space_key != space.id.key);
         if !taken {
             return dir;
         }
@@ -836,7 +949,9 @@ fn safe_dir_name(name: &str) -> bool {
         && name != "."
         && name != ".."
         && !name.starts_with('.')
-        && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | '@' | '+'))
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | '@' | '+'))
 }
 
 fn is_personal(space: &Space) -> bool {
@@ -895,7 +1010,11 @@ pub async fn clone(
         .filter(|k| !listed.iter().any(|s| s.id.key.eq_ignore_ascii_case(k)))
         .map(|k| format!("--exclude {k} names no space this account can see"))
         .collect();
-    Ok(clone_spaces(ctx, args, &connection, client, chosen, unknown).await?.warn_all(unmatched))
+    Ok(
+        clone_spaces(ctx, args, &connection, client, chosen, unknown)
+            .await?
+            .warn_all(unmatched),
+    )
 }
 
 /// Clone `chosen` into the root, and report `unknown` keys as not found: the
@@ -939,7 +1058,11 @@ pub(crate) async fn clone_spaces(
                 Ok(_) => Plan::Skip("already cloned"),
                 Err(e) => Plan::Fail(e),
             }
-        } else if dir.read_dir().map(|mut d| d.next().is_some()).unwrap_or(false) {
+        } else if dir
+            .read_dir()
+            .map(|mut d| d.next().is_some())
+            .unwrap_or(false)
+        {
             Plan::Fail(ConfedError::state_with_hint(
                 format!("{rel} exists and is not empty"),
                 format!("move it, or leave the space out with --exclude {key}"),
@@ -955,8 +1078,13 @@ pub(crate) async fn clone_spaces(
     if args.dry_run {
         let _ = writeln!(human, "{}", style.dim("Dry run — nothing was written."));
     }
-    let kw =
-        column(decided.iter().map(|(s, _, _)| s.id.key.clone()).chain(unknown.iter().cloned()), "");
+    let kw = column(
+        decided
+            .iter()
+            .map(|(s, _, _)| s.id.key.clone())
+            .chain(unknown.iter().cloned()),
+        "",
+    );
     let kcol = |k: &str| pad(k, kw);
     let label = |l: &str| pad(l, 8);
 
@@ -981,7 +1109,12 @@ pub(crate) async fn clone_spaces(
             }
             Plan::Fail(e) => {
                 codes.push(e.exit_code());
-                let _ = writeln!(human, "  {} {} {e}", style.red(&label("failed")), kcol(&key));
+                let _ = writeln!(
+                    human,
+                    "  {} {} {e}",
+                    style.red(&label("failed")),
+                    kcol(&key)
+                );
                 entries.push(failed_entry(&key, &rel, &e));
                 errors.push(ErrorEntry::from_error(&e).in_space(&key));
             }
@@ -1013,7 +1146,12 @@ pub(crate) async fn clone_spaces(
                 }
                 Err(e) => {
                     codes.push(e.exit_code());
-                    let _ = writeln!(human, "  {} {} {e}", style.red(&label("failed")), kcol(&key));
+                    let _ = writeln!(
+                        human,
+                        "  {} {} {e}",
+                        style.red(&label("failed")),
+                        kcol(&key)
+                    );
                     entries.push(failed_entry(&key, &rel, &e));
                     errors.push(ErrorEntry::from_error(&e).in_space(&key));
                 }
@@ -1032,30 +1170,37 @@ pub(crate) async fn clone_spaces(
         with_comments: !args.no_comments,
         ..PullOptions::everything()
     };
-    let pulled: Vec<(Space, String, Workspace, Result<confed_core::sync::PullOutcome>)> =
-        futures::stream::iter(work)
-            .map(|(space, rel, mut ws)| {
-                let engine = SyncEngine::new(client.clone(), space.id.clone(), concurrency);
-                let opts = opts.clone();
-                async move {
-                    let outcome = match ws.lock() {
-                        Ok(_lock) => engine.pull(&mut ws, &opts).await,
-                        Err(e) => Err(e),
-                    };
-                    (space, rel, ws, outcome)
-                }
-            })
-            .buffer_unordered(parallel)
-            .collect()
-            .await;
+    let pulled: Vec<(
+        Space,
+        String,
+        Workspace,
+        Result<confed_core::sync::PullOutcome>,
+    )> = futures::stream::iter(work)
+        .map(|(space, rel, mut ws)| {
+            let engine = SyncEngine::new(client.clone(), space.id.clone(), concurrency);
+            let opts = opts.clone();
+            async move {
+                let outcome = match ws.lock() {
+                    Ok(_lock) => engine.pull(&mut ws, &opts).await,
+                    Err(e) => Err(e),
+                };
+                (space, rel, ws, outcome)
+            }
+        })
+        .buffer_unordered(parallel)
+        .collect()
+        .await;
     let mut warnings = Vec::new();
     for (space, rel, ws, outcome) in pulled {
         let key = space.id.key;
         match outcome {
             Ok(pull) => {
                 warnings.extend(pull.warnings.iter().map(|w| format!("{key}: {w}")));
-                let code =
-                    if pull.conflicted.is_empty() { ExitCode::Ok } else { ExitCode::Conflict };
+                let code = if pull.conflicted.is_empty() {
+                    ExitCode::Ok
+                } else {
+                    ExitCode::Conflict
+                };
                 codes.push(code);
                 let pages = ws.state().all_pages().map(|p| p.len()).unwrap_or(0);
                 let _ = writeln!(
@@ -1073,7 +1218,12 @@ pub(crate) async fn clone_spaces(
             }
             Err(e) => {
                 codes.push(e.exit_code());
-                let _ = writeln!(human, "  {} {} {e}", style.red(&label("failed")), kcol(&key));
+                let _ = writeln!(
+                    human,
+                    "  {} {} {e}",
+                    style.red(&label("failed")),
+                    kcol(&key)
+                );
                 entries.push(failed_entry(&key, &rel, &e));
                 errors.push(ErrorEntry::from_error(&e).in_space(&key));
             }
@@ -1082,7 +1232,12 @@ pub(crate) async fn clone_spaces(
     for key in unknown {
         let e = ConfedError::NotFound(format!("space {key} is not visible to this account"));
         codes.push(e.exit_code());
-        let _ = writeln!(human, "  {} {} {e}", style.red(&label("failed")), kcol(&key));
+        let _ = writeln!(
+            human,
+            "  {} {} {e}",
+            style.red(&label("failed")),
+            kcol(&key)
+        );
         entries.push(failed_entry(&key, &instance::default_dir(&key), &e));
         errors.push(ErrorEntry::from_error(&e).in_space(&key));
     }
@@ -1175,7 +1330,10 @@ pub fn add(ctx: &mut Context, args: &InstanceAddArgs) -> Result<Output> {
     if !dir.join(STATE_DB_FILENAME).exists() {
         return Err(ConfedError::state_with_hint(
             format!("{rel} is not a workspace"),
-            format!("`confed instance clone {}` clones the space there", args.key),
+            format!(
+                "`confed instance clone {}` clones the space there",
+                args.key
+            ),
         ));
     }
     let ws = Workspace::open(&dir)?;
@@ -1214,7 +1372,10 @@ pub fn add(ctx: &mut Context, args: &InstanceAddArgs) -> Result<Output> {
 pub fn remove(ctx: &mut Context, args: &InstanceRemoveArgs) -> Result<Output> {
     let instance = ctx.instance()?;
     let member = instance.member(&args.key)?.ok_or_else(|| {
-        ConfedError::NotFound(format!("space {} is not registered in this instance", args.key))
+        ConfedError::NotFound(format!(
+            "space {} is not registered in this instance",
+            args.key
+        ))
     })?;
     let dir = instance.member_dir(&member);
     let ws = instance.open_workspace(&member).ok();
@@ -1277,10 +1438,16 @@ pub fn remove(ctx: &mut Context, args: &InstanceRemoveArgs) -> Result<Output> {
             let _lock = ws.lock()?;
         }
         // Only a member directory strictly inside the root is ever removed (ADR-0013#d47)
-        let root = instance.root().canonicalize().unwrap_or_else(|_| instance.root().to_path_buf());
+        let root = instance
+            .root()
+            .canonicalize()
+            .unwrap_or_else(|_| instance.root().to_path_buf());
         let target = dir.canonicalize().unwrap_or_else(|_| dir.clone());
         if target == root || !target.starts_with(&root) {
-            return Err(ConfedError::state(format!("refusing to delete {}", target.display())));
+            return Err(ConfedError::state(format!(
+                "refusing to delete {}",
+                target.display()
+            )));
         }
     }
 
@@ -1299,7 +1466,10 @@ pub fn remove(ctx: &mut Context, args: &InstanceRemoveArgs) -> Result<Output> {
     let human = if args.delete_files {
         format!("Removed {} and deleted {}\n", member.space_key, member.dir)
     } else {
-        format!("Removed {}; its files stay in {}\n", member.space_key, member.dir)
+        format!(
+            "Removed {}; its files stay in {}\n",
+            member.space_key, member.dir
+        )
     };
     Ok(Output::new(
         json!({
@@ -1313,11 +1483,20 @@ pub fn remove(ctx: &mut Context, args: &InstanceRemoveArgs) -> Result<Output> {
 }
 
 fn relative_to_root(instance: &Instance, path: &Path) -> Result<String> {
-    let root = instance.root().canonicalize().unwrap_or_else(|_| instance.root().to_path_buf());
+    let root = instance
+        .root()
+        .canonicalize()
+        .unwrap_or_else(|_| instance.root().to_path_buf());
     let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    path.strip_prefix(&root).map(|p| p.to_string_lossy().replace('\\', "/")).map_err(|_| {
-        ConfedError::usage(format!("{} is not inside {}", path.display(), root.display()))
-    })
+    path.strip_prefix(&root)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .map_err(|_| {
+            ConfedError::usage(format!(
+                "{} is not inside {}",
+                path.display(),
+                root.display()
+            ))
+        })
 }
 
 /// Rewrite the root's contract, if it has one, to list the spaces as they are.
@@ -1349,8 +1528,14 @@ mod tests {
     #[test]
     fn a_display_name_becomes_a_directory_name_and_an_id_is_not_a_name() {
         assert_eq!(name_as_dir("Alice Ng").as_deref(), Some("Alice-Ng"));
-        assert_eq!(name_as_dir("  Иван  Петров ").as_deref(), Some("Иван-Петров"));
-        assert_eq!(name_as_dir("Dana (Deactivated)").as_deref(), Some("Dana-Deactivated"));
+        assert_eq!(
+            name_as_dir("  Иван  Петров ").as_deref(),
+            Some("Иван-Петров")
+        );
+        assert_eq!(
+            name_as_dir("Dana (Deactivated)").as_deref(),
+            Some("Dana-Deactivated")
+        );
         assert_eq!(name_as_dir("???"), None);
         assert!(looks_like_an_id("ff8081817a1b2c3d4e5f6071"));
         assert!(looks_like_an_id("900000:0a1b2c3d-aaaa"));

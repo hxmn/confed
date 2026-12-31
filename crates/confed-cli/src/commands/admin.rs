@@ -31,7 +31,9 @@ use std::sync::Arc;
 /// the first workspace's own. A base URL given by flag or environment names
 /// another server, and takes the ordinary path.
 pub fn prepare(ctx: &mut Context) -> Result<()> {
-    let elsewhere = ctx.resolver.lookup(&config::BASE_URL, ctx.global.base_url.as_deref());
+    let elsewhere = ctx
+        .resolver
+        .lookup(&config::BASE_URL, ctx.global.base_url.as_deref());
     if !ctx.has_workspace() && ctx.instance_root().is_some() && elsewhere.is_none() {
         let connection = super::instance::connection(ctx, &ctx.instance()?)?;
         let client = connection.client(ctx)?;
@@ -101,7 +103,12 @@ async fn user(ctx: &mut Context, action: &str, command: &AdminUserCommand) -> Re
                 human,
             ))
         }
-        AdminUserCommand::Update { username, full_name, email, dry_run } => {
+        AdminUserCommand::Update {
+            username,
+            full_name,
+            email,
+            dry_run,
+        } => {
             let client = ctx.build_client()?;
             let mut changes = Vec::new();
             if let Some(name) = full_name {
@@ -115,9 +122,16 @@ async fn user(ctx: &mut Context, action: &str, command: &AdminUserCommand) -> Re
                 cloud_refuses_users(&client, "change a user's profile")?;
                 return Ok(planned(action, vec![sentence]));
             }
-            let update = UserUpdate { full_name: full_name.clone(), email: email.clone() };
+            let update = UserUpdate {
+                full_name: full_name.clone(),
+                email: email.clone(),
+            };
             admin(&client)?.update_user(username, &update).await?;
-            Ok(done(action, json!({ "username": username }), format!("Updated {username}.\n")))
+            Ok(done(
+                action,
+                json!({ "username": username }),
+                format!("Updated {username}.\n"),
+            ))
         }
         AdminUserCommand::Disable { username, dry_run }
         | AdminUserCommand::Enable { username, dry_run } => {
@@ -145,15 +159,22 @@ async fn user(ctx: &mut Context, action: &str, command: &AdminUserCommand) -> Re
                 return Ok(cancelled(action));
             }
             admin(&client)?.delete_user(username).await?;
-            Ok(done(action, json!({ "username": username }), format!("Deleted user {username}.\n")))
+            Ok(done(
+                action,
+                json!({ "username": username }),
+                format!("Deleted user {username}.\n"),
+            ))
         }
         AdminUserCommand::Groups { user } => {
             let client = ctx.build_client()?;
             // Cloud answers an unknown user with a 400 (SPEC-0001#s13)
-            let groups = admin(&client)?.user_groups(user).await.map_err(|e| match e {
-                confed_api::ApiError::NotFound(_) => unknown_user(user),
-                e => e.into(),
-            })?;
+            let groups = admin(&client)?
+                .user_groups(user)
+                .await
+                .map_err(|e| match e {
+                    confed_api::ApiError::NotFound(_) => unknown_user(user),
+                    e => e.into(),
+                })?;
             let mut human = String::new();
             for g in &groups {
                 let _ = writeln!(human, "{}", g.name);
@@ -176,7 +197,9 @@ fn read_password_line() -> Result<Secret> {
         .map_err(|e| ConfedError::io("reading the password from stdin", e))?;
     let password = line.trim_end_matches(['\r', '\n']);
     if password.is_empty() {
-        return Err(ConfedError::usage("--password-stdin read an empty password"));
+        return Err(ConfedError::usage(
+            "--password-stdin read an empty password",
+        ));
     }
     Ok(Secret::new(password))
 }
@@ -208,7 +231,11 @@ async fn group(ctx: &mut Context, action: &str, command: &AdminGroupCommand) -> 
                 human,
             ))
         }
-        AdminGroupCommand::Create { name, members_from, dry_run } => {
+        AdminGroupCommand::Create {
+            name,
+            members_from,
+            dry_run,
+        } => {
             let copied = match members_from {
                 Some(source) => Some((source, members_of(&client, source, name).await?)),
                 None => None,
@@ -235,7 +262,10 @@ async fn group(ctx: &mut Context, action: &str, command: &AdminGroupCommand) -> 
                     Err(e) => return Err(e.into()),
                 }
                 let mut steps = vec![format!("create group {name}")];
-                let users = copied.as_ref().map(|(_, users)| users.as_slice()).unwrap_or_default();
+                let users = copied
+                    .as_ref()
+                    .map(|(_, users)| users.as_slice())
+                    .unwrap_or_default();
                 steps.extend(users.iter().map(|u| format!("add {u} to {name}")));
                 let mut output = planned(action, steps);
                 if let Some((source, users)) = &copied {
@@ -286,7 +316,10 @@ async fn group(ctx: &mut Context, action: &str, command: &AdminGroupCommand) -> 
                     human,
                     "{:<28} {}",
                     m.display_name,
-                    m.username.clone().or_else(|| m.account_id.clone()).unwrap_or_default()
+                    m.username
+                        .clone()
+                        .or_else(|| m.account_id.clone())
+                        .unwrap_or_default()
                 );
             }
             if members.is_empty() {
@@ -297,13 +330,21 @@ async fn group(ctx: &mut Context, action: &str, command: &AdminGroupCommand) -> 
                 human,
             ))
         }
-        AdminGroupCommand::Add { group, users, members_from, dry_run } => {
+        AdminGroupCommand::Add {
+            group,
+            users,
+            members_from,
+            dry_run,
+        } => {
             let mut users = users.clone();
             if let Some(source) = members_from {
                 users.extend(members_of(&client, source, group).await?);
             }
             if *dry_run {
-                let steps = users.iter().map(|u| format!("add {u} to {group}")).collect();
+                let steps = users
+                    .iter()
+                    .map(|u| format!("add {u} to {group}"))
+                    .collect();
                 let mut output = planned(action, steps);
                 if let Some(source) = members_from {
                     output.result["members_from"] = json!(source);
@@ -317,9 +358,16 @@ async fn group(ctx: &mut Context, action: &str, command: &AdminGroupCommand) -> 
             }
             Ok(output)
         }
-        AdminGroupCommand::Remove { group, users, dry_run } => {
+        AdminGroupCommand::Remove {
+            group,
+            users,
+            dry_run,
+        } => {
             if *dry_run {
-                let steps = users.iter().map(|u| format!("remove {u} from {group}")).collect();
+                let steps = users
+                    .iter()
+                    .map(|u| format!("remove {u} from {group}"))
+                    .collect();
                 return Ok(planned(action, steps));
             }
             membership(client, action, group, users, false).await
@@ -343,14 +391,20 @@ struct Membership {
 /// Whether a listed member is the user the command line named: by username
 /// on Data Center, by account id on Cloud.
 fn is_user(member: &User, named: &str) -> bool {
-    member.username.as_deref().is_some_and(|u| u.eq_ignore_ascii_case(named))
+    member
+        .username
+        .as_deref()
+        .is_some_and(|u| u.eq_ignore_ascii_case(named))
         || member.account_id.as_deref() == Some(named)
         || member.user_key.as_deref() == Some(named)
 }
 
 /// How a member is named on the command line.
 fn user_arg(member: &User) -> Option<String> {
-    member.username.clone().or_else(|| member.account_id.clone())
+    member
+        .username
+        .clone()
+        .or_else(|| member.account_id.clone())
 }
 
 /// Ask the server whether it knows `user`, named as the command line names
@@ -447,7 +501,9 @@ async fn change_members(
     }
     // Cloud's membership listing trails a change by a few seconds (SPEC-0001#s15)
     let shows = |members: &[User]| {
-        done.changed.iter().all(|user| members.iter().any(|m| is_user(m, user)) == add)
+        done.changed
+            .iter()
+            .all(|user| members.iter().any(|m| is_user(m, user)) == add)
     };
     let mut members = api.group_members(group, None).await?;
     for _ in 0..MEMBERSHIP_READ_BACKS {
@@ -478,7 +534,11 @@ impl Membership {
     /// The fields every membership change reports, beside its own.
     fn report(&self, result: &mut Value, add: bool) {
         result["users"] = json!(self.changed);
-        result[if add { "already_members" } else { "not_members" }] = json!(self.unchanged);
+        result[if add {
+            "already_members"
+        } else {
+            "not_members"
+        }] = json!(self.unchanged);
         result["unknown_users"] = json!(self.unknown());
         result["members"] = self.members.iter().map(user_json).collect();
     }
@@ -488,7 +548,11 @@ impl Membership {
             let _ = writeln!(human, "{} {user}", if add { "added  " } else { "removed" });
         }
         for user in &self.unchanged {
-            let why = if add { "already a member" } else { "not a member" };
+            let why = if add {
+                "already a member"
+            } else {
+                "not a member"
+            };
             let _ = writeln!(human, "kept    {user} ({why})");
         }
         for (user, e) in &self.failed {
@@ -509,10 +573,17 @@ impl Membership {
     /// The exit code and the errors of a change some of which failed: a
     /// partial success when anybody went through, else the first failure's.
     fn finish(self, mut output: Output) -> Output {
-        let Some(first) = self.failed.first().map(|(_, e)| e.exit_code()) else { return output };
+        let Some(first) = self.failed.first().map(|(_, e)| e.exit_code()) else {
+            return output;
+        };
         let nobody = self.changed.is_empty() && self.unchanged.is_empty();
         output.exit = if nobody { first } else { ExitCode::Partial };
-        output.with_errors(self.failed.iter().map(|(_, e)| ErrorEntry::from_error(e)).collect())
+        output.with_errors(
+            self.failed
+                .iter()
+                .map(|(_, e)| ErrorEntry::from_error(e))
+                .collect(),
+        )
     }
 }
 
@@ -537,7 +608,13 @@ async fn membership(
 
 async fn perms(ctx: &mut Context, action: &str, command: &AdminPermsCommand) -> Result<Output> {
     let (subject, target) = match command {
-        AdminPermsCommand::Copy { from, to, only, grantee, dry_run } => {
+        AdminPermsCommand::Copy {
+            from,
+            to,
+            only,
+            grantee,
+            dry_run,
+        } => {
             let only = only.as_deref().map(parse_subject).transpose()?;
             let grantee = grantee.as_deref().map(parse_subject).transpose()?;
             let (from, to) = (space_target(from)?, space_target(to)?);
@@ -546,10 +623,12 @@ async fn perms(ctx: &mut Context, action: &str, command: &AdminPermsCommand) -> 
         AdminPermsCommand::List { target, .. } | AdminPermsCommand::Roles { target } => {
             ("", target.as_deref())
         }
-        AdminPermsCommand::Grant { subject, target, .. }
-        | AdminPermsCommand::Revoke { subject, target, .. } => {
-            subject_and_space(subject, target.as_deref())
+        AdminPermsCommand::Grant {
+            subject, target, ..
         }
+        | AdminPermsCommand::Revoke {
+            subject, target, ..
+        } => subject_and_space(subject, target.as_deref()),
     };
     let space = perms_space(ctx, target)?;
     let client = ctx.build_client()?;
@@ -575,7 +654,11 @@ async fn perms(ctx: &mut Context, action: &str, command: &AdminPermsCommand) -> 
                 let mut what = list_operations(&h.operations).replace(", ", " ");
                 if let Some(id) = &h.role {
                     let role = role_name(id).unwrap_or_else(|| id.clone());
-                    let _ = write!(what, "{}role {role}", if what.is_empty() { "" } else { "  " });
+                    let _ = write!(
+                        what,
+                        "{}role {role}",
+                        if what.is_empty() { "" } else { "  " }
+                    );
                 }
                 let _ = writeln!(human, "{:<32} {what}", subject_label(&h.principal));
             }
@@ -627,8 +710,12 @@ async fn perms(ctx: &mut Context, action: &str, command: &AdminPermsCommand) -> 
             let roles = admin(&client)?.space_roles(&space).await?;
             let mut human = String::new();
             for r in &roles {
-                let _ =
-                    writeln!(human, "{:<20} {}", r.name, r.description.clone().unwrap_or_default());
+                let _ = writeln!(
+                    human,
+                    "{:<20} {}",
+                    r.name,
+                    r.description.clone().unwrap_or_default()
+                );
             }
             Ok(Output::new(
                 json!({
@@ -641,7 +728,9 @@ async fn perms(ctx: &mut Context, action: &str, command: &AdminPermsCommand) -> 
                 human,
             ))
         }
-        AdminPermsCommand::Grant { ops, role, dry_run, .. } => {
+        AdminPermsCommand::Grant {
+            ops, role, dry_run, ..
+        } => {
             let who = parse_subject(subject)?;
             if let Some(role) = role {
                 require_roles(mode, "assign a space role")?;
@@ -677,12 +766,13 @@ async fn perms(ctx: &mut Context, action: &str, command: &AdminPermsCommand) -> 
                     }
                     return Ok(planned(action, vec![sentence]));
                 }
-                admin(&client)?.set_space_role(&space, &who, Some(&found.id)).await.map_err(
-                    |e| match e {
+                admin(&client)?
+                    .set_space_role(&space, &who, Some(&found.id))
+                    .await
+                    .map_err(|e| match e {
                         confed_api::ApiError::NotFound(_) => no_such_subject(&who, e),
                         e => e.into(),
-                    },
-                )?;
+                    })?;
                 return Ok(done(
                     action,
                     json!({ "space": space, "subject": subject, "role": found.name, "role_id": found.id }),
@@ -693,14 +783,18 @@ async fn perms(ctx: &mut Context, action: &str, command: &AdminPermsCommand) -> 
             require_permissions(mode, "grant space permissions")?;
             let listed = list_operations(&operations);
             if *dry_run {
-                return Ok(planned(action, vec![format!("grant {who} {listed} in {space}")]));
+                return Ok(planned(
+                    action,
+                    vec![format!("grant {who} {listed} in {space}")],
+                ));
             }
-            admin(&client)?.grant_space_permissions(&space, &who, &operations).await.map_err(
-                |e| match e {
+            admin(&client)?
+                .grant_space_permissions(&space, &who, &operations)
+                .await
+                .map_err(|e| match e {
                     confed_api::ApiError::NotFound(_) => no_such_subject(&who, e),
                     e => e.into(),
-                },
-            )?;
+                })?;
             let held = held_now(&client, &space, &who).await?;
             Ok(done(
                 action,
@@ -710,10 +804,15 @@ async fn perms(ctx: &mut Context, action: &str, command: &AdminPermsCommand) -> 
                     "operations": operations_json(&operations),
                     "held": operations_json(&held),
                 }),
-                format!("Granted {who} {listed} in {space}.\n{}", holds_line(&who, &space, &held)),
+                format!(
+                    "Granted {who} {listed} in {space}.\n{}",
+                    holds_line(&who, &space, &held)
+                ),
             ))
         }
-        AdminPermsCommand::Revoke { ops, role, dry_run, .. } => {
+        AdminPermsCommand::Revoke {
+            ops, role, dry_run, ..
+        } => {
             let who = parse_subject(subject)?;
             if *role {
                 require_roles(mode, "take a space role away")?;
@@ -730,7 +829,10 @@ async fn perms(ctx: &mut Context, action: &str, command: &AdminPermsCommand) -> 
                     ));
                 }
                 if *dry_run {
-                    return Ok(planned(action, vec![format!("take {who}'s role in {space} away")]));
+                    return Ok(planned(
+                        action,
+                        vec![format!("take {who}'s role in {space} away")],
+                    ));
                 }
                 if !confirmed(ctx, &format!("Take {who}'s role in {space} away?"))? {
                     return Ok(cancelled(action));
@@ -746,12 +848,17 @@ async fn perms(ctx: &mut Context, action: &str, command: &AdminPermsCommand) -> 
             require_permissions(mode, "revoke space permissions")?;
             let listed = list_operations(&operations);
             if *dry_run {
-                return Ok(planned(action, vec![format!("revoke {listed} from {who} in {space}")]));
+                return Ok(planned(
+                    action,
+                    vec![format!("revoke {listed} from {who} in {space}")],
+                ));
             }
             if !confirmed(ctx, &format!("Revoke {listed} from {who} in {space}?"))? {
                 return Ok(cancelled(action));
             }
-            admin(&client)?.revoke_space_permissions(&space, &who, &operations).await?;
+            admin(&client)?
+                .revoke_space_permissions(&space, &who, &operations)
+                .await?;
             let held = held_now(&client, &space, &who).await?;
             Ok(done(
                 action,
@@ -865,7 +972,9 @@ impl PermsCopy {
     /// The exit code and the errors of a copy some of which failed: a partial
     /// success when any subject went through, else the first failure's code.
     pub(crate) fn finish(self, mut output: Output) -> Output {
-        let Some(first) = self.failed.first().map(ConfedError::exit_code) else { return output };
+        let Some(first) = self.failed.first().map(ConfedError::exit_code) else {
+            return output;
+        };
         let none = self.copied.iter().all(|entry| entry["ok"] == json!(false));
         output.exit = if none { first } else { ExitCode::Partial };
         output.with_errors(self.failed.iter().map(ErrorEntry::from_error).collect())
@@ -889,13 +998,16 @@ pub(crate) struct PermissionPlan {
 impl PermissionPlan {
     /// One sentence per change, for a dry run.
     pub(crate) fn steps(&self) -> Vec<String> {
-        let groups = self.groups.iter().map(|(name, source, users)| match source {
-            Some(source) => format!(
-                "create group {name} with the {} of {source}",
-                crate::output::plural(users.len(), "member", "members")
-            ),
-            None => format!("create group {name}"),
-        });
+        let groups = self
+            .groups
+            .iter()
+            .map(|(name, source, users)| match source {
+                Some(source) => format!(
+                    "create group {name} with the {} of {source}",
+                    crate::output::plural(users.len(), "member", "members")
+                ),
+                None => format!("create group {name}"),
+            });
         groups.chain(self.preview.planned.iter().cloned()).collect()
     }
 
@@ -939,7 +1051,10 @@ pub(crate) async fn plan_permissions(
     create_groups: bool,
 ) -> Result<PermissionPlan> {
     let from = space_target(from)?;
-    let renames = maps.iter().map(|m| parse_map(m)).collect::<Result<Vec<_>>>()?;
+    let renames = maps
+        .iter()
+        .map(|m| parse_map(m))
+        .collect::<Result<Vec<_>>>()?;
     let request = CopyRequest {
         from: &from,
         to,
@@ -953,14 +1068,18 @@ pub(crate) async fn plan_permissions(
     for (old, new) in &renames {
         let old_arg = subject_arg_of(old);
         let holds = |entry: &Value| {
-            entry["from"].as_str().is_some_and(|held| held.eq_ignore_ascii_case(&old_arg))
+            entry["from"]
+                .as_str()
+                .is_some_and(|held| held.eq_ignore_ascii_case(&old_arg))
         };
         if !preview.copied.iter().any(holds) {
             return Err(ConfedError::refused(
                 "nothing_to_copy",
                 ExitCode::NotFound,
                 format!("{old} holds nothing in {from}, so --map {old_arg}=… would grant nothing"),
-                Some(format!("`confed admin perms list {from}: --compact` lists who does")),
+                Some(format!(
+                    "`confed admin perms list {from}: --compact` lists who does"
+                )),
             ));
         }
         match (subject_exists(client, new).await, new, old) {
@@ -978,9 +1097,10 @@ pub(crate) async fn plan_permissions(
                     ));
                 }
                 let (source, users) = match old {
-                    Subject::Group(source) => {
-                        (Some(source.clone()), members_of(client, source, name).await?)
-                    }
+                    Subject::Group(source) => (
+                        Some(source.clone()),
+                        members_of(client, source, name).await?,
+                    ),
                     _ => (None, Vec::new()),
                 };
                 if !groups.iter().any(|(made, _, _)| made == name) {
@@ -990,7 +1110,12 @@ pub(crate) async fn plan_permissions(
             (Err(e), _, _) => return Err(e),
         }
     }
-    Ok(PermissionPlan { from, renames, groups, preview })
+    Ok(PermissionPlan {
+        from,
+        renames,
+        groups,
+        preview,
+    })
 }
 
 /// What [`apply_permissions`] did.
@@ -1038,7 +1163,11 @@ pub(crate) async fn apply_permissions(
     result["groups_created"] = json!(made);
     human.push_str(&copied.human);
     failed.append(&mut copied.failed);
-    Ok(PermissionsApplied { result, human, failed })
+    Ok(PermissionsApplied {
+        result,
+        human,
+        failed,
+    })
 }
 
 /// Everything a space grants: its permissions, and on a site that assigns
@@ -1088,7 +1217,9 @@ pub(crate) async fn copy_permissions(
                 "nothing_to_copy",
                 ExitCode::NotFound,
                 format!("{only} holds nothing in {from}"),
-                Some(format!("`confed admin perms list {from}: --compact` lists who does")),
+                Some(format!(
+                    "`confed admin perms list {from}: --compact` lists who does"
+                )),
             ));
         }
     }
@@ -1109,14 +1240,22 @@ pub(crate) async fn copy_permissions(
             skipped.push(json!({ "subject": subject_arg(&holding.principal), "reason": reason }));
             continue;
         };
-        let renamed = request.renames.iter().find(|(old, _)| is_subject(&holding.principal, old));
+        let renamed = request
+            .renames
+            .iter()
+            .find(|(old, _)| is_subject(&holding.principal, old));
         let to_subject = renamed.map(|(_, new)| new.clone()).unwrap_or(subject);
         let held = operations_of(&before.0, &to_subject);
-        let (already, missing) =
-            holding.operations.iter().cloned().partition(|op| held.contains(op));
+        let (already, missing) = holding
+            .operations
+            .iter()
+            .cloned()
+            .partition(|op| held.contains(op));
         let role = holding.role.clone().map(|id| {
-            let there =
-                before.1.iter().any(|a| is_subject(&a.principal, &to_subject) && a.role_id == id);
+            let there = before
+                .1
+                .iter()
+                .any(|a| is_subject(&a.principal, &to_subject) && a.role_id == id);
             (id, !there)
         });
         items.push(Item {
@@ -1134,21 +1273,35 @@ pub(crate) async fn copy_permissions(
         false => Vec::new(),
     };
     let role_name = |id: &str| {
-        roles.iter().find(|r| r.id == id).map_or_else(|| id.to_string(), |r| r.name.clone())
+        roles
+            .iter()
+            .find(|r| r.id == id)
+            .map_or_else(|| id.to_string(), |r| r.name.clone())
     };
     let mut planned = Vec::new();
     for item in &mut items {
         if !item.missing.is_empty() {
-            planned.push(format!("grant {} {} in {to}", item.to, list_operations(&item.missing)));
+            planned.push(format!(
+                "grant {} {} in {to}",
+                item.to,
+                list_operations(&item.missing)
+            ));
             if !request.dry_run {
-                if let Err(e) = api.grant_space_permissions(to, &item.to, &item.missing).await {
+                if let Err(e) = api
+                    .grant_space_permissions(to, &item.to, &item.missing)
+                    .await
+                {
                     item.error = Some(no_such_subject(&item.to, e));
                     continue;
                 }
             }
         }
         if let Some((role, true)) = &item.role {
-            planned.push(format!("give {} the role {} in {to}", item.to, role_name(role)));
+            planned.push(format!(
+                "give {} the role {} in {to}",
+                item.to,
+                role_name(role)
+            ));
             if !request.dry_run {
                 if let Err(e) = api.set_space_role(to, &item.to, Some(role)).await {
                     item.error = Some(no_such_subject(&item.to, e));
@@ -1180,7 +1333,11 @@ pub(crate) async fn copy_permissions(
             true => writeln!(human, "{to_arg}"),
             false => writeln!(human, "{} → {to_arg}", item.from),
         };
-        let verb = if request.dry_run { "would grant" } else { "granted" };
+        let verb = if request.dry_run {
+            "would grant"
+        } else {
+            "granted"
+        };
         if !granted.is_empty() {
             let _ = writeln!(human, "  {verb}: {}", list_operations(&granted));
         }
@@ -1233,9 +1390,11 @@ pub(crate) async fn copy_permissions(
 fn subject_of(principal: &Principal, flavor: confed_api::Flavor) -> Option<Subject> {
     match (principal.kind, flavor) {
         (PrincipalKind::Anonymous, _) => Some(Subject::Anonymous),
-        (PrincipalKind::Group, _) => {
-            principal.name.clone().or_else(|| principal.id.clone()).map(Subject::Group)
-        }
+        (PrincipalKind::Group, _) => principal
+            .name
+            .clone()
+            .or_else(|| principal.id.clone())
+            .map(Subject::Group),
         (PrincipalKind::User, confed_api::Flavor::DataCenter) => {
             principal.username.clone().map(Subject::User)
         }
@@ -1342,7 +1501,10 @@ fn subject_and_space<'a>(subject: &'a str, target: Option<&'a str>) -> (&'a str,
 /// The administration half of `client`, or why it has none.
 fn admin(client: &Arc<dyn ConfluenceClient>) -> Result<&dyn AdminClient> {
     client.admin().ok_or_else(|| {
-        ConfedError::from(confed_api::ApiError::unsupported(client.flavor(), "administration"))
+        ConfedError::from(confed_api::ApiError::unsupported(
+            client.flavor(),
+            "administration",
+        ))
     })
 }
 
@@ -1370,9 +1532,15 @@ fn parse_subject(text: &str) -> Result<Subject> {
         Some((kind, name)) if !name.is_empty() => match kind.to_ascii_lowercase().as_str() {
             "group" => Ok(Subject::Group(name.to_string())),
             "user" => Ok(Subject::User(name.to_string())),
-            _ => Err(ConfedError::usage_with_hint(format!("`{text}` names nobody"), hint)),
+            _ => Err(ConfedError::usage_with_hint(
+                format!("`{text}` names nobody"),
+                hint,
+            )),
         },
-        _ => Err(ConfedError::usage_with_hint(format!("`{text}` names nobody"), hint)),
+        _ => Err(ConfedError::usage_with_hint(
+            format!("`{text}` names nobody"),
+            hint,
+        )),
     }
 }
 
@@ -1427,7 +1595,11 @@ fn require_permissions(mode: RoleMode, what: &str) -> Result<()> {
 }
 
 fn list_operations(operations: &[SpaceOperation]) -> String {
-    operations.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+    operations
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn operations_json(operations: &[SpaceOperation]) -> Vec<String> {
@@ -1450,7 +1622,12 @@ fn subject_arg_of(subject: &Subject) -> String {
 /// user the server no longer knows is left with the userkey it listed.
 fn subject_arg(principal: &Principal) -> String {
     let first = |names: [&Option<String>; 3]| {
-        names.into_iter().flatten().next().cloned().unwrap_or_default()
+        names
+            .into_iter()
+            .flatten()
+            .next()
+            .cloned()
+            .unwrap_or_default()
     };
     match principal.kind {
         PrincipalKind::Anonymous => "anonymous".to_string(),
@@ -1458,7 +1635,10 @@ fn subject_arg(principal: &Principal) -> String {
             format!("group:{}", first([&principal.name, &principal.id, &None]))
         }
         PrincipalKind::User => {
-            format!("user:{}", first([&principal.username, &principal.id, &principal.name]))
+            format!(
+                "user:{}",
+                first([&principal.username, &principal.id, &principal.name])
+            )
         }
         PrincipalKind::Other => format!("other:{}", first([&principal.id, &principal.name, &None])),
     }
@@ -1486,7 +1666,10 @@ fn is_subject(principal: &Principal, subject: &Subject) -> bool {
         }
         Subject::User(user) => {
             principal.kind == PrincipalKind::User
-                && (principal.username.as_deref().is_some_and(|u| u.eq_ignore_ascii_case(user))
+                && (principal
+                    .username
+                    .as_deref()
+                    .is_some_and(|u| u.eq_ignore_ascii_case(user))
                     || is(&principal.id, user))
         }
     }
@@ -1506,7 +1689,10 @@ async fn held_now(
 /// What `subject` holds among `permissions`, each operation once.
 fn operations_of(permissions: &[SpacePermission], subject: &Subject) -> Vec<SpaceOperation> {
     let mut held: Vec<SpaceOperation> = Vec::new();
-    for permission in permissions.iter().filter(|p| is_subject(&p.principal, subject)) {
+    for permission in permissions
+        .iter()
+        .filter(|p| is_subject(&p.principal, subject))
+    {
         if !held.contains(&permission.operation) {
             held.push(permission.operation.clone());
         }
@@ -1596,7 +1782,10 @@ fn planned(action: &str, steps: Vec<String>) -> Output {
         let _ = writeln!(human, "  {step}");
     }
     human.push_str("Nothing was sent (--dry-run).\n");
-    Output::new(json!({ "action": action, "dry_run": true, "planned": steps }), human)
+    Output::new(
+        json!({ "action": action, "dry_run": true, "planned": steps }),
+        human,
+    )
 }
 
 fn done(action: &str, fields: Value, human: String) -> Output {
@@ -1654,15 +1843,25 @@ mod tests {
         assert_eq!(space_target("DOCS:").unwrap(), "DOCS");
         assert_eq!(space_target("DOCS").unwrap(), "DOCS");
         assert_eq!(space_target("~alice:").unwrap(), "~alice");
-        assert_eq!(space_target("https://wiki.example.test/display/ENG").unwrap(), "ENG");
+        assert_eq!(
+            space_target("https://wiki.example.test/display/ENG").unwrap(),
+            "ENG"
+        );
         for bad in [":", "DOCS:Team Handbook.md", "group:writers", ""] {
-            assert_eq!(space_target(bad).unwrap_err().exit_code(), ExitCode::Usage, "{bad}");
+            assert_eq!(
+                space_target(bad).unwrap_err().exit_code(),
+                ExitCode::Usage,
+                "{bad}"
+            );
         }
     }
 
     #[test]
     fn a_subject_and_a_space_are_told_apart_in_either_order() {
-        assert_eq!(subject_and_space("group:writers", None), ("group:writers", None));
+        assert_eq!(
+            subject_and_space("group:writers", None),
+            ("group:writers", None)
+        );
         assert_eq!(
             subject_and_space("group:writers", Some("DOCS:")),
             ("group:writers", Some("DOCS:"))
@@ -1671,6 +1870,9 @@ mod tests {
             subject_and_space("DOCS:", Some("group:writers")),
             ("group:writers", Some("DOCS:"))
         );
-        assert_eq!(subject_and_space("anonymous", Some("DOCS")), ("anonymous", Some("DOCS")));
+        assert_eq!(
+            subject_and_space("anonymous", Some("DOCS")),
+            ("anonymous", Some("DOCS"))
+        );
     }
 }

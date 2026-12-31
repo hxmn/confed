@@ -24,7 +24,12 @@ fn preserved_fences_survive_markdown_to_storage() {
             let out = markdown_to_storage(&md, &corpus::options())
                 .unwrap_or_else(|e| panic!("{} block {i}: {e}", f.name));
             let raw = &f.storage[b.storage_span.0..b.storage_span.1];
-            assert_eq!(out, pretty::format(raw), "{}: preserved block {i} was rewritten", f.name);
+            assert_eq!(
+                out,
+                pretty::format(raw),
+                "{}: preserved block {i} was rewritten",
+                f.name
+            );
             assert_eq!(
                 pretty::minify(&out),
                 pretty::minify(raw),
@@ -34,7 +39,10 @@ fn preserved_fences_survive_markdown_to_storage() {
             checked += 1;
         }
     }
-    assert!(checked >= 8, "corpus should exercise preserved blocks; saw {checked}");
+    assert!(
+        checked >= 8,
+        "corpus should exercise preserved blocks; saw {checked}"
+    );
 }
 
 /// Storage → Markdown → storage over a whole document. Not byte-identical by
@@ -88,9 +96,17 @@ fn an_edited_but_still_valid_fence_is_accepted() {
 /// something confed cannot otherwise edit.
 #[test]
 fn deleting_a_fence_deletes_the_macro() {
-    let f = corpus::load().into_iter().find(|f| f.name == "23-unknown-macros").expect("fixture");
+    let f = corpus::load()
+        .into_iter()
+        .find(|f| f.name == "23-unknown-macros")
+        .expect("fixture");
     let c = storage_to_markdown(&f.storage, &corpus::options()).unwrap();
-    let victim = c.block_map.blocks.iter().position(|b| b.kind == BlockKind::Preserved).unwrap();
+    let victim = c
+        .block_map
+        .blocks
+        .iter()
+        .position(|b| b.kind == BlockKind::Preserved)
+        .unwrap();
     let mut new_md = String::new();
     for (i, b) in c.block_map.blocks.iter().enumerate() {
         if i == victim {
@@ -129,8 +145,16 @@ fn an_edited_note_panel_stays_a_note_panel() {
     let storage = "<ac:structured-macro ac:name=\"note\"><ac:rich-text-body><p>Mind the gap.</p></ac:rich-text-body></ac:structured-macro>\
                    <ac:structured-macro ac:name=\"info\"><ac:rich-text-body><p>Good to know.</p></ac:rich-text-body></ac:structured-macro>";
     let c = storage_to_markdown(storage, &corpus::options()).unwrap();
-    assert!(c.markdown.contains("> [!IMPORTANT]\n> Mind the gap."), "{}", c.markdown);
-    assert!(c.markdown.contains("> [!NOTE]\n> Good to know."), "{}", c.markdown);
+    assert!(
+        c.markdown.contains("> [!IMPORTANT]\n> Mind the gap."),
+        "{}",
+        c.markdown
+    );
+    assert!(
+        c.markdown.contains("> [!NOTE]\n> Good to know."),
+        "{}",
+        c.markdown
+    );
 
     let edited = c.markdown.replace("Mind the gap.", "Mind the step.");
     let out = confed_converter::markdown_to_storage_patched(
@@ -141,6 +165,9 @@ fn an_edited_note_panel_stays_a_note_panel() {
         &corpus::options(),
     )
     .unwrap();
-    assert!(out.contains("ac:name=\"note\"") && out.contains("Mind the step."), "{out}");
+    assert!(
+        out.contains("ac:name=\"note\"") && out.contains("Mind the step."),
+        "{out}"
+    );
     assert!(out.contains("ac:name=\"info\""), "{out}");
 }

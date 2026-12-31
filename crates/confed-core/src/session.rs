@@ -102,9 +102,10 @@ impl Session {
     pub fn auth_with(&self, secret: Secret) -> Auth {
         match self.auth_method {
             AuthMethod::Pat => Auth::Bearer(secret),
-            AuthMethod::ApiToken | AuthMethod::Basic => {
-                Auth::Basic { user: self.username.clone().unwrap_or_default(), secret }
-            }
+            AuthMethod::ApiToken | AuthMethod::Basic => Auth::Basic {
+                user: self.username.clone().unwrap_or_default(),
+                secret,
+            },
         }
     }
 }
@@ -182,21 +183,23 @@ impl SessionStore {
                 },
             )
             .optional()?
-            .map(|(base_url, flavor, method, username, backend, created, verified)| {
-                Ok::<_, ConfedError>(Session {
-                    base_url,
-                    flavor: flavor.parse().map_err(ConfedError::Other)?,
-                    auth_method: AuthMethod::parse(&method)?,
-                    username,
-                    secret_backend: if backend == "keyring" {
-                        SecretBackend::Keyring
-                    } else {
-                        SecretBackend::Sqlite
-                    },
-                    created_at: created,
-                    last_verified_at: verified,
-                })
-            })
+            .map(
+                |(base_url, flavor, method, username, backend, created, verified)| {
+                    Ok::<_, ConfedError>(Session {
+                        base_url,
+                        flavor: flavor.parse().map_err(ConfedError::Other)?,
+                        auth_method: AuthMethod::parse(&method)?,
+                        username,
+                        secret_backend: if backend == "keyring" {
+                            SecretBackend::Keyring
+                        } else {
+                            SecretBackend::Sqlite
+                        },
+                        created_at: created,
+                        last_verified_at: verified,
+                    })
+                },
+            )
             .transpose()
     }
 
@@ -302,7 +305,8 @@ impl SessionStore {
                 let _ = keyring_delete(&account);
             }
             (SecretBackend::Sqlite, SecretBackend::Keyring) => {
-                self.conn.execute("UPDATE session SET secret_value = NULL WHERE id = 1", [])?;
+                self.conn
+                    .execute("UPDATE session SET secret_value = NULL WHERE id = 1", [])?;
             }
             _ => {}
         }
@@ -347,7 +351,11 @@ impl SessionStore {
     fn account_of(&self, session: &Session) -> Result<String> {
         let recorded: Option<String> = self
             .conn
-            .query_row("SELECT keyring_account FROM session WHERE id = 1", [], |r| r.get(0))
+            .query_row(
+                "SELECT keyring_account FROM session WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )
             .optional()?
             .flatten();
         Ok(recorded
@@ -409,9 +417,9 @@ where
 {
     match std::thread::spawn(call).join() {
         Ok(result) => result,
-        Err(_) => Err(keyring::Error::PlatformFailure(Box::new(std::io::Error::other(
-            "the platform keyring panicked",
-        )))),
+        Err(_) => Err(keyring::Error::PlatformFailure(Box::new(
+            std::io::Error::other("the platform keyring panicked"),
+        ))),
     }
 }
 
@@ -491,7 +499,11 @@ fn check_permissions(path: &Path) -> Result<()> {
         & 0o777;
     if mode & 0o077 != 0 {
         return Err(ConfedError::state_with_hint(
-            format!("{} is readable by other users (mode {:o})", path.display(), mode),
+            format!(
+                "{} is readable by other users (mode {:o})",
+                path.display(),
+                mode
+            ),
             format!("run `chmod 600 {}`", path.display()),
         ));
     }
@@ -512,8 +524,15 @@ mod tests {
         let a = account_for_new(&session, &Secret::new("token-a"));
         let b = account_for_new(&session, &Secret::new("token-b"));
         assert_ne!(a, b, "a second init must not replace the first's token");
-        assert_eq!(a, account_for_new(&session, &Secret::new("token-a")), "one token, one entry");
-        assert!(!a.contains("token-a"), "the entry's name does not give the token away: {a}");
+        assert_eq!(
+            a,
+            account_for_new(&session, &Secret::new("token-a")),
+            "one token, one entry"
+        );
+        assert!(
+            !a.contains("token-a"),
+            "the entry's name does not give the token away: {a}"
+        );
         session.username = Some("alice.ng".into());
         assert_eq!(
             account_for_new(&session, &Secret::new("x")),
@@ -547,7 +566,11 @@ mod tests {
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "{mode:o}");
         let store = SessionStore::open_file(&path).unwrap();
-        let mode = std::fs::metadata(store.path()).unwrap().permissions().mode() & 0o777;
+        let mode = std::fs::metadata(store.path())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
         assert_eq!(mode, 0o600, "{mode:o}");
     }
 
@@ -571,8 +594,13 @@ mod tests {
         let store = SessionStore::open(dir.path()).unwrap();
         let mut session = sample(SecretBackend::Sqlite);
 
-        let backend =
-            store.save(&session, &Secret::new("pat-123"), Some(SecretBackend::Sqlite)).unwrap();
+        let backend = store
+            .save(
+                &session,
+                &Secret::new("pat-123"),
+                Some(SecretBackend::Sqlite),
+            )
+            .unwrap();
         assert_eq!(backend, SecretBackend::Sqlite);
         session.secret_backend = backend;
 
@@ -580,7 +608,10 @@ mod tests {
         assert_eq!(loaded.base_url, "https://wiki.example.com");
         assert_eq!(loaded.flavor, Flavor::DataCenter);
         assert_eq!(loaded.auth_method, AuthMethod::Pat);
-        assert_eq!(store.load_secret(&session).unwrap().unwrap().expose(), "pat-123");
+        assert_eq!(
+            store.load_secret(&session).unwrap().unwrap().expose(),
+            "pat-123"
+        );
     }
 
     #[test]
@@ -590,9 +621,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::open(dir.path()).unwrap();
         store
-            .save(&sample(SecretBackend::Sqlite), &Secret::new("x"), Some(SecretBackend::Sqlite))
+            .save(
+                &sample(SecretBackend::Sqlite),
+                &Secret::new("x"),
+                Some(SecretBackend::Sqlite),
+            )
             .unwrap();
-        let mode = std::fs::metadata(store.path()).unwrap().permissions().mode() & 0o777;
+        let mode = std::fs::metadata(store.path())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
         assert_eq!(mode, 0o600, "found mode {mode:o}");
     }
 
@@ -637,7 +676,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::open(dir.path()).unwrap();
         let session = sample(SecretBackend::Sqlite);
-        store.save(&session, &Secret::new("x"), Some(SecretBackend::Sqlite)).unwrap();
+        store
+            .save(&session, &Secret::new("x"), Some(SecretBackend::Sqlite))
+            .unwrap();
         store.clear(&session).unwrap();
         assert!(store.load().unwrap().is_none());
     }
@@ -658,7 +699,13 @@ mod backend_switch_tests {
             created_at: crate::state::now(),
             last_verified_at: None,
         };
-        store.save(&session, &Secret::new("pat-123"), Some(SecretBackend::Sqlite)).unwrap();
+        store
+            .save(
+                &session,
+                &Secret::new("pat-123"),
+                Some(SecretBackend::Sqlite),
+            )
+            .unwrap();
         (store, session)
     }
 
@@ -667,9 +714,14 @@ mod backend_switch_tests {
         let dir = tempfile::tempdir().unwrap();
         let (store, session) = store(dir.path());
 
-        let moved = store.switch_backend(&session, SecretBackend::Sqlite, None).unwrap();
+        let moved = store
+            .switch_backend(&session, SecretBackend::Sqlite, None)
+            .unwrap();
         assert_eq!(moved.secret_backend, SecretBackend::Sqlite);
-        assert_eq!(store.load_secret(&moved).unwrap().unwrap().expose(), "pat-123");
+        assert_eq!(
+            store.load_secret(&moved).unwrap().unwrap().expose(),
+            "pat-123"
+        );
     }
 
     #[test]
@@ -686,15 +738,27 @@ mod backend_switch_tests {
             last_verified_at: None,
         };
 
-        let err = store.switch_backend(&session, SecretBackend::Sqlite, None).unwrap_err();
+        let err = store
+            .switch_backend(&session, SecretBackend::Sqlite, None)
+            .unwrap_err();
         assert_eq!(err.exit_code(), crate::error::ExitCode::Auth);
-        assert!(err.to_string().contains("CONFED_TOKEN"), "the message says how to fix it");
+        assert!(
+            err.to_string().contains("CONFED_TOKEN"),
+            "the message says how to fix it"
+        );
 
         let moved = store
-            .switch_backend(&session, SecretBackend::Sqlite, Some(Secret::new("supplied")))
+            .switch_backend(
+                &session,
+                SecretBackend::Sqlite,
+                Some(Secret::new("supplied")),
+            )
             .unwrap();
         assert_eq!(moved.secret_backend, SecretBackend::Sqlite);
-        assert_eq!(store.load_secret(&moved).unwrap().unwrap().expose(), "supplied");
+        assert_eq!(
+            store.load_secret(&moved).unwrap().unwrap().expose(),
+            "supplied"
+        );
     }
 
     #[test]
@@ -704,11 +768,21 @@ mod backend_switch_tests {
         session.secret_backend = SecretBackend::Keyring;
 
         let moved = store
-            .switch_backend(&session, SecretBackend::Sqlite, Some(Secret::new("pat-123")))
+            .switch_backend(
+                &session,
+                SecretBackend::Sqlite,
+                Some(Secret::new("pat-123")),
+            )
             .unwrap();
         assert_eq!(moved.secret_backend, SecretBackend::Sqlite);
-        assert_eq!(store.load().unwrap().unwrap().secret_backend, SecretBackend::Sqlite);
-        assert_eq!(store.load_secret(&moved).unwrap().unwrap().expose(), "pat-123");
+        assert_eq!(
+            store.load().unwrap().unwrap().secret_backend,
+            SecretBackend::Sqlite
+        );
+        assert_eq!(
+            store.load_secret(&moved).unwrap().unwrap().expose(),
+            "pat-123"
+        );
     }
 }
 
@@ -738,7 +812,10 @@ mod runtime_safety_tests {
         let backend = store.save(&session, &Secret::new("token"), None).unwrap();
         let mut stored = session;
         stored.secret_backend = backend;
-        assert_eq!(store.load_secret(&stored).unwrap().unwrap().expose(), "token");
+        assert_eq!(
+            store.load_secret(&stored).unwrap().unwrap().expose(),
+            "token"
+        );
 
         store.clear(&stored).unwrap();
     }

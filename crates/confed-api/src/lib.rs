@@ -32,7 +32,10 @@ pub use types::*;
 /// Guess the flavor from the base URL. Callers should still confirm with a probe
 /// (see [`detect_flavor`]) unless the user passed `--flavor`.
 pub fn guess_flavor(base_url: &str) -> Option<Flavor> {
-    let host = url::Url::parse(base_url).ok()?.host_str()?.to_ascii_lowercase();
+    let host = url::Url::parse(base_url)
+        .ok()?
+        .host_str()?
+        .to_ascii_lowercase();
     if host.ends_with(".atlassian.net") || host.ends_with(".jira.com") {
         Some(Flavor::Cloud)
     } else {
@@ -73,7 +76,10 @@ mod tests {
 
     #[test]
     fn cloud_hosts_are_recognized_without_a_probe() {
-        assert_eq!(guess_flavor("https://acme.atlassian.net/wiki"), Some(Flavor::Cloud));
+        assert_eq!(
+            guess_flavor("https://acme.atlassian.net/wiki"),
+            Some(Flavor::Cloud)
+        );
         assert_eq!(guess_flavor("https://wiki.corp.example.com"), None);
         assert_eq!(guess_flavor("not a url"), None);
     }

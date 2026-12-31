@@ -39,7 +39,9 @@ pub fn prepare(ctx: &mut Context, args: &CloneArgs) -> Result<InitInput> {
         Some(path) => Some(Borrowed::load(&ctx.cwd.join(path))?),
         None => {
             let parent = match &known.space {
-                Some(key) => single_target(ctx, args, key).parent().map(Path::to_path_buf),
+                Some(key) => single_target(ctx, args, key)
+                    .parent()
+                    .map(Path::to_path_buf),
                 None => Some(all_root(ctx, args)),
             };
             match parent {
@@ -72,13 +74,19 @@ fn offer_neighbour(
         .map(str::to_string)
         .or_else(|| explicit(&config::BASE_URL, ctx.global.base_url.as_deref()));
 
-    let Ok(entries) = std::fs::read_dir(parent) else { return Ok(None) };
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return Ok(None);
+    };
     let mut found: Vec<Borrowed> = entries
         .flatten()
         .map(|entry| entry.path())
         .filter(|dir| dir.join(STATE_DB_FILENAME).exists() && SessionStore::exists(dir))
         .filter_map(|dir| Borrowed::load(&dir).ok())
-        .filter(|b| base_url.as_deref().is_none_or(|url| init::same_instance(url, &b.base_url)))
+        .filter(|b| {
+            base_url
+                .as_deref()
+                .is_none_or(|url| init::same_instance(url, &b.base_url))
+        })
         .collect();
     if found.len() != 1 {
         return Ok(None);
@@ -88,7 +96,10 @@ fn offer_neighbour(
         Some(user) => format!("{user} on {}", candidate.base_url),
         None => candidate.base_url.clone(),
     };
-    let question = format!("Use the credential of {} ({who})?", candidate.root.display());
+    let question = format!(
+        "Use the credential of {} ({who})?",
+        candidate.root.display()
+    );
     Ok(prompt::confirm(&question, true)?.then_some(candidate))
 }
 
@@ -181,7 +192,10 @@ async fn bind_scope(
         state.set_meta(confed_core::config::SCOPE_ROOT.key, id)?;
     }
     if let Some(label) = &args.label {
-        state.set_meta(confed_core::config::SCOPE_LABEL.key, &label.trim().to_lowercase())?;
+        state.set_meta(
+            confed_core::config::SCOPE_LABEL.key,
+            &label.trim().to_lowercase(),
+        )?;
     }
     Ok(json!({ "root": root, "label": args.label.as_ref().map(|l| l.trim().to_lowercase()) }))
 }
@@ -235,7 +249,12 @@ async fn run_all(ctx: &mut Context, args: &CloneArgs, mut input: InitInput) -> R
             eprintln!("[{}/{}] {key}", index + 1, chosen.len());
         }
         let outcome = clone_one(ctx, args, &input, &connected, &key, &dir, &mut warnings).await;
-        entries.push(Entry { key, name: space.name.clone(), dir, outcome });
+        entries.push(Entry {
+            key,
+            name: space.name.clone(),
+            dir,
+            outcome,
+        });
     }
     for key in unknown {
         entries.push(Entry {
@@ -426,7 +445,9 @@ async fn clone_one(
 }
 
 fn is_occupied(dir: &Path) -> bool {
-    dir.read_dir().map(|mut d| d.next().is_some()).unwrap_or(false)
+    dir.read_dir()
+        .map(|mut d| d.next().is_some())
+        .unwrap_or(false)
 }
 
 /// A failure as one line: the message, and what to do about it.
@@ -445,7 +466,9 @@ fn parse_space_url(source: &str) -> Option<(String, String)> {
     }
     let url = url::Url::parse(source).ok()?;
     let segments: Vec<&str> = url.path().trim_matches('/').split('/').collect();
-    let index = segments.iter().position(|s| *s == "spaces" || *s == "display")?;
+    let index = segments
+        .iter()
+        .position(|s| *s == "spaces" || *s == "display")?;
     let key = segments.get(index + 1)?.to_string();
 
     let context_path = segments[..index].join("/");
@@ -521,7 +544,11 @@ mod tests {
     #[test]
     fn all_takes_the_global_spaces_by_default() {
         let (chosen, unknown) = choose(listed(), &args(&[]));
-        assert_eq!(keys(&chosen), ["DOCS", "ENG", "OPS"], "anything not personal, by key");
+        assert_eq!(
+            keys(&chosen),
+            ["DOCS", "ENG", "OPS"],
+            "anything not personal, by key"
+        );
         assert!(unknown.is_empty());
 
         let (chosen, _) = choose(listed(), &args(&["--type", "personal"]));
@@ -532,10 +559,21 @@ mod tests {
     fn include_names_spaces_of_either_type_and_exclude_wins() {
         let (chosen, unknown) = choose(
             listed(),
-            &args(&["--include", "docs", "--include", "~alice", "--include", "NOPE"]),
+            &args(&[
+                "--include",
+                "docs",
+                "--include",
+                "~alice",
+                "--include",
+                "NOPE",
+            ]),
         );
         assert_eq!(keys(&chosen), ["DOCS", "~alice"]);
-        assert_eq!(unknown, ["NOPE"], "a key the server did not list is reported");
+        assert_eq!(
+            unknown,
+            ["NOPE"],
+            "a key the server did not list is reported"
+        );
 
         let (chosen, unknown) = choose(
             listed(),

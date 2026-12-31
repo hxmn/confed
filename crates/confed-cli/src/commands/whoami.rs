@@ -23,18 +23,28 @@ pub async fn run(ctx: &mut Context, args: &crate::cli::WhoamiArgs) -> Result<Out
         "  server      {} ({}{})",
         client.base_url(),
         caps.flavor,
-        server_version.as_deref().map(|v| format!(" {v}")).unwrap_or_default()
+        server_version
+            .as_deref()
+            .map(|v| format!(" {v}"))
+            .unwrap_or_default()
     );
     let _ = writeln!(
         human,
         "  inline comments  {}",
-        if caps.inline_comment_create { "create + resolve" } else { "read only" }
+        if caps.inline_comment_create {
+            "create + resolve"
+        } else {
+            "read only"
+        }
     );
 
     // The probe is a write request, so it runs only when asked (ADR-0013#d60)
     let moves = if args.probe_move {
         let moves = match crate::commands::doctor::probe_page(ctx) {
-            Some(page) => client.probe_move(&page).await.unwrap_or(confed_api::Probe::Unknown),
+            Some(page) => client
+                .probe_move(&page)
+                .await
+                .unwrap_or(confed_api::Probe::Unknown),
             None => confed_api::Probe::Unknown,
         };
         let _ = writeln!(human, "  move between spaces  {}", moves.as_str());

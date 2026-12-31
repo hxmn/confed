@@ -53,10 +53,16 @@ impl Context {
         let (workspace, workspace_error) = match Workspace::discover(&cwd) {
             Ok(ws) => (Some(ws), None),
             Err(e) if e.is_not_initialized() => (None, None),
-            Err(e) => (None, Some((e.exit_code(), e.to_string(), e.hint().map(str::to_string)))),
+            Err(e) => (
+                None,
+                Some((e.exit_code(), e.to_string(), e.hint().map(str::to_string))),
+            ),
         };
         let instance_root = match &workspace {
-            Some(ws) => ws.root().parent().and_then(confed_core::instance::find_root),
+            Some(ws) => ws
+                .root()
+                .parent()
+                .and_then(confed_core::instance::find_root),
             None => confed_core::instance::find_root(&cwd),
         };
         let interactive = global.interactive();
@@ -122,7 +128,10 @@ impl Context {
 
     /// Whether `key` is a registered space of this directory's instance.
     fn is_member(&self, key: &str) -> bool {
-        self.instance().ok().and_then(|i| i.member(key).ok().flatten()).is_some()
+        self.instance()
+            .ok()
+            .and_then(|i| i.member(key).ok().flatten())
+            .is_some()
     }
 
     /// Use this client instead of building one.
@@ -141,7 +150,10 @@ impl Context {
         if let Some((exit, message, hint)) = &self.workspace_error {
             let message = format!("the workspace here could not be opened: {message}");
             return match exit {
-                confed_core::ExitCode::State => ConfedError::State { message, hint: hint.clone() },
+                confed_core::ExitCode::State => ConfedError::State {
+                    message,
+                    hint: hint.clone(),
+                },
                 _ => ConfedError::Other(match hint {
                     Some(hint) => format!("{message} ({hint})"),
                     None => message,
@@ -193,18 +205,22 @@ impl Context {
 
     /// Resolve the base URL through the full precedence chain.
     pub fn base_url(&self) -> Result<Resolved<String>> {
-        self.resolver.require(&config::BASE_URL, self.global.base_url.as_deref())
+        self.resolver
+            .require(&config::BASE_URL, self.global.base_url.as_deref())
     }
 
     pub fn space_key(&self) -> Result<Resolved<String>> {
-        self.resolver.require(&config::SPACE, self.global.space_flag())
+        self.resolver
+            .require(&config::SPACE, self.global.space_flag())
     }
 
     pub fn concurrency(&self) -> usize {
         self.global
             .concurrency
             .or_else(|| {
-                self.resolver.lookup(&config::CONCURRENCY, None).and_then(|r| r.value.parse().ok())
+                self.resolver
+                    .lookup(&config::CONCURRENCY, None)
+                    .and_then(|r| r.value.parse().ok())
             })
             .unwrap_or(0)
     }
@@ -213,7 +229,9 @@ impl Context {
     /// for: `Some(ZERO)` for no limit, `None` to keep the flavor's default.
     pub fn request_interval(&self) -> Option<std::time::Duration> {
         let rate = self.global.rate.or_else(|| {
-            self.resolver.lookup(&config::RATE, None).and_then(|r| r.value.parse().ok())
+            self.resolver
+                .lookup(&config::RATE, None)
+                .and_then(|r| r.value.parse().ok())
         })?;
         Some(if rate > 0.0 {
             std::time::Duration::from_secs_f64(1.0 / rate)
@@ -277,15 +295,24 @@ impl Context {
             .lookup(&config::BASE_URL, self.global.base_url.as_deref())
         {
             Some(resolved) => resolved.value,
-            None => session.as_ref().map(|s| s.base_url.clone()).ok_or_else(|| {
-                ConfedError::missing_value("Confluence base URL", "--base-url", "CONFED_BASE_URL")
-            })?,
+            None => session
+                .as_ref()
+                .map(|s| s.base_url.clone())
+                .ok_or_else(|| {
+                    ConfedError::missing_value(
+                        "Confluence base URL",
+                        "--base-url",
+                        "CONFED_BASE_URL",
+                    )
+                })?,
         };
 
         // A stored secret goes only to the origin it was stored for (ADR-0013#d61)
         if let Some(session) = &session {
-            let token_given =
-                self.resolver.lookup(&config::TOKEN, self.global.token.as_deref()).is_some();
+            let token_given = self
+                .resolver
+                .lookup(&config::TOKEN, self.global.token.as_deref())
+                .is_some();
             if !token_given && !same_origin(&base_url, &session.base_url) {
                 return Err(ConfedError::usage_with_hint(
                     format!(
@@ -439,7 +466,10 @@ impl Context {
 
     /// Token precedence: flag, `CONFED_TOKEN`, stored session (keyring or DB).
     fn resolve_secret(&self, session: Option<&Session>) -> Result<Secret> {
-        if let Some(resolved) = self.resolver.lookup(&config::TOKEN, self.global.token.as_deref()) {
+        if let Some(resolved) = self
+            .resolver
+            .lookup(&config::TOKEN, self.global.token.as_deref())
+        {
             return Ok(Secret::new(resolved.value));
         }
         if let (Some(session), Some((store, _))) = (session, self.session_store()?) {
@@ -453,13 +483,20 @@ impl Context {
                 return Ok(Secret::new(value));
             }
         }
-        Err(ConfedError::missing_value("API token", "--token", "CONFED_TOKEN"))
+        Err(ConfedError::missing_value(
+            "API token",
+            "--token",
+            "CONFED_TOKEN",
+        ))
     }
 
     /// A sync engine bound to this workspace's space.
     pub fn engine(&self, client: Arc<dyn ConfluenceClient>) -> Result<SyncEngine> {
         let ws = self.workspace()?;
-        let space = SpaceId { key: ws.space_key()?, numeric: ws.space_numeric_id()? };
+        let space = SpaceId {
+            key: ws.space_key()?,
+            numeric: ws.space_numeric_id()?,
+        };
         Ok(SyncEngine::new(client, space, self.concurrency()).with_progress(self.progress()))
     }
 
@@ -492,8 +529,13 @@ impl Context {
     /// The current directory relative to the workspace root (`Handbook 1`),
     /// or empty at the root or outside it.
     fn cwd_prefix(&self) -> String {
-        let Ok(ws) = self.workspace() else { return String::new() };
-        let root = ws.root().canonicalize().unwrap_or_else(|_| ws.root().to_path_buf());
+        let Ok(ws) = self.workspace() else {
+            return String::new();
+        };
+        let root = ws
+            .root()
+            .canonicalize()
+            .unwrap_or_else(|_| ws.root().to_path_buf());
         let cwd = self.cwd.canonicalize().unwrap_or_else(|_| self.cwd.clone());
         cwd.strip_prefix(&root)
             .map(|rel| rel.to_string_lossy().replace('\\', "/"))
@@ -510,7 +552,10 @@ impl Context {
             return arg;
         }
         if std::path::Path::new(&arg).is_absolute() {
-            let root = ws.root().canonicalize().unwrap_or_else(|_| ws.root().to_path_buf());
+            let root = ws
+                .root()
+                .canonicalize()
+                .unwrap_or_else(|_| ws.root().to_path_buf());
             let abs = std::path::Path::new(&arg);
             let abs = abs.canonicalize().unwrap_or_else(|_| abs.to_path_buf());
             return abs
@@ -528,7 +573,12 @@ impl Context {
                 && (ws.absolute(p).exists()
                     || ws.absolute(&format!("{p}.md")).exists()
                     || ws.state().get_page_by_path(p).ok().flatten().is_some()
-                    || ws.state().get_page_by_path(&format!("{p}.md")).ok().flatten().is_some())
+                    || ws
+                        .state()
+                        .get_page_by_path(&format!("{p}.md"))
+                        .ok()
+                        .flatten()
+                        .is_some())
         };
         if arg.contains('*') || names_something(&joined) || !names_something(&normalize_rel(&arg)) {
             joined
@@ -642,15 +692,19 @@ impl Context {
             )
         };
         let id = match parsed.target {
-            UrlRef::Page { space: Some(key), .. } if !key.eq_ignore_ascii_case(own) => {
-                return Err(elsewhere(&key))
-            }
+            UrlRef::Page {
+                space: Some(key), ..
+            } if !key.eq_ignore_ascii_case(own) => return Err(elsewhere(&key)),
             UrlRef::Page { id, .. } => id,
             UrlRef::Titled { space, .. } if !space.eq_ignore_ascii_case(own) => {
                 return Err(elsewhere(&space))
             }
             UrlRef::Titled { title, .. } => {
-                let tracked = ws.state().all_pages()?.into_iter().find(|p| p.title == title);
+                let tracked = ws
+                    .state()
+                    .all_pages()?
+                    .into_iter()
+                    .find(|p| p.title == title);
                 let listed = || -> Result<Option<String>> {
                     Ok(ws
                         .state()
@@ -691,10 +745,14 @@ impl Context {
 /// it (`Plan: draft.md`) is never taken for one.
 pub fn split_space_ref(reference: &str) -> Option<(&str, &str)> {
     let (key, path) = reference.split_once(':')?;
-    let personal = key.strip_prefix('~').is_some_and(|u| !u.is_empty() && !u.contains(' '));
+    let personal = key
+        .strip_prefix('~')
+        .is_some_and(|u| !u.is_empty() && !u.contains(' '));
     let plain = key.len() > 1
         && key.starts_with(|c: char| c.is_ascii_uppercase())
-        && key.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
+        && key
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
     if !(personal || plain) || path.starts_with("//") || path.starts_with('\\') {
         return None;
     }
@@ -778,7 +836,9 @@ fn edit_distance(a: &str, b: &str) -> usize {
     for i in 1..=a.len() {
         for j in 1..=b.len() {
             let cost = usize::from(a[i - 1] != b[j - 1]);
-            d[i][j] = (d[i - 1][j] + 1).min(d[i][j - 1] + 1).min(d[i - 1][j - 1] + cost);
+            d[i][j] = (d[i - 1][j] + 1)
+                .min(d[i][j - 1] + 1)
+                .min(d[i - 1][j - 1] + cost);
             if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
                 d[i][j] = d[i][j].min(d[i - 2][j - 2] + 1);
             }
@@ -830,11 +890,26 @@ mod path_tests {
 
     #[test]
     fn origins_compare_scheme_host_and_port() {
-        assert!(same_origin("https://wiki.example.test/", "https://wiki.example.test/confluence"));
-        assert!(same_origin("https://WIKI.example.test", "https://wiki.example.test:443"));
-        assert!(!same_origin("https://wiki.example.test", "https://staging.example.test"));
-        assert!(!same_origin("http://wiki.example.test", "https://wiki.example.test"));
-        assert!(!same_origin("https://wiki.example.test:8443", "https://wiki.example.test"));
+        assert!(same_origin(
+            "https://wiki.example.test/",
+            "https://wiki.example.test/confluence"
+        ));
+        assert!(same_origin(
+            "https://WIKI.example.test",
+            "https://wiki.example.test:443"
+        ));
+        assert!(!same_origin(
+            "https://wiki.example.test",
+            "https://staging.example.test"
+        ));
+        assert!(!same_origin(
+            "http://wiki.example.test",
+            "https://wiki.example.test"
+        ));
+        assert!(!same_origin(
+            "https://wiki.example.test:8443",
+            "https://wiki.example.test"
+        ));
     }
 
     #[test]
@@ -846,18 +921,34 @@ mod path_tests {
 
     #[test]
     fn space_references_are_told_from_paths() {
-        assert_eq!(split_space_ref("DOCS:Team Handbook.md"), Some(("DOCS", "Team Handbook.md")));
+        assert_eq!(
+            split_space_ref("DOCS:Team Handbook.md"),
+            Some(("DOCS", "Team Handbook.md"))
+        );
         assert_eq!(split_space_ref("ENG:"), Some(("ENG", "")));
-        assert_eq!(split_space_ref("~alice:Notes.md"), Some(("~alice", "Notes.md")));
+        assert_eq!(
+            split_space_ref("~alice:Notes.md"),
+            Some(("~alice", "Notes.md"))
+        );
         assert_eq!(split_space_ref("Team Handbook.md"), None);
-        assert_eq!(split_space_ref("C:\\work\\a.md"), None, "a drive letter is not a key");
+        assert_eq!(
+            split_space_ref("C:\\work\\a.md"),
+            None,
+            "a drive letter is not a key"
+        );
         assert_eq!(split_space_ref("https://wiki.example.test/x"), None);
         assert_eq!(split_space_ref("Plan: draft.md"), None);
         assert_eq!(split_space_ref("Docs:a.md"), None, "keys are capitals");
         let known = |k: &str| k.eq_ignore_ascii_case("docs");
-        assert_eq!(split_space_ref_with("docs:a.md", known), Some(("docs", "a.md")));
+        assert_eq!(
+            split_space_ref_with("docs:a.md", known),
+            Some(("docs", "a.md"))
+        );
         assert_eq!(split_space_ref_with("Notes:a.md", known), None);
-        assert_eq!(split_space_ref_with("DOCS:a.md", |_| false), Some(("DOCS", "a.md")));
+        assert_eq!(
+            split_space_ref_with("DOCS:a.md", |_| false),
+            Some(("DOCS", "a.md"))
+        );
     }
 
     #[test]

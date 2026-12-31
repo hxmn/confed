@@ -68,7 +68,10 @@ pub fn reanchor(anchor: &InlineAnchor, body: &str) -> Reanchored {
         return orphan(anchor);
     }
 
-    let with_context = format!("{}{}{}", anchor.context_before, anchor.text, anchor.context_after);
+    let with_context = format!(
+        "{}{}{}",
+        anchor.context_before, anchor.text, anchor.context_after
+    );
     if !anchor.context_before.is_empty() || !anchor.context_after.is_empty() {
         if let Some(start) = body.find(&with_context) {
             let offset = start + anchor.context_before.len();
@@ -78,7 +81,9 @@ pub fn reanchor(anchor: &InlineAnchor, body: &str) -> Reanchored {
 
     let occurrences: Vec<usize> = body.match_indices(&anchor.text).map(|(i, _)| i).collect();
     // A comment never moves to another occurrence of its text (ADR-0013#d179)
-    let some_gone = anchor.match_count.is_some_and(|was| occurrences.len() < was);
+    let some_gone = anchor
+        .match_count
+        .is_some_and(|was| occurrences.len() < was);
 
     if occurrences.len() == 1 {
         if some_gone && context_similarity(anchor, body, occurrences[0]) < LOST_OCCURRENCE_CONTEXT {
@@ -123,32 +128,41 @@ pub fn reanchor(anchor: &InlineAnchor, body: &str) -> Reanchored {
 /// anchor's surroundings is not enough — the one left may be the other.
 pub fn reanchor_from(anchor: &InlineAnchor, base: &str, body: &str) -> Reanchored {
     let found = reanchor(anchor, body);
-    let (Some(offset), Some(mine)) = (found.offset, anchor.match_index) else { return found };
+    let (Some(offset), Some(mine)) = (found.offset, anchor.match_index) else {
+        return found;
+    };
     let was: Vec<usize> = base.match_indices(&anchor.text).map(|(i, _)| i).collect();
     if was.len() < 2 || body.matches(&anchor.text).count() >= was.len() {
         return found;
     }
-    let Some(&at) = was.get(mine) else { return orphan(anchor) };
+    let Some(&at) = was.get(mine) else {
+        return orphan(anchor);
+    };
     let line_of = |text: &str, offset: usize| text[..offset].matches('\n').count();
     let (base_line, body_line) = (line_of(base, at), line_of(body, offset));
     let diff = similar::TextDiff::from_lines(base, body);
     for op in diff.ops() {
         match *op {
-            similar::DiffOp::Equal { old_index, new_index, len }
-                if (old_index..old_index + len).contains(&base_line) =>
-            {
+            similar::DiffOp::Equal {
+                old_index,
+                new_index,
+                len,
+            } if (old_index..old_index + len).contains(&base_line) => {
                 let kept = new_index + (base_line - old_index) == body_line;
                 return if kept { found } else { orphan(anchor) };
             }
-            similar::DiffOp::Replace { old_index, old_len, new_index, new_len }
-                if (old_index..old_index + old_len).contains(&base_line) =>
-            {
+            similar::DiffOp::Replace {
+                old_index,
+                old_len,
+                new_index,
+                new_len,
+            } if (old_index..old_index + old_len).contains(&base_line) => {
                 let kept = (new_index..new_index + new_len).contains(&body_line);
                 return if kept { found } else { orphan(anchor) };
             }
-            similar::DiffOp::Delete { old_index, old_len, .. }
-                if (old_index..old_index + old_len).contains(&base_line) =>
-            {
+            similar::DiffOp::Delete {
+                old_index, old_len, ..
+            } if (old_index..old_index + old_len).contains(&base_line) => {
                 return orphan(anchor);
             }
             _ => {}
@@ -179,7 +193,10 @@ fn occurrence(body: &str, text: &str, start: usize) -> (Option<usize>, Option<us
         return (None, None);
     }
     let count = body.matches(text).count();
-    let index = body.match_indices(text).take_while(|(i, _)| *i < start).count();
+    let index = body
+        .match_indices(text)
+        .take_while(|(i, _)| *i < start)
+        .count();
     (Some(index.min(count.saturating_sub(1))), Some(count))
 }
 
@@ -208,7 +225,10 @@ fn found(anchor: &InlineAnchor, body: &str, offset: usize, kind: MatchKind) -> R
 
 fn orphan(anchor: &InlineAnchor) -> Reanchored {
     Reanchored {
-        anchor: InlineAnchor { orphaned: true, ..anchor.clone() },
+        anchor: InlineAnchor {
+            orphaned: true,
+            ..anchor.clone()
+        },
         kind: MatchKind::Orphaned,
         offset: None,
     }
@@ -238,16 +258,24 @@ fn best_fuzzy_window(needle: &str, body: &str) -> Option<(usize, f64)> {
         return None;
     }
 
-    let widths: Vec<usize> = [needle_len * 3 / 4, needle_len, needle_len * 3 / 2, needle_len * 2]
-        .into_iter()
-        .map(|w| w.max(1))
-        .collect();
+    let widths: Vec<usize> = [
+        needle_len * 3 / 4,
+        needle_len,
+        needle_len * 3 / 2,
+        needle_len * 2,
+    ]
+    .into_iter()
+    .map(|w| w.max(1))
+    .collect();
 
     // Alignment matters more than density (ADR-0013#d181)
     let step = (needle_len / 4).max(1);
     let mut starts: Vec<usize> = (0..chars.len()).step_by(step).collect();
     for lead in leading_words(needle) {
-        starts.extend(body.match_indices(&lead).map(|(i, _)| char_index(&chars, i)));
+        starts.extend(
+            body.match_indices(&lead)
+                .map(|(i, _)| char_index(&chars, i)),
+        );
     }
     starts.sort_unstable();
     starts.dedup();
@@ -307,7 +335,9 @@ impl Lcs {
     /// Read one more character of the text: `V' = (V + (V & M)) | (V & !M)`,
     /// added across the words with carry.
     fn push(&self, scan: &mut [u64], c: char) {
-        let Some(mask) = self.masks.get(&c) else { return };
+        let Some(mask) = self.masks.get(&c) else {
+            return;
+        };
         let mut carry = false;
         for (v, &m) in scan.iter_mut().zip(mask) {
             let (sum, c1) = v.overflowing_add(*v & m);
@@ -375,7 +405,14 @@ fn similarity(a: &str, b: &str) -> f64 {
 fn take_before(body: &str, offset: usize) -> String {
     let start = floor_boundary(body, offset.saturating_sub(CONTEXT_CHARS * 4));
     let slice = &body[start..offset.min(body.len())];
-    slice.chars().rev().take(CONTEXT_CHARS).collect::<Vec<_>>().into_iter().rev().collect()
+    slice
+        .chars()
+        .rev()
+        .take(CONTEXT_CHARS)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect()
 }
 
 fn take_after(body: &str, offset: usize) -> String {
@@ -419,7 +456,10 @@ mod tests {
     #[test]
     fn an_untouched_body_matches_exactly() {
         let body = "During your first week checklist you will meet the team.";
-        let result = reanchor(&anchor("first week checklist", "During your ", " you will"), body);
+        let result = reanchor(
+            &anchor("first week checklist", "During your ", " you will"),
+            body,
+        );
 
         assert_eq!(result.kind, MatchKind::Exact);
         assert!(!result.is_orphaned());
@@ -431,7 +471,10 @@ mod tests {
     fn a_moved_paragraph_still_matches_on_unique_text() {
         let body =
             "A new opening paragraph.\n\nCompletely different lead-in: first week checklist.";
-        let result = reanchor(&anchor("first week checklist", "During your ", " you will"), body);
+        let result = reanchor(
+            &anchor("first week checklist", "During your ", " you will"),
+            body,
+        );
 
         assert_eq!(result.kind, MatchKind::Unique);
         assert!(!result.is_orphaned());
@@ -441,7 +484,10 @@ mod tests {
     #[test]
     fn deleted_anchor_text_is_orphaned_not_guessed() {
         let body = "The whole section about onboarding is gone now.";
-        let result = reanchor(&anchor("quarterly revenue projections", "See the ", " below"), body);
+        let result = reanchor(
+            &anchor("quarterly revenue projections", "See the ", " below"),
+            body,
+        );
 
         assert_eq!(result.kind, MatchKind::Orphaned);
         assert!(result.anchor.orphaned);
@@ -466,7 +512,10 @@ mod tests {
         let result = reanchor(&stored, after);
         assert!(!result.is_orphaned(), "{result:?}");
         assert_eq!(result.offset, after.find("Gamma"));
-        assert_eq!((result.anchor.match_index, result.anchor.match_count), (Some(0), Some(1)));
+        assert_eq!(
+            (result.anchor.match_index, result.anchor.match_count),
+            (Some(0), Some(1))
+        );
 
         let x = "In the first chapter we meet Gamma delta and friends.";
         let y = "Somewhere in the middle part, Gamma delta returns home.";
@@ -484,7 +533,10 @@ mod tests {
         let result = reanchor(&anchor("click save", "in the admin panel: ", ""), body);
 
         assert_eq!(result.kind, MatchKind::Exact);
-        assert!(result.offset.unwrap() > body.find("Step one").unwrap(), "the second one");
+        assert!(
+            result.offset.unwrap() > body.find("Step one").unwrap(),
+            "the second one"
+        );
     }
 
     #[test]
@@ -502,13 +554,20 @@ mod tests {
         let body = "click save\nclick save\nclick save";
         let result = reanchor(&anchor("click save", "", ""), body);
 
-        assert_eq!(result.kind, MatchKind::Orphaned, "an arbitrary pick would be worse");
+        assert_eq!(
+            result.kind,
+            MatchKind::Orphaned,
+            "an arbitrary pick would be worse"
+        );
     }
 
     #[test]
     fn an_edit_inside_the_anchor_still_matches_fuzzily() {
         let body = "Please review the first week onboarding checklist before Monday.";
-        let result = reanchor(&anchor("first week checklist", "review the ", " before"), body);
+        let result = reanchor(
+            &anchor("first week checklist", "review the ", " before"),
+            body,
+        );
 
         assert_eq!(result.kind, MatchKind::Fuzzy, "close enough to re-attach");
         assert!(!result.is_orphaned());
@@ -524,7 +583,10 @@ mod tests {
     #[test]
     fn unicode_bodies_never_slice_on_a_bad_boundary() {
         let body = "Añadir la lista de verificación de la primera semana — y después revisarla.";
-        let result = reanchor(&anchor("lista de verificación", "Añadir la ", " de la"), body);
+        let result = reanchor(
+            &anchor("lista de verificación", "Añadir la ", " de la"),
+            body,
+        );
 
         assert!(!result.is_orphaned());
         assert!(body.is_char_boundary(result.offset.unwrap()));
@@ -581,9 +643,19 @@ mod tests {
 
     #[test]
     fn an_anchor_that_is_gone_from_a_long_page_is_given_up_on_quickly() {
-        let words = ["Фраза", "данные", "поле", "значение", "Team", "Handbook", "guide"];
-        let body: String =
-            (0..6000).map(|i| words[i * 7 % words.len()]).collect::<Vec<_>>().join(" ");
+        let words = [
+            "Фраза",
+            "данные",
+            "поле",
+            "значение",
+            "Team",
+            "Handbook",
+            "guide",
+        ];
+        let body: String = (0..6000)
+            .map(|i| words[i * 7 % words.len()])
+            .collect::<Vec<_>>()
+            .join(" ");
         let gone = anchor("совершенно другой текст, которого больше нет", "", "");
 
         let started = std::time::Instant::now();
@@ -591,13 +663,19 @@ mod tests {
         let took = started.elapsed();
         // A debug build on a busy machine needs a wider budget (ADR-0013#d183)
         let budget = if cfg!(debug_assertions) { 450 } else { 250 };
-        assert!(took < std::time::Duration::from_millis(budget), "took {took:?}");
+        assert!(
+            took < std::time::Duration::from_millis(budget),
+            "took {took:?}"
+        );
     }
 
     #[test]
     fn re_anchoring_twice_is_stable() {
         let body = "During your first week checklist you will meet the team.";
-        let once = reanchor(&anchor("first week checklist", "During your ", " you will"), body);
+        let once = reanchor(
+            &anchor("first week checklist", "During your ", " you will"),
+            body,
+        );
         let twice = reanchor(&once.anchor, body);
 
         assert_eq!(once.anchor, twice.anchor, "a settled anchor must not drift");

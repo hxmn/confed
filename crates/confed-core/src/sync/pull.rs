@@ -32,7 +32,11 @@ pub struct PullOptions {
 
 impl PullOptions {
     pub fn everything() -> Self {
-        Self { with_attachments: true, with_comments: true, ..Default::default() }
+        Self {
+            with_attachments: true,
+            with_comments: true,
+            ..Default::default()
+        }
     }
 }
 
@@ -198,14 +202,18 @@ fn render_comment_bodies(
     page_path: &str,
 ) -> Result<Vec<CommentRecord>> {
     let mut records = ws.state().page_comments(page_id)?;
-    let Ok(opts) = comment_convert_options(ws, page_path) else { return Ok(records) };
+    let Ok(opts) = comment_convert_options(ws, page_path) else {
+        return Ok(records);
+    };
     for record in &mut records {
         let named = super::fetch::author_name(ws, record.author.clone());
         if named != record.author {
             record.author = named;
             ws.state().upsert_comment(record)?;
         }
-        let Some(storage) = record.body_storage.as_deref() else { continue };
+        let Some(storage) = record.body_storage.as_deref() else {
+            continue;
+        };
         let Ok(converted) = confed_converter::storage_to_markdown(storage, &opts) else {
             continue;
         };
@@ -220,8 +228,10 @@ fn render_comment_bodies(
 /// A pull that left pages alone to keep their local work: each named, with
 /// why, and the ways out.
 pub fn blocked_error(blocked: &[BlockedPage]) -> ConfedError {
-    let named: Vec<String> =
-        blocked.iter().map(|b| format!("{} ({}): {}", b.path, b.page_id, b.reason)).collect();
+    let named: Vec<String> = blocked
+        .iter()
+        .map(|b| format!("{} ({}): {}", b.path, b.page_id, b.reason))
+        .collect();
     ConfedError::state_with_hint(
         format!(
             "{} page(s) have local changes that `pull` would overwrite, so they were left as \
@@ -258,10 +268,14 @@ fn by_current_paths(
 ) -> Option<Vec<String>> {
     let mut out = scope.to_vec();
     for record in base {
-        let moving = placements.get(&record.page_id).is_some_and(|p| p.path != record.local_path);
+        let moving = placements
+            .get(&record.page_id)
+            .is_some_and(|p| p.path != record.local_path);
         if moving
             && !out.contains(&record.page_id)
-            && scope.iter().any(|pattern| path_matches(pattern, &record.local_path))
+            && scope
+                .iter()
+                .any(|pattern| path_matches(pattern, &record.local_path))
         {
             out.push(record.page_id.clone());
         }
@@ -290,7 +304,11 @@ pub(super) fn decide_pull(
         };
     }
     let Some(status) = status else {
-        return if base.is_none() { PullAction::Create } else { PullAction::Overwrite };
+        return if base.is_none() {
+            PullAction::Create
+        } else {
+            PullAction::Overwrite
+        };
     };
 
     // Re-rendered only when there is nothing local to lose (ADR-0013#d216)
@@ -361,7 +379,10 @@ pub(super) fn decide_pull(
 }
 
 pub(super) fn link_map(placements: &HashMap<String, Placement>) -> HashMap<String, String> {
-    placements.iter().map(|(id, p)| (id.clone(), p.path.clone())).collect()
+    placements
+        .iter()
+        .map(|(id, p)| (id.clone(), p.path.clone()))
+        .collect()
 }
 
 /// Move a page's sidecar to follow a rename.
@@ -376,7 +397,9 @@ pub(super) fn move_sidecar(old: &Path, new: &Path) {
     if !new.exists() && std::fs::rename(old, new).is_ok() {
         return;
     }
-    let Ok(entries) = std::fs::read_dir(old) else { return };
+    let Ok(entries) = std::fs::read_dir(old) else {
+        return;
+    };
     let _ = std::fs::create_dir_all(new);
     for entry in entries.filter_map(std::result::Result::ok) {
         let destination = new.join(entry.file_name());
@@ -394,8 +417,12 @@ impl SyncEngine {
     /// Materialize the fetched state into working files.
     pub async fn pull(&self, ws: &mut Workspace, opts: &PullOptions) -> Result<PullOutcome> {
         let (warnings, read, interrupted) = self.fetch_before_pull(ws, opts).await?;
-        let mut outcome =
-            PullOutcome { dry_run: opts.dry_run, warnings, interrupted, ..Default::default() };
+        let mut outcome = PullOutcome {
+            dry_run: opts.dry_run,
+            warnings,
+            interrupted,
+            ..Default::default()
+        };
         if interrupted {
             return Ok(outcome);
         }
@@ -411,7 +438,10 @@ impl SyncEngine {
         let followed;
         let opts = match by_current_paths(&opts.scope, &base, &placements) {
             Some(scope) => {
-                followed = PullOptions { scope, ..opts.clone() };
+                followed = PullOptions {
+                    scope,
+                    ..opts.clone()
+                };
                 &followed
             }
             None => opts,
@@ -424,24 +454,36 @@ impl SyncEngine {
                 .filter(|r| self.in_scope(&opts.scope, &placements, &r.page_id))
                 .map(|r| r.page_id.clone())
                 .collect();
-            outcome.warnings.extend(self.refresh_labels(ws, &ids).await?);
+            outcome
+                .warnings
+                .extend(self.refresh_labels(ws, &ids).await?);
             remote = ws.state().all_remote()?;
         }
         let statuses = worktree::compute_status(&files, &base, &remote);
-        let paths: Vec<String> =
-            opts.scope.iter().filter(|s| !s.chars().all(|c| c.is_ascii_digit())).cloned().collect();
+        let paths: Vec<String> = opts
+            .scope
+            .iter()
+            .filter(|s| !s.chars().all(|c| c.is_ascii_digit()))
+            .cloned()
+            .collect();
         let unmatched = unmatched_scope(
             &paths,
             placements
                 .iter()
                 .map(|(id, p)| (id.as_str(), p.path.as_str()))
-                .chain(base.iter().map(|b| (b.page_id.as_str(), b.local_path.as_str())))
+                .chain(
+                    base.iter()
+                        .map(|b| (b.page_id.as_str(), b.local_path.as_str())),
+                )
                 .chain(remote.iter().map(|r| (r.page_id.as_str(), ""))),
         );
         if !unmatched.is_empty() {
             return Err(no_page_matches(&unmatched));
         }
-        let render = Rendering { links: link_map(&placements), ctx: ConvertContext::load(ws)? };
+        let render = Rendering {
+            links: link_map(&placements),
+            ctx: ConvertContext::load(ws)?,
+        };
         let view = PullView {
             remote: &remote,
             base: &base,
@@ -467,14 +509,18 @@ impl SyncEngine {
         let plan = self.plan_pull(ws, opts, &view, &mut outcome)?;
 
         if view.insist {
-            self.reread_extras(ws, opts, &view, &read, &mut outcome).await?;
+            self.reread_extras(ws, opts, &view, &read, &mut outcome)
+                .await?;
             if outcome.interrupted {
                 self.progress.finish();
                 return Ok(outcome);
             }
         }
 
-        self.progress.stage(if opts.dry_run { "Checking" } else { "Writing" }, Some(plan.len()));
+        self.progress.stage(
+            if opts.dry_run { "Checking" } else { "Writing" },
+            Some(plan.len()),
+        );
         let mut handled: Vec<String> = Vec::new();
         for (remote_page, action) in plan {
             if crate::interrupt::requested() {
@@ -482,20 +528,32 @@ impl SyncEngine {
                 break;
             }
             handled.push(remote_page.page_id.clone());
-            self.pull_one(ws, opts, &view, remote_page, action, &mut outcome).await?;
+            self.pull_one(ws, opts, &view, remote_page, action, &mut outcome)
+                .await?;
         }
 
         if !outcome.interrupted {
-            self.tend_unpulled_sidecars(ws, opts, &view, &handled, &mut outcome).await?;
+            self.tend_unpulled_sidecars(ws, opts, &view, &handled, &mut outcome)
+                .await?;
         }
         if !outcome.interrupted {
             self.warn_missing_comment_attachments(ws, opts, &view, &mut outcome)?;
         }
         if !opts.reset {
-            for status in view.status_by_id.values().filter(|s| s.state == PageState::Conflicted) {
-                let Some(page_id) = status.page_id.as_deref() else { continue };
+            for status in view
+                .status_by_id
+                .values()
+                .filter(|s| s.state == PageState::Conflicted)
+            {
+                let Some(page_id) = status.page_id.as_deref() else {
+                    continue;
+                };
                 let listed = outcome.conflicted.iter().any(|c| c.page_id == page_id)
-                    || outcome.merged.iter().chain(&outcome.updated).any(|c| c.page_id == page_id);
+                    || outcome
+                        .merged
+                        .iter()
+                        .chain(&outcome.updated)
+                        .any(|c| c.page_id == page_id);
                 if listed || !self.in_scope(&opts.scope, view.placements, page_id) {
                     continue;
                 }
@@ -537,13 +595,19 @@ impl SyncEngine {
         let mut read = ExtrasRead::default();
         let mut interrupted = false;
         if !opts.no_fetch {
-            let fetch_opts =
-                FetchOptions { allow_mass_delete: opts.allow_mass_delete, ..Default::default() };
+            let fetch_opts = FetchOptions {
+                allow_mass_delete: opts.allow_mass_delete,
+                ..Default::default()
+            };
             let (fetch, fetched) = self.fetch_tracking(ws, &fetch_opts).await?;
             read = fetched;
             interrupted = fetch.interrupted;
             warnings.extend(fetch.failed.iter().map(|f| {
-                let name = if f.title.is_empty() { &f.page_id } else { &f.title };
+                let name = if f.title.is_empty() {
+                    &f.page_id
+                } else {
+                    &f.title
+                };
                 format!("{name} ({}): {}", f.page_id, f.error)
             }));
             warnings.extend(fetch.check_warnings());
@@ -595,7 +659,10 @@ impl SyncEngine {
                 && remote_page.storage_body.is_some()
                 && status.is_some_and(|s| s.state == PageState::Unchanged)
             {
-                let placed = view.placements.get(&remote_page.page_id).map(|p| p.path.as_str());
+                let placed = view
+                    .placements
+                    .get(&remote_page.page_id)
+                    .map(|p| p.path.as_str());
                 if base_record.is_some_and(|b| placed.is_some_and(|p| p != b.local_path)) {
                     action = PullAction::Overwrite;
                 }
@@ -662,13 +729,20 @@ impl SyncEngine {
                 })
                 .filter(|w| w.attachments || w.comments)
                 .collect();
-            let titles: HashMap<String, String> =
-                view.remote.iter().map(|r| (r.page_id.clone(), r.title.clone())).collect();
-            self.progress.stage("Reading attachments and comments", Some(work.len()));
+            let titles: HashMap<String, String> = view
+                .remote
+                .iter()
+                .map(|r| (r.page_id.clone(), r.title.clone()))
+                .collect();
+            self.progress
+                .stage("Reading attachments and comments", Some(work.len()));
             let tally = self.run_fetches(ws, work, &titles).await?;
             outcome.interrupted = tally.interrupted;
             outcome.warnings.extend(tally.failed.iter().map(|f| {
-                let path = view.placements.get(&f.page_id).map_or(f.page_id.as_str(), |p| &p.path);
+                let path = view
+                    .placements
+                    .get(&f.page_id)
+                    .map_or(f.page_id.as_str(), |p| &p.path);
                 format!("{path}: {}", f.error)
             }));
         }
@@ -691,9 +765,13 @@ impl SyncEngine {
         let base_record = view.base_by_id.get(remote_page.page_id.as_str()).copied();
 
         if action == PullAction::Delete {
-            let path = base_record.map(|b| b.local_path.clone()).unwrap_or_default();
-            let dirty =
-                view.status_by_id.get(remote_page.page_id.as_str()).is_some_and(|s| s.local_dirty);
+            let path = base_record
+                .map(|b| b.local_path.clone())
+                .unwrap_or_default();
+            let dirty = view
+                .status_by_id
+                .get(remote_page.page_id.as_str())
+                .is_some_and(|s| s.local_dirty);
             if (opts.force || opts.reset) && (dirty || pending_comment_work(ws, &path) > 0) {
                 outcome.discarded.push(PageChange {
                     page_id: remote_page.page_id.clone(),
@@ -728,7 +806,9 @@ impl SyncEngine {
             return Ok(());
         }
 
-        let Some(placement) = view.placements.get(&remote_page.page_id) else { return Ok(()) };
+        let Some(placement) = view.placements.get(&remote_page.page_id) else {
+            return Ok(());
+        };
         let writes = match &action {
             PullAction::Nothing | PullAction::Delete => false,
             PullAction::Blocked(_) => opts.force || opts.reset,
@@ -771,7 +851,10 @@ impl SyncEngine {
                     *id != remote_page.page_id && view.base_by_id.contains_key(id.as_str())
                 });
             if let Some(other) = other {
-                let dirty = view.status_by_id.get(other.as_str()).is_some_and(|s| s.local_dirty);
+                let dirty = view
+                    .status_by_id
+                    .get(other.as_str())
+                    .is_some_and(|s| s.local_dirty);
                 let staying = view.placements.get(&other).is_some_and(|p| p.path == path);
                 if dirty || staying {
                     outcome.warnings.push(format!(
@@ -796,7 +879,9 @@ impl SyncEngine {
             let old_sidecar = paths::sidecar_for(old);
             let new_sidecar = paths::sidecar_for(&placement.path);
             displaced =
-                view.placements.iter().any(|(id, p)| id != page && p.sidecar == old_sidecar)
+                view.placements
+                    .iter()
+                    .any(|(id, p)| id != page && p.sidecar == old_sidecar)
                     || view.base.iter().any(|b| {
                         b.page_id != page && paths::sidecar_for(&b.local_path) == new_sidecar
                     });
@@ -857,7 +942,10 @@ impl SyncEngine {
 
         // A destructive flag still says what it discarded (ADR-0013#d228)
         if (opts.reset || opts.force)
-            && view.status_by_id.get(remote_page.page_id.as_str()).is_some_and(|s| s.local_dirty)
+            && view
+                .status_by_id
+                .get(remote_page.page_id.as_str())
+                .is_some_and(|s| s.local_dirty)
         {
             outcome.discarded.push(PageChange {
                 page_id: remote_page.page_id.clone(),
@@ -928,8 +1016,9 @@ impl SyncEngine {
                 let changed = if opts.dry_run {
                     self.attachments_differ(ws, &record.page_id, &path, opts)?
                 } else {
-                    let synced =
-                        self.sync_attachments(ws, &record.page_id, &path, opts, false).await?;
+                    let synced = self
+                        .sync_attachments(ws, &record.page_id, &path, opts, false)
+                        .await?;
                     outcome.attachments_downloaded += synced.downloaded;
                     outcome.attachments_removed += synced.removed;
                     outcome.warnings.extend(synced.warnings);
@@ -990,7 +1079,9 @@ impl SyncEngine {
                     || (view.insist
                         && self.in_scope(&opts.scope, view.placements, &record.page_id));
                 if wanted {
-                    outcome.warnings.extend(missing_comment_attachments(ws, &record)?);
+                    outcome
+                        .warnings
+                        .extend(missing_comment_attachments(ws, &record)?);
                 }
             }
         }
@@ -1004,8 +1095,12 @@ impl SyncEngine {
     /// rename leave their filename alone while still updating the title.
     pub(super) fn reconcile_paths(&self, ws: &mut Workspace, files: &[LocalFile]) -> Result<()> {
         for local in files {
-            let Some(page_id) = local.file.frontmatter.page_id() else { continue };
-            let Some(record) = ws.state().get_page(page_id)? else { continue };
+            let Some(page_id) = local.file.frontmatter.page_id() else {
+                continue;
+            };
+            let Some(record) = ws.state().get_page(page_id)? else {
+                continue;
+            };
             if record.local_path == local.path {
                 continue;
             }
@@ -1050,8 +1145,12 @@ impl SyncEngine {
         if scope.iter().any(|s| s == page_id) {
             return true;
         }
-        let Some(placement) = placements.get(page_id) else { return false };
-        scope.iter().any(|pattern| path_matches(pattern, &placement.path))
+        let Some(placement) = placements.get(page_id) else {
+            return false;
+        };
+        scope
+            .iter()
+            .any(|pattern| path_matches(pattern, &placement.path))
     }
 
     /// Write a page file from the remote body, replacing whatever is there.
@@ -1117,7 +1216,9 @@ impl SyncEngine {
         let cache = ws.page_store().ok();
         let mut adopted = Vec::new();
         for local in files {
-            let Some(managed) = local.file.frontmatter.managed.as_ref() else { continue };
+            let Some(managed) = local.file.frontmatter.managed.as_ref() else {
+                continue;
+            };
             let page_id = managed.page_id.as_str();
             let version = managed.version;
             if ws.state().get_page(page_id)?.is_some() {
@@ -1128,8 +1229,9 @@ impl SyncEngine {
             };
             let at = if remote.version == version && remote.storage_body.is_some() {
                 Some(remote.clone())
-            } else if let Some(body) =
-                cache.as_ref().and_then(|c| c.body(page_id, version).ok().flatten())
+            } else if let Some(body) = cache
+                .as_ref()
+                .and_then(|c| c.body(page_id, version).ok().flatten())
             {
                 Some(RemotePage {
                     version,
@@ -1138,7 +1240,11 @@ impl SyncEngine {
                     ..remote.clone()
                 })
             } else {
-                match self.client.get_page_at_version(&PageId::new(page_id), version).await {
+                match self
+                    .client
+                    .get_page_at_version(&PageId::new(page_id), version)
+                    .await
+                {
                     Ok(page) => Some(RemotePage {
                         title: page.summary.title.clone(),
                         parent_id: page.summary.parent_id.as_ref().map(|p| p.0.clone()),
@@ -1222,7 +1328,9 @@ impl SyncEngine {
                 labels: remote.labels.clone(),
                 parent_id: remote.parent_id.clone(),
                 managed: Some(managed),
-                extra: local.map(|l| l.file.frontmatter.extra.clone()).unwrap_or_default(),
+                extra: local
+                    .map(|l| l.file.frontmatter.extra.clone())
+                    .unwrap_or_default(),
             },
             body,
         ))
@@ -1237,7 +1345,10 @@ impl SyncEngine {
         page_path: &str,
         storage: &str,
     ) -> Result<()> {
-        write_atomic(&ws.absolute(&paths::storage_file_for(page_path)), &storage_file_text(storage))
+        write_atomic(
+            &ws.absolute(&paths::storage_file_for(page_path)),
+            &storage_file_text(storage),
+        )
     }
 
     /// Write the markup copy only when it is missing or out of date.
@@ -1322,8 +1433,12 @@ impl SyncEngine {
             author: remote.author.clone(),
             when: remote.updated_at.clone(),
         };
-        let merged =
-            merge::merge_bodies(&base_md.markdown, &local.file.body, &remote_md.markdown, &label);
+        let merged = merge::merge_bodies(
+            &base_md.markdown,
+            &local.file.body,
+            &remote_md.markdown,
+            &label,
+        );
         let conflicted = merged.is_conflicted();
 
         let labels = merge::merge_labels(
@@ -1351,8 +1466,13 @@ impl SyncEngine {
             }
         };
 
-        let mut file =
-            self.build_file(ws, remote, placement, Some(local), merged.text().to_string())?;
+        let mut file = self.build_file(
+            ws,
+            remote,
+            placement,
+            Some(local),
+            merged.text().to_string(),
+        )?;
         let parent_id = match merge::merge_scalar(
             &base_record.parent_id,
             &local.file.frontmatter.parent_id,
@@ -1384,12 +1504,21 @@ impl SyncEngine {
         let rendered = file.render()?;
 
         // The base is the remote's text, so the local half gets pushed (ADR-0013#d231)
-        let base_file =
-            self.build_file(ws, remote, placement, Some(local), remote_md.markdown.clone())?;
+        let base_file = self.build_file(
+            ws,
+            remote,
+            placement,
+            Some(local),
+            remote_md.markdown.clone(),
+        )?;
 
         if !opts.dry_run {
             write_atomic(&ws.absolute(&placement.path), &rendered)?;
-            let state = if conflicted { SyncState::Conflicted } else { SyncState::Clean };
+            let state = if conflicted {
+                SyncState::Conflicted
+            } else {
+                SyncState::Clean
+            };
             self.record_base(
                 ws,
                 remote,
@@ -1435,7 +1564,9 @@ impl SyncEngine {
         base: Option<&PageRecord>,
         discard: bool,
     ) -> Result<Vec<String>> {
-        let Some(base) = base else { return Ok(Vec::new()) };
+        let Some(base) = base else {
+            return Ok(Vec::new());
+        };
         let path = ws.absolute(&base.local_path);
         if path.exists() {
             std::fs::remove_file(&path)
@@ -1544,7 +1675,10 @@ impl SyncEngine {
         for gone in ws.state().removed_attachments(page_id)? {
             let dest = dir.join(&gone.filename);
             // Only a copy confed wrote is confed's to remove (ADR-0013#d233)
-            let ours = gone.sha256.as_deref().filter(|_| attachments::is_storable(&gone.filename));
+            let ours = gone
+                .sha256
+                .as_deref()
+                .filter(|_| attachments::is_storable(&gone.filename));
             if let (Some(written), true) = (ours, dest.is_file()) {
                 let untouched = attachments::file_sha256(&dest).ok().as_deref() == Some(written);
                 if untouched || discard {
@@ -1560,7 +1694,8 @@ impl SyncEngine {
                     ));
                 }
             }
-            ws.state().forget_removed_attachment(page_id, &gone.filename)?;
+            ws.state()
+                .forget_removed_attachment(page_id, &gone.filename)?;
         }
 
         for record in ws.state().page_attachments(page_id)? {
@@ -1622,8 +1757,14 @@ impl SyncEngine {
         let removable = |gone: &crate::state::RemovedAttachment| {
             gone.sha256.is_some() && dir.join(&gone.filename).is_file()
         };
-        Ok(ws.state().removed_attachments(page_id)?.iter().any(removable)
-            || records.iter().any(|r| would_download(r, &dir.join(&r.filename), restore, discard))
+        Ok(ws
+            .state()
+            .removed_attachments(page_id)?
+            .iter()
+            .any(removable)
+            || records
+                .iter()
+                .any(|r| would_download(r, &dir.join(&r.filename), restore, discard))
             || listed_attachments(ws, page_path)
                 .is_some_and(|listed| !same_refs(&listed, &attachments::to_refs(&records))))
     }
@@ -1645,10 +1786,14 @@ impl SyncEngine {
         sync_marks(ws, page_id, page_path)?;
         self.reanchor_inline_comments(ws, page_id, page_path)?;
         let records = render_comment_bodies(ws, page_id, page_path)?;
-        let path = ws.absolute(&paths::sidecar_for(page_path)).join(comments::COMMENTS_FILENAME);
+        let path = ws
+            .absolute(&paths::sidecar_for(page_path))
+            .join(comments::COMMENTS_FILENAME);
         let on_disk = std::fs::read_to_string(&path).ok();
-        let existing =
-            on_disk.as_deref().and_then(|text| comments::parse(text).ok()).unwrap_or_default();
+        let existing = on_disk
+            .as_deref()
+            .and_then(|text| comments::parse(text).ok())
+            .unwrap_or_default();
         let changed = !comments::is_current(&existing, &records);
 
         // Unsent work survives a refresh, except under `--reset` (ADR-0013#d235)
@@ -1657,7 +1802,12 @@ impl SyncEngine {
             let open = |id: &String| records.iter().any(|r| &r.comment_id == id && !r.resolved);
             (
                 existing.drafts().cloned().collect(),
-                existing.resolve_requests.iter().filter(|id| open(id)).cloned().collect(),
+                existing
+                    .resolve_requests
+                    .iter()
+                    .filter(|id| open(id))
+                    .cloned()
+                    .collect(),
             )
         } else {
             (Vec::new(), Vec::new())
@@ -1690,16 +1840,23 @@ impl SyncEngine {
         if !records.iter().any(|c| c.kind == "inline") {
             return Ok(0);
         }
-        let Ok(content) = std::fs::read_to_string(ws.absolute(path)) else { return Ok(0) };
-        let body = crate::frontmatter::split(&content).map(|(_, b)| b).unwrap_or(&content);
+        let Ok(content) = std::fs::read_to_string(ws.absolute(path)) else {
+            return Ok(0);
+        };
+        let body = crate::frontmatter::split(&content)
+            .map(|(_, b)| b)
+            .unwrap_or(&content);
         let body = &marks::strip(body).body;
         let synced = ws.state().get_page(page_id)?.map(|p| p.storage_body);
 
         let mut orphaned = 0;
-        for record in
-            records.into_iter().filter(|c| c.kind == "inline" && c.parent_comment_id.is_none())
+        for record in records
+            .into_iter()
+            .filter(|c| c.kind == "inline" && c.parent_comment_id.is_none())
         {
-            let Some(stored) = record.anchor.as_deref() else { continue };
+            let Some(stored) = record.anchor.as_deref() else {
+                continue;
+            };
             let Ok(anchor) = serde_json::from_str::<confed_api::InlineAnchor>(stored) else {
                 continue;
             };
@@ -1709,7 +1866,10 @@ impl SyncEngine {
                 orphaned += 1;
                 if !anchor.orphaned {
                     let mut updated = record;
-                    let flagged = confed_api::InlineAnchor { orphaned: true, ..anchor };
+                    let flagged = confed_api::InlineAnchor {
+                        orphaned: true,
+                        ..anchor
+                    };
                     updated.anchor = serde_json::to_string(&flagged).ok();
                     ws.state().upsert_comment(&updated)?;
                 }

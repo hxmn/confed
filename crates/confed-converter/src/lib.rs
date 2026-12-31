@@ -121,8 +121,15 @@ impl PageLinks {
     /// a title alone is enough.
     pub fn find(&self, id: &str, title: &str, space: &str, own: bool) -> Option<&String> {
         let by_id = (!id.is_empty()).then(|| self.by_id.get(id)).flatten();
-        let by_title = || (own && !title.is_empty()).then(|| self.by_title.get(title)).flatten();
-        let qualified = || self.by_space_title.get(&(space.to_string(), title.to_string()));
+        let by_title = || {
+            (own && !title.is_empty())
+                .then(|| self.by_title.get(title))
+                .flatten()
+        };
+        let qualified = || {
+            self.by_space_title
+                .get(&(space.to_string(), title.to_string()))
+        };
         by_id.or_else(by_title).or_else(qualified)
     }
 }
@@ -179,7 +186,10 @@ impl ConvertOptions {
     /// Comment id → marker ref, the inverse of [`ConvertOptions::inline_marks`],
     /// for putting markers back into regenerated storage.
     pub fn marker_ref_for(&self, comment_id: &str) -> Option<&str> {
-        self.inline_marks.iter().find(|(_, m)| m.id == comment_id).map(|(r, _)| r.as_str())
+        self.inline_marks
+            .iter()
+            .find(|(_, m)| m.id == comment_id)
+            .map(|(r, _)| r.as_str())
     }
 }
 

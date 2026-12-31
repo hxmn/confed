@@ -43,7 +43,9 @@ fn is_zero(n: &usize) -> bool {
 fn comment_counts(ws: &confed_core::workspace::Workspace, page: &PageStatus) -> (usize, usize) {
     let mut drafts = page.comment_drafts;
     let mut orphaned = 0;
-    let Some(page_id) = &page.page_id else { return (drafts, orphaned) };
+    let Some(page_id) = &page.page_id else {
+        return (drafts, orphaned);
+    };
     if !page.path.is_empty() {
         let sidecar = ws
             .absolute(&confed_core::paths::sidecar_for(&page.path))
@@ -69,7 +71,9 @@ fn comment_counts(ws: &confed_core::workspace::Workspace, page: &PageStatus) -> 
 /// Attachment work that is not page work: files in the sidecar a push would
 /// upload, replace with a new version, or delete on the server.
 fn attachment_count(ws: &confed_core::workspace::Workspace, page: &PageStatus) -> usize {
-    let (Some(page_id), false) = (&page.page_id, page.path.is_empty()) else { return 0 };
+    let (Some(page_id), false) = (&page.page_id, page.path.is_empty()) else {
+        return 0;
+    };
     if page.state == PageState::LocalDeleted || page.state == PageState::RemoteDeleted {
         return 0;
     }
@@ -93,7 +97,10 @@ pub async fn run_with_fetch(ctx: &mut Context, args: &StatusArgs) -> Result<Outp
         let engine = ctx.engine(client)?;
         let ws = ctx.workspace_mut()?;
         let _lock = ws.lock()?;
-        stale = engine.fetch(ws, &Default::default()).await?.staleness_warnings();
+        stale = engine
+            .fetch(ws, &Default::default())
+            .await?
+            .staleness_warnings();
     }
     let scan = worktree::scan(ctx.workspace()?)?;
     Ok(render(ctx, args, scan)?.warn_all(stale))
@@ -120,19 +127,21 @@ fn render(ctx: &Context, args: &StatusArgs, scan: Scan) -> Result<Output> {
         .iter()
         .zip(&counts)
         .zip(&attachments)
-        .map(|((p, &(comment_drafts, orphaned_comments)), &attachments_pending)| StatusEntry {
-            page_id: p.page_id.clone(),
-            path: p.path.clone(),
-            title: p.title.clone(),
-            state: p.state.as_str(),
-            base_version: p.base_version,
-            remote_version: p.remote_version,
-            moved_from: p.moved_from.clone(),
-            tampered_fields: p.tampering.iter().map(|t| t.field.to_string()).collect(),
-            comment_drafts,
-            orphaned_comments,
-            attachments_pending,
-        })
+        .map(
+            |((p, &(comment_drafts, orphaned_comments)), &attachments_pending)| StatusEntry {
+                page_id: p.page_id.clone(),
+                path: p.path.clone(),
+                title: p.title.clone(),
+                state: p.state.as_str(),
+                base_version: p.base_version,
+                remote_version: p.remote_version,
+                moved_from: p.moved_from.clone(),
+                tampered_fields: p.tampering.iter().map(|t| t.field.to_string()).collect(),
+                comment_drafts,
+                orphaned_comments,
+                attachments_pending,
+            },
+        )
         .collect();
 
     let result = json!({
@@ -146,7 +155,14 @@ fn render(ctx: &Context, args: &StatusArgs, scan: Scan) -> Result<Output> {
 
     let clean = result["clean"].as_bool().unwrap_or(false);
     let result = if args.summary {
-        summarize(&space, last_fetch.as_deref(), clean, &scan, &counts, &attachments)
+        summarize(
+            &space,
+            last_fetch.as_deref(),
+            clean,
+            &scan,
+            &counts,
+            &attachments,
+        )
     } else {
         result
     };
@@ -155,7 +171,14 @@ fn render(ctx: &Context, args: &StatusArgs, scan: Scan) -> Result<Output> {
     } else if args.short {
         render_short(&scan, &counts, &attachments)
     } else {
-        render_long(ctx, &scan, &counts, &attachments, &space, last_fetch.as_deref())
+        render_long(
+            ctx,
+            &scan,
+            &counts,
+            &attachments,
+            &space,
+            last_fetch.as_deref(),
+        )
     };
 
     let mut output = Output::new(result, human);
@@ -220,14 +243,30 @@ fn summarize(
 fn render_summary(result: &serde_json::Value) -> String {
     let states = result["counts_by_state"]
         .as_object()
-        .map(|m| m.iter().map(|(k, v)| format!("{v} {k}")).collect::<Vec<_>>().join(", "))
+        .map(|m| {
+            m.iter()
+                .map(|(k, v)| format!("{v} {k}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
         .unwrap_or_default();
     format!(
         "{}: {} — {}{}\n",
         result["space"].as_str().unwrap_or_default(),
-        if result["clean"].as_bool() == Some(true) { "clean" } else { "differs" },
-        if states.is_empty() { "no pages".to_string() } else { states },
-        result["last_fetch_at"].as_str().map(|t| format!(" (fetched {t})")).unwrap_or_default()
+        if result["clean"].as_bool() == Some(true) {
+            "clean"
+        } else {
+            "differs"
+        },
+        if states.is_empty() {
+            "no pages".to_string()
+        } else {
+            states
+        },
+        result["last_fetch_at"]
+            .as_str()
+            .map(|t| format!(" (fetched {t})"))
+            .unwrap_or_default()
     )
 }
 
@@ -279,17 +318,31 @@ fn render_long(
     }
 
     /// A status section: which state it lists, its heading, and how to color it.
-    type Section = (PageState, &'static str, fn(&crate::output::Style, &str) -> String);
+    type Section = (
+        PageState,
+        &'static str,
+        fn(&crate::output::Style, &str) -> String,
+    );
 
     let sections: [Section; 8] = [
-        (PageState::Conflicted, "Conflicted (resolve before pushing)", |s, t| s.red(t)),
-        (PageState::Diverged, "Diverged (edited on both sides)", |s, t| s.yellow(t)),
+        (
+            PageState::Conflicted,
+            "Conflicted (resolve before pushing)",
+            |s, t| s.red(t),
+        ),
+        (
+            PageState::Diverged,
+            "Diverged (edited on both sides)",
+            |s, t| s.yellow(t),
+        ),
         (PageState::Modified, "Modified locally", |s, t| s.green(t)),
         (PageState::LocalNew, "New locally", |s, t| s.green(t)),
         (PageState::LocalDeleted, "Deleted locally", |s, t| s.red(t)),
         (PageState::Behind, "Behind the server", |s, t| s.blue(t)),
         (PageState::RemoteNew, "New on the server", |s, t| s.blue(t)),
-        (PageState::RemoteDeleted, "Deleted on the server", |s, t| s.red(t)),
+        (PageState::RemoteDeleted, "Deleted on the server", |s, t| {
+            s.red(t)
+        }),
     ];
 
     let mut any = false;
@@ -324,8 +377,12 @@ fn render_long(
         let _ = writeln!(out, "\n{}", style.yellow("Moved locally"));
         for page in moved {
             let from = page.moved_from.as_deref().unwrap_or_default();
-            let _ =
-                writeln!(out, "  {}  {}", display_path(page), style.dim(&format!("(was {from})")));
+            let _ = writeln!(
+                out,
+                "  {}  {}",
+                display_path(page),
+                style.dim(&format!("(was {from})"))
+            );
         }
         let _ = writeln!(
             out,
@@ -336,11 +393,18 @@ fn render_long(
         );
     }
 
-    let tampered: Vec<&PageStatus> =
-        scan.pages.iter().filter(|p| !p.tampering.is_empty()).collect();
+    let tampered: Vec<&PageStatus> = scan
+        .pages
+        .iter()
+        .filter(|p| !p.tampering.is_empty())
+        .collect();
     if !tampered.is_empty() {
         any = true;
-        let _ = writeln!(out, "\n{}", style.red("Tool-managed frontmatter was edited"));
+        let _ = writeln!(
+            out,
+            "\n{}",
+            style.red("Tool-managed frontmatter was edited")
+        );
         for page in tampered {
             let fields: Vec<&str> = page.tampering.iter().map(|t| t.field).collect();
             let _ = writeln!(out, "  {}  ({})", page.path, fields.join(", "));
@@ -363,7 +427,12 @@ fn render_long(
         any = true;
         let _ = writeln!(out, "\n{}", style.green("Comment drafts (posted on push)"));
         for (page, drafts) in with_drafts {
-            let _ = writeln!(out, "  {}  {}", display_path(page), style.dim(&format!("+{drafts}")));
+            let _ = writeln!(
+                out,
+                "  {}  {}",
+                display_path(page),
+                style.dim(&format!("+{drafts}"))
+            );
         }
     }
     let with_files: Vec<(&PageStatus, usize)> = scan
@@ -393,7 +462,11 @@ fn render_long(
         .map(|(p, &(_, orphaned))| (p, orphaned))
         .collect();
     if !with_orphans.is_empty() {
-        let _ = writeln!(out, "\n{}", style.yellow("Inline comments whose text is gone"));
+        let _ = writeln!(
+            out,
+            "\n{}",
+            style.yellow("Inline comments whose text is gone")
+        );
         for (page, orphaned) in with_orphans {
             let _ = writeln!(
                 out,
@@ -402,12 +475,20 @@ fn render_long(
                 style.dim(&format!("{orphaned} orphaned"))
             );
         }
-        let _ = writeln!(out, "{}", style.dim("  see `confed comment list <page> --inline`"));
+        let _ = writeln!(
+            out,
+            "{}",
+            style.dim("  see `confed comment list <page> --inline`")
+        );
     }
 
     let untracked = &scan.untracked_files;
     if !untracked.is_empty() {
-        let _ = writeln!(out, "\n{}", style.dim("Markdown files that are not confed pages"));
+        let _ = writeln!(
+            out,
+            "\n{}",
+            style.dim("Markdown files that are not confed pages")
+        );
         for path in untracked.iter().take(10) {
             let _ = writeln!(out, "  {path}");
         }
@@ -419,8 +500,16 @@ fn render_long(
     if !any {
         let _ = writeln!(out, "\n{}", style.green("Everything is in sync."));
     } else {
-        let modified = scan.pages.iter().filter(|p| p.state.has_local_work()).count();
-        let incoming = scan.pages.iter().filter(|p| p.state.has_remote_work()).count();
+        let modified = scan
+            .pages
+            .iter()
+            .filter(|p| p.state.has_local_work())
+            .count();
+        let incoming = scan
+            .pages
+            .iter()
+            .filter(|p| p.state.has_remote_work())
+            .count();
         let _ = writeln!(
             out,
             "\n{}",

@@ -54,7 +54,10 @@ pub fn slugify(title: &str) -> String {
     }
     // Windows reserves device names with any extension (ADR-0013#d190)
     let (stem, rest) = slug.split_at(slug.find('.').unwrap_or(slug.len()));
-    if RESERVED.iter().any(|r| r.eq_ignore_ascii_case(stem.trim_end())) {
+    if RESERVED
+        .iter()
+        .any(|r| r.eq_ignore_ascii_case(stem.trim_end()))
+    {
         return format!("{}-page{rest}", stem.trim_end());
     }
     slug
@@ -75,8 +78,14 @@ fn truncate_bytes(s: &str, max: usize) -> &str {
 /// Disambiguate two sibling pages whose titles slug to the same string.
 /// Deterministic in the page id, so it survives re-pulls.
 pub fn disambiguate(slug: &str, page_id: &str) -> String {
-    let tail: String =
-        page_id.chars().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect();
+    let tail: String = page_id
+        .chars()
+        .rev()
+        .take(6)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
     let room = MAX_SLUG_BYTES.saturating_sub(tail.len() + 1);
     format!("{}~{}", truncate_bytes(slug, room).trim_end(), tail)
 }
@@ -109,7 +118,8 @@ impl SlugAllocator {
             Some(owner) if owner == page_id => base,
             Some(_) => {
                 let disambiguated = disambiguate(&base, page_id);
-                self.taken.insert(fs_key(&disambiguated), page_id.to_string());
+                self.taken
+                    .insert(fs_key(&disambiguated), page_id.to_string());
                 disambiguated
             }
         }
@@ -215,7 +225,11 @@ mod tests {
         let mut alloc = SlugAllocator::new();
         assert_eq!(alloc.allocate("Plan", "1"), "Plan");
         let second = alloc.allocate("PLAN", "2");
-        assert_ne!(second.to_lowercase(), "plan", "macOS and Windows would collide");
+        assert_ne!(
+            second.to_lowercase(),
+            "plan",
+            "macOS and Windows would collide"
+        );
     }
 
     #[test]

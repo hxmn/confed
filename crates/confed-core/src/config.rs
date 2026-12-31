@@ -209,9 +209,15 @@ pub struct ConfigResolver {
 impl ConfigResolver {
     /// Read the environment from the process.
     pub fn from_env(interactive: bool, prompter: Box<dyn Prompter>) -> Self {
-        let env =
-            std::env::vars().filter(|(k, _)| k.starts_with("CONFED_")).collect::<BTreeMap<_, _>>();
-        Self { env, stored: BTreeMap::new(), prompter, interactive }
+        let env = std::env::vars()
+            .filter(|(k, _)| k.starts_with("CONFED_"))
+            .collect::<BTreeMap<_, _>>();
+        Self {
+            env,
+            stored: BTreeMap::new(),
+            prompter,
+            interactive,
+        }
     }
 
     /// Explicit environment, for tests.
@@ -220,7 +226,12 @@ impl ConfigResolver {
         interactive: bool,
         prompter: Box<dyn Prompter>,
     ) -> Self {
-        Self { env, stored: BTreeMap::new(), prompter, interactive }
+        Self {
+            env,
+            stored: BTreeMap::new(),
+            prompter,
+            interactive,
+        }
     }
 
     pub fn with_stored(mut self, stored: BTreeMap<String, String>) -> Self {
@@ -273,7 +284,8 @@ impl ConfigResolver {
         flag: Option<&str>,
         default: impl Into<String>,
     ) -> Resolved<String> {
-        self.lookup(spec, flag).unwrap_or_else(|| Resolved::new(default.into(), Source::Default))
+        self.lookup(spec, flag)
+            .unwrap_or_else(|| Resolved::new(default.into(), Source::Default))
     }
 
     /// Every value confed knows about, with its source — powers `config --list`.
@@ -298,11 +310,17 @@ mod tests {
     use super::*;
 
     fn env(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
     }
 
     fn stored(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
     }
 
     #[test]
@@ -325,19 +343,29 @@ mod tests {
         let resolver = ConfigResolver::with_env(
             env(&[]),
             true,
-            Box::new(ScriptedPrompt([("space", "FROM_PROMPT".to_string())].into_iter().collect())),
+            Box::new(ScriptedPrompt(
+                [("space", "FROM_PROMPT".to_string())].into_iter().collect(),
+            )),
         )
         .with_stored(stored(&[("space", "FROM_STORED")]));
         let r = resolver.require(&SPACE, None).unwrap();
-        assert_eq!((r.value.as_str(), r.source), ("FROM_STORED", Source::Stored));
+        assert_eq!(
+            (r.value.as_str(), r.source),
+            ("FROM_STORED", Source::Stored)
+        );
 
         let resolver = ConfigResolver::with_env(
             env(&[]),
             true,
-            Box::new(ScriptedPrompt([("space", "FROM_PROMPT".to_string())].into_iter().collect())),
+            Box::new(ScriptedPrompt(
+                [("space", "FROM_PROMPT".to_string())].into_iter().collect(),
+            )),
         );
         let r = resolver.require(&SPACE, None).unwrap();
-        assert_eq!((r.value.as_str(), r.source), ("FROM_PROMPT", Source::Prompt));
+        assert_eq!(
+            (r.value.as_str(), r.source),
+            ("FROM_PROMPT", Source::Prompt)
+        );
     }
 
     #[test]

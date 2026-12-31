@@ -47,7 +47,11 @@ impl Output {
     /// as done.
     pub fn with_push_outcome(mut self, outcome: &confed_core::sync::PushOutcome) -> Self {
         for failed in &outcome.failed {
-            let what = if failed.title.is_empty() { &failed.page_id } else { &failed.title };
+            let what = if failed.title.is_empty() {
+                &failed.page_id
+            } else {
+                &failed.title
+            };
             self.errors.push(ErrorEntry {
                 code: ExitCode::Partial.name(),
                 kind: None,
@@ -94,7 +98,10 @@ impl Output {
 
     /// Serialize a command result struct into the envelope's `result`.
     pub fn from_result<T: Serialize>(result: &T, human: impl Into<String>) -> Self {
-        Self::new(serde_json::to_value(result).unwrap_or_else(|_| json!({})), human)
+        Self::new(
+            serde_json::to_value(result).unwrap_or_else(|_| json!({})),
+            human,
+        )
     }
 }
 
@@ -276,7 +283,9 @@ pub fn terminal_safe(text: &str) -> std::borrow::Cow<'_, str> {
 /// commas give an object keyed by path. What is not there is `null`.
 pub fn select(envelope: &Value, path: &str) -> Value {
     let one = |path: &str| {
-        let Ok(segments) = parse_path(path) else { return Value::Null };
+        let Ok(segments) = parse_path(path) else {
+            return Value::Null;
+        };
         let top = segments.first().map(|s| s.key).unwrap_or_default();
         let root = if ["confed", "result", "errors", "warnings"].contains(&top) {
             envelope
@@ -367,14 +376,21 @@ fn split_top(text: &str, separator: char) -> Vec<&str> {
 }
 
 fn parse_path(path: &str) -> Result<Vec<Segment<'_>>, String> {
-    split_top(path.trim(), '.').into_iter().filter(|s| !s.is_empty()).map(parse_segment).collect()
+    split_top(path.trim(), '.')
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .map(parse_segment)
+        .collect()
 }
 
 fn parse_segment(text: &str) -> Result<Segment<'_>, String> {
     let Some(open) = text.find('[') else {
         return match text.contains(']') {
             true => Err(format!("`{text}`: a `]` with no `[` before it")),
-            false => Ok(Segment { key: text, filters: Vec::new() }),
+            false => Ok(Segment {
+                key: text,
+                filters: Vec::new(),
+            }),
         };
     };
     let (key, mut rest) = text.split_at(open);
@@ -411,7 +427,11 @@ fn parse_segment(text: &str) -> Result<Segment<'_>, String> {
         if field.is_empty() {
             return Err(unclosed());
         }
-        filters.push(Filter { field, value, equal });
+        filters.push(Filter {
+            field,
+            value,
+            equal,
+        });
     }
     Ok(Segment { key, filters })
 }
@@ -426,22 +446,33 @@ fn step<'v>(value: &'v Value, key: &str) -> Option<&'v Value> {
 }
 
 fn walk(value: &Value, segments: &[Segment<'_>]) -> Value {
-    let Some((first, rest)) = segments.split_first() else { return value.clone() };
+    let Some((first, rest)) = segments.split_first() else {
+        return value.clone();
+    };
     let inner = match first.key {
         "*" | "" => Some(value),
         key => step(value, key),
     };
-    let Some(inner) = inner else { return Value::Null };
+    let Some(inner) = inner else {
+        return Value::Null;
+    };
     if first.key != "*" && first.filters.is_empty() {
         return walk(inner, rest);
     }
     let keep = |element: &Value| first.filters.iter().all(|f| f.matches(element));
     match inner {
-        Value::Array(items) => {
-            Value::Array(items.iter().filter(|v| keep(v)).map(|v| walk(v, rest)).collect())
-        }
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .filter(|v| keep(v))
+                .map(|v| walk(v, rest))
+                .collect(),
+        ),
         Value::Object(map) => Value::Object(
-            map.iter().filter(|(_, v)| keep(v)).map(|(k, v)| (k.clone(), walk(v, rest))).collect(),
+            map.iter()
+                .filter(|(_, v)| keep(v))
+                .map(|(k, v)| (k.clone(), walk(v, rest)))
+                .collect(),
         ),
         _ => Value::Null,
     }
@@ -512,8 +543,14 @@ mod tests {
     fn server_text_cannot_drive_the_terminal() {
         let title = "Plan\u{1b}[2J\u{202e}txt.exe";
         let shown = terminal_safe(title);
-        assert!(!shown.contains('\u{1b}') && !shown.contains('\u{202e}'), "{shown}");
-        assert!(shown.contains("\\u{1b}[2J") && shown.contains("\\u{202e}"), "{shown}");
+        assert!(
+            !shown.contains('\u{1b}') && !shown.contains('\u{202e}'),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("\\u{1b}[2J") && shown.contains("\\u{202e}"),
+            "{shown}"
+        );
         let ours = "\u{1b}[1;32mok\u{1b}[0m\n\tnext";
         assert_eq!(terminal_safe(ours), ours);
     }
@@ -542,9 +579,15 @@ mod tests {
             ] },
             "warnings": ["careful"],
         });
-        assert_eq!(select(&envelope, "spaces.*.space_key"), json!(["DOCS", "ENG"]));
+        assert_eq!(
+            select(&envelope, "spaces.*.space_key"),
+            json!(["DOCS", "ENG"])
+        );
         assert_eq!(select(&envelope, "spaces.1.result.clean"), json!(false));
-        assert_eq!(select(&envelope, "result.spaces.0.space_key"), json!("DOCS"));
+        assert_eq!(
+            select(&envelope, "result.spaces.0.space_key"),
+            json!("DOCS")
+        );
         assert_eq!(select(&envelope, "confed.exit_code"), json!(0));
         assert_eq!(
             select(&envelope, "spaces.*.space_key,warnings"),
@@ -560,10 +603,19 @@ mod tests {
             "confed": { "exit_code": 0, "ok": true },
             "result": { "by_space": { "DOCS": { "pages": 4 }, "ENG": { "pages": 2 } } },
         });
-        assert_eq!(select(&envelope, "by_space.*.pages"), json!({ "DOCS": 4, "ENG": 2 }));
-        assert_eq!(select(&envelope, "confed.*"), json!({ "exit_code": 0, "ok": true }));
+        assert_eq!(
+            select(&envelope, "by_space.*.pages"),
+            json!({ "DOCS": 4, "ENG": 2 })
+        );
+        assert_eq!(
+            select(&envelope, "confed.*"),
+            json!({ "exit_code": 0, "ok": true })
+        );
         assert_eq!(select(&envelope, "*"), envelope["result"]);
-        assert_eq!(select(&envelope, "by_space[pages=4]"), json!({ "DOCS": { "pages": 4 } }));
+        assert_eq!(
+            select(&envelope, "by_space[pages=4]"),
+            json!({ "DOCS": { "pages": 4 } })
+        );
     }
 
     #[test]
@@ -584,35 +636,65 @@ mod tests {
             json!(["space:read", "page:create"])
         );
         assert_eq!(
-            select(&envelope, "permissions[subject.type=group][operation!=space:read].operation"),
+            select(
+                &envelope,
+                "permissions[subject.type=group][operation!=space:read].operation"
+            ),
             json!(["page:create"])
         );
         assert_eq!(
             select(&envelope, "permissions[subject.name=null].subject.type"),
             json!(["anonymous"])
         );
-        assert_eq!(select(&envelope, "permissions[subject.name=nobody]"), json!([]));
-        assert_eq!(select(&envelope, "subjects[subject=group:a.b].count"), json!([2]));
-        assert_eq!(select(&envelope, "subjects[subject=user:x,y].count"), json!([1]));
         assert_eq!(
-            select(&envelope, "permissions[subject.name=\"Alice Ng\"].operation"),
+            select(&envelope, "permissions[subject.name=nobody]"),
+            json!([])
+        );
+        assert_eq!(
+            select(&envelope, "subjects[subject=group:a.b].count"),
+            json!([2])
+        );
+        assert_eq!(
+            select(&envelope, "subjects[subject=user:x,y].count"),
+            json!([1])
+        );
+        assert_eq!(
+            select(
+                &envelope,
+                "permissions[subject.name=\"Alice Ng\"].operation"
+            ),
             json!(["space:read"])
         );
-        assert_eq!(select(&envelope, "subjects[count=2].subject"), json!(["group:a.b"]));
+        assert_eq!(
+            select(&envelope, "subjects[count=2].subject"),
+            json!(["group:a.b"])
+        );
         assert_eq!(
             select(&envelope, "subjects[operations=page:create].subject"),
             json!(["group:a.b"])
         );
-        assert_eq!(select(&envelope, "subjects.*[count!=2].subject"), json!(["user:x,y"]));
         assert_eq!(
-            select(&envelope, "subjects[count=1].subject,permissions.0.operation"),
+            select(&envelope, "subjects.*[count!=2].subject"),
+            json!(["user:x,y"])
+        );
+        assert_eq!(
+            select(
+                &envelope,
+                "subjects[count=1].subject,permissions.0.operation"
+            ),
             json!({ "subjects[count=1].subject": ["user:x,y"], "permissions.0.operation": "space:read" })
         );
     }
 
     #[test]
     fn a_select_that_cannot_be_read_is_said_before_the_command_runs() {
-        for good in ["spaces.*.result.clean", "a[b=c].d,e", "a[b.c!=d][e=f]", "*", "a[b=]"] {
+        for good in [
+            "spaces.*.result.clean",
+            "a[b=c].d,e",
+            "a[b.c!=d][e=f]",
+            "*",
+            "a[b=]",
+        ] {
             assert!(check_select(good).is_ok(), "{good}");
         }
         for bad in ["a[b=c", "a[b]", "a]b", "a[=c]", "a[b=c]d"] {
@@ -622,8 +704,9 @@ mod tests {
 
     #[test]
     fn output_carries_warnings_and_exit_codes() {
-        let out =
-            Output::new(json!({"a": 1}), "human").with_exit(ExitCode::Differences).warn("careful");
+        let out = Output::new(json!({"a": 1}), "human")
+            .with_exit(ExitCode::Differences)
+            .warn("careful");
         assert_eq!(out.exit, ExitCode::Differences);
         assert_eq!(out.warnings, ["careful"]);
         assert_eq!(out.result["a"], 1);

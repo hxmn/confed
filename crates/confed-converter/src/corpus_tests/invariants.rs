@@ -18,8 +18,17 @@ fn parser_survives_the_corpus_and_spans_reproduce_the_source() {
             assert!(s <= e, "{}: inverted span", f.name);
             assert!(e <= f.storage.len(), "{}: span past the end", f.name);
             assert!(s >= prev_end, "{}: overlapping spans", f.name);
-            assert_eq!(&f.storage[s..e].len(), &(e - s), "{}: span is not a byte range", f.name);
-            assert!(!f.storage[s..e].trim().is_empty(), "{}: a block cannot be blank", f.name);
+            assert_eq!(
+                &f.storage[s..e].len(),
+                &(e - s),
+                "{}: span is not a byte range",
+                f.name
+            );
+            assert!(
+                !f.storage[s..e].trim().is_empty(),
+                "{}: a block cannot be blank",
+                f.name
+            );
             prev_end = e;
         }
     }
@@ -29,8 +38,12 @@ fn parser_survives_the_corpus_and_spans_reproduce_the_source() {
 fn block_map_spans_are_valid_for_every_fixture() {
     for f in corpus::load() {
         let c = storage_to_markdown(&f.storage, &corpus::options()).unwrap();
-        c.block_map.validate_spans(&f.storage).unwrap_or_else(|e| panic!("{}: {e}", f.name));
-        c.block_map.validate_md_spans().unwrap_or_else(|e| panic!("{}: {e}", f.name));
+        c.block_map
+            .validate_spans(&f.storage)
+            .unwrap_or_else(|e| panic!("{}: {e}", f.name));
+        c.block_map
+            .validate_md_spans()
+            .unwrap_or_else(|e| panic!("{}: {e}", f.name));
     }
 }
 
@@ -85,10 +98,18 @@ fn preserved_fences_hold_the_source_subtree() {
                 "{}: preserved fence body is not the source subtree",
                 f.name
             );
-            assert_eq!(body, pretty::format(raw), "{}: fence body is not laid out", f.name);
+            assert_eq!(
+                body,
+                pretty::format(raw),
+                "{}: fence body is not laid out",
+                f.name
+            );
         }
     }
-    assert!(seen >= 8, "corpus should exercise preserved blocks; saw {seen}");
+    assert!(
+        seen >= 8,
+        "corpus should exercise preserved blocks; saw {seen}"
+    );
 }
 
 /// Laying a fixture out changes how it reads and nothing else, at every level of
@@ -103,7 +124,12 @@ fn formatting_preserves_the_document_and_is_a_fixed_point() {
             "{}: formatting changed the document",
             f.name
         );
-        assert_eq!(pretty::format(&once), once, "{}: formatting is not a fixed point", f.name);
+        assert_eq!(
+            pretty::format(&once),
+            once,
+            "{}: formatting is not a fixed point",
+            f.name
+        );
     }
 }
 
@@ -111,7 +137,10 @@ fn fence_body(md: &str) -> String {
     let mut lines = md.lines();
     let open = lines.next().expect("fence opener");
     let ticks: String = open.chars().take_while(|c| *c == '`').collect();
-    assert!(open.starts_with(&ticks) && open.ends_with("confluence"), "{open:?}");
+    assert!(
+        open.starts_with(&ticks) && open.ends_with("confluence"),
+        "{open:?}"
+    );
     let mut body: Vec<&str> = Vec::new();
     for line in lines {
         if line.trim_end() == ticks {
@@ -175,6 +204,9 @@ fn the_corpus_covers_every_block_kind() {
         "Preserved",
         "Other",
     ] {
-        assert!(kinds.contains(expected), "corpus never produces {expected}; got {kinds:?}");
+        assert!(
+            kinds.contains(expected),
+            "corpus never produces {expected}; got {kinds:?}"
+        );
     }
 }

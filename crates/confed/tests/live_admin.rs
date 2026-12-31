@@ -27,7 +27,10 @@ impl TestGroup {
             .unwrap_or_default()
             .as_millis()
             % 100_000_000;
-        Self { name: format!("cft-live-{stamp} {what}"), site: site.clone() }
+        Self {
+            name: format!("cft-live-{stamp} {what}"),
+            site: site.clone(),
+        }
     }
 }
 
@@ -37,12 +40,15 @@ impl TestGroup {
 async fn group_id(raw: &Raw, name: &str) -> Option<String> {
     let mut start = 0;
     loop {
-        let page = raw.ok(&format!("rest/api/group?limit=200&start={start}")).await;
+        let page = raw
+            .ok(&format!("rest/api/group?limit=200&start={start}"))
+            .await;
         let results = page["results"].as_array().cloned().unwrap_or_default();
-        if let Some(found) = results
-            .iter()
-            .find(|g| g["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))
-        {
+        if let Some(found) = results.iter().find(|g| {
+            g["name"]
+                .as_str()
+                .is_some_and(|n| n.eq_ignore_ascii_case(name))
+        }) {
             return found["id"].as_str().map(str::to_string);
         }
         if results.len() < 200 {
@@ -68,7 +74,9 @@ impl Drop for TestGroup {
     fn drop(&mut self) {
         let (site, name) = (self.site.clone(), self.name.clone());
         let done = std::thread::spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
             Ok::<_, std::io::Error>(runtime.block_on(async move {
                 let raw = Raw::new(&site);
                 match group_id(&raw, &name).await {
@@ -100,19 +108,38 @@ async fn a_group_is_made_filled_emptied_and_deleted() {
     let dir = tempfile::tempdir().unwrap();
     let raw = Raw::new(&site);
     let group = TestGroup::named(&site, "Группа");
-    let account =
-        raw.ok("rest/api/user/current").await["accountId"].as_str().unwrap_or_default().to_string();
+    let account = raw.ok("rest/api/user/current").await["accountId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
 
     admin(&site, dir.path(), &["group", "create", &group.name]);
-    let id = group_id(&raw, &group.name).await.expect("the group is there");
+    let id = group_id(&raw, &group.name)
+        .await
+        .expect("the group is there");
     let added = admin(&site, dir.path(), &["group", "add", &group.name, &account]);
-    assert!(added["members"].to_string().contains(&account), "read back: {added}");
-    let (status, members) = raw.get(&format!("rest/api/group/{id}/membersByGroupId")).await;
+    assert!(
+        added["members"].to_string().contains(&account),
+        "read back: {added}"
+    );
+    let (status, members) = raw
+        .get(&format!("rest/api/group/{id}/membersByGroupId"))
+        .await;
     assert_eq!(status, 200, "{members}");
-    assert!(members.to_string().contains(&account), "the checker sees the member: {members}");
+    assert!(
+        members.to_string().contains(&account),
+        "the checker sees the member: {members}"
+    );
 
-    let removed = admin(&site, dir.path(), &["group", "remove", &group.name, &account]);
-    assert!(!removed["members"].to_string().contains(&account), "{removed}");
+    let removed = admin(
+        &site,
+        dir.path(),
+        &["group", "remove", &group.name, &account],
+    );
+    assert!(
+        !removed["members"].to_string().contains(&account),
+        "{removed}"
+    );
     admin(&site, dir.path(), &["group", "delete", &group.name]);
     assert!(group_gone(&raw, &group.name).await, "deleted");
     report();
@@ -143,9 +170,16 @@ async fn a_role_is_granted_and_revoked() {
         .as_array()
         .and_then(|r| r.iter().find(|r| r["name"] == json!("Viewer")).cloned())
         .unwrap_or_else(|| panic!("a Viewer role: {roles}"));
-    let role_id = role["id"].as_str().map(str::to_string).unwrap_or_else(|| role["id"].to_string());
+    let role_id = role["id"]
+        .as_str()
+        .map(str::to_string)
+        .unwrap_or_else(|| role["id"].to_string());
 
-    admin(&site, dir.path(), &["perms", "grant", &subject, &key, "--role", "Viewer"]);
+    admin(
+        &site,
+        dir.path(),
+        &["perms", "grant", &subject, &key, "--role", "Viewer"],
+    );
     let space_id = raw.space_id(&space.key).await;
     let assigned = |a: &Value| {
         a["results"].as_array().is_some_and(|r| {
@@ -155,18 +189,39 @@ async fn a_role_is_granted_and_revoked() {
             })
         })
     };
-    let after = raw.ok(&format!("api/v2/spaces/{space_id}/role-assignments?limit=100")).await;
+    let after = raw
+        .ok(&format!(
+            "api/v2/spaces/{space_id}/role-assignments?limit=100"
+        ))
+        .await;
     assert!(assigned(&after), "the group holds the role: {after}");
 
     let out = confed(
         &site,
         dir.path(),
-        &["admin", "perms", "grant", &subject, &key, "--op", "space:read", "--json"],
+        &[
+            "admin",
+            "perms",
+            "grant",
+            &subject,
+            &key,
+            "--op",
+            "space:read",
+            "--json",
+        ],
     );
     assert_eq!(code(&out), 9, "--op on a roles site: {}", stdout(&out));
 
-    admin(&site, dir.path(), &["perms", "revoke", &subject, &key, "--role"]);
-    let after = raw.ok(&format!("api/v2/spaces/{space_id}/role-assignments?limit=100")).await;
+    admin(
+        &site,
+        dir.path(),
+        &["perms", "revoke", &subject, &key, "--role"],
+    );
+    let after = raw
+        .ok(&format!(
+            "api/v2/spaces/{space_id}/role-assignments?limit=100"
+        ))
+        .await;
     assert!(!assigned(&after), "the role is taken away: {after}");
     report();
 }
@@ -179,8 +234,10 @@ async fn user_commands_are_left_to_the_organization() {
     let Some(site) = site() else { return };
     let dir = tempfile::tempdir().unwrap();
     let raw = Raw::new(&site);
-    let account =
-        raw.ok("rest/api/user/current").await["accountId"].as_str().unwrap_or_default().to_string();
+    let account = raw.ok("rest/api/user/current").await["accountId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
     let cases: [&[&str]; 5] = [
         &[
             "admin",
@@ -193,7 +250,14 @@ async fn user_commands_are_left_to_the_organization() {
             "carol@example.com",
             "--notify",
         ],
-        &["admin", "user", "update", &account, "--full-name", "Someone Else"],
+        &[
+            "admin",
+            "user",
+            "update",
+            &account,
+            "--full-name",
+            "Someone Else",
+        ],
         &["admin", "user", "disable", &account],
         &["admin", "user", "enable", &account],
         &["admin", "user", "delete", &account, "--yes"],
@@ -224,6 +288,9 @@ async fn a_failing_test_leaves_no_group_behind() {
     }));
     assert!(failed.is_err());
     let name = name.into_inner().unwrap();
-    assert!(group_gone(&Raw::new(&site), &name).await, "{name} is still there");
+    assert!(
+        group_gone(&Raw::new(&site), &name).await,
+        "{name} is still there"
+    );
     report();
 }

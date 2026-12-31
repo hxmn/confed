@@ -32,7 +32,11 @@ pub async fn run(ctx: &mut Context, args: &LogArgs) -> Result<Output> {
 
 /// The offline half, so `--local` never wakes the OS keyring.
 pub fn run_local(ctx: &mut Context, args: &LogArgs) -> Result<Output> {
-    let page_id = args.page.as_deref().map(|p| ctx.page_id_arg(p)).transpose()?;
+    let page_id = args
+        .page
+        .as_deref()
+        .map(|p| ctx.page_id_arg(p))
+        .transpose()?;
     let ws = ctx.workspace()?;
     let entries = ws.state().recent_log(args.limit, page_id.as_deref())?;
     let paths = local_paths(ctx)?;
@@ -73,9 +77,16 @@ pub fn run_local(ctx: &mut Context, args: &LogArgs) -> Result<Output> {
 
 /// The server's version history for one page.
 async fn page_history(ctx: &mut Context, args: &LogArgs, page_id: &str) -> Result<Output> {
-    let base_version = ctx.workspace()?.state().get_page(page_id)?.map(|p| p.version);
+    let base_version = ctx
+        .workspace()?
+        .state()
+        .get_page(page_id)?
+        .map(|p| p.version);
     let client = ctx.build_client()?;
-    let versions = match client.get_page_versions(&PageId::new(page_id), args.limit).await {
+    let versions = match client
+        .get_page_versions(&PageId::new(page_id), args.limit)
+        .await
+    {
         Ok(v) => v,
         Err(confed_api::ApiError::NotFound(_)) => {
             return Err(ConfedError::NotFound(format!(
@@ -92,11 +103,16 @@ async fn page_history(ctx: &mut Context, args: &LogArgs, page_id: &str) -> Resul
     )
     .await;
     let author = |id: &Option<String>| -> Option<String> {
-        id.as_ref().map(|id| names.get(id).cloned().unwrap_or_else(|| id.clone()))
+        id.as_ref()
+            .map(|id| names.get(id).cloned().unwrap_or_else(|| id.clone()))
     };
     let mut human = String::new();
     for version in &versions {
-        let marker = if Some(version.number) == base_version { "*" } else { " " };
+        let marker = if Some(version.number) == base_version {
+            "*"
+        } else {
+            " "
+        };
         let _ = writeln!(
             human,
             "{marker} v{:<4} {:<20} {} {}",
@@ -107,7 +123,11 @@ async fn page_history(ctx: &mut Context, args: &LogArgs, page_id: &str) -> Resul
         );
     }
     if base_version.is_some() {
-        let _ = writeln!(human, "\n{}", ctx.style.dim("* the version your local file is based on"));
+        let _ = writeln!(
+            human,
+            "\n{}",
+            ctx.style.dim("* the version your local file is based on")
+        );
     }
 
     Ok(Output::new(
@@ -142,13 +162,16 @@ async fn space_history(ctx: &mut Context, args: &LogArgs) -> Result<Output> {
     )
     .await;
     let author = |id: &Option<String>| -> Option<String> {
-        id.as_ref().map(|id| names.get(id).cloned().unwrap_or_else(|| id.clone()))
+        id.as_ref()
+            .map(|id| names.get(id).cloned().unwrap_or_else(|| id.clone()))
     };
     let mut human = String::new();
     for result in &results {
         let version = result.version.map(|n| format!("v{n}")).unwrap_or_default();
-        let where_ =
-            paths.get(result.page_id.as_str()).cloned().unwrap_or_else(|| result.url.clone());
+        let where_ = paths
+            .get(result.page_id.as_str())
+            .cloned()
+            .unwrap_or_else(|| result.url.clone());
         let line = format!(
             "{}  {:<5} {:<20} {:<40} {}",
             ctx.style.dim(result.when.as_deref().unwrap_or("")),
@@ -213,7 +236,10 @@ pub(crate) async fn fetch_version(
     number: u32,
 ) -> Result<Version> {
     let client = ctx.build_client()?;
-    let page = match client.get_page_at_version(&PageId::new(page_id), number).await {
+    let page = match client
+        .get_page_at_version(&PageId::new(page_id), number)
+        .await
+    {
         Ok(page) => page,
         Err(confed_api::ApiError::NotFound(_)) => {
             return Err(ConfedError::NotFound(format!(
@@ -223,7 +249,11 @@ pub(crate) async fn fetch_version(
         Err(e) => return Err(e.into()),
     };
     let ws = ctx.workspace()?;
-    let path = ws.state().get_page(page_id)?.map(|p| p.local_path).unwrap_or_default();
+    let path = ws
+        .state()
+        .get_page(page_id)?
+        .map(|p| p.local_path)
+        .unwrap_or_default();
     let opts = confed_core::sync::page_convert_options(ws, &path)?;
     let markdown = confed_converter::storage_to_markdown(&page.body_storage, &opts)?.markdown;
     Ok(Version { page, markdown })
@@ -234,7 +264,8 @@ async fn show_version(ctx: &mut Context, page_id: &str, number: u32) -> Result<O
     let Version { page, markdown } = fetch_version(ctx, page_id, number).await?;
     let human = format!(
         "{}\n\n{}",
-        ctx.style.dim(&format!("{} — version {number}", page.summary.title)),
+        ctx.style
+            .dim(&format!("{} — version {number}", page.summary.title)),
         markdown.trim_end()
     );
     Ok(Output::new(

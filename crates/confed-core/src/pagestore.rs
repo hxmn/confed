@@ -87,7 +87,10 @@ impl PageStore {
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch(SCHEMA)?;
-        Ok(Self { conn, path: PathBuf::from(":memory:") })
+        Ok(Self {
+            conn,
+            path: PathBuf::from(":memory:"),
+        })
     }
 
     pub fn path(&self) -> &Path {
@@ -148,7 +151,12 @@ impl PageStore {
                 "SELECT attachments, comments FROM page_extras
                  WHERE page_id = ?1 AND version = ?2",
                 params![page_id, version],
-                |r| Ok(PageExtras { attachments: r.get(0)?, comments: r.get(1)? }),
+                |r| {
+                    Ok(PageExtras {
+                        attachments: r.get(0)?,
+                        comments: r.get(1)?,
+                    })
+                },
             )
             .optional()?)
     }
@@ -160,7 +168,13 @@ impl PageStore {
              ON CONFLICT(page_id) DO UPDATE SET
                 version = excluded.version, attachments = excluded.attachments,
                 comments = excluded.comments, fetched_at = excluded.fetched_at",
-            params![page_id, version, extras.attachments, extras.comments, crate::state::now()],
+            params![
+                page_id,
+                version,
+                extras.attachments,
+                extras.comments,
+                crate::state::now()
+            ],
         )?;
         Ok(())
     }
@@ -231,7 +245,11 @@ impl PageStore {
     fn meta(&self, key: &str) -> Result<Option<String>> {
         Ok(self
             .conn
-            .query_row("SELECT value FROM cache_meta WHERE key = ?1", params![key], |r| r.get(0))
+            .query_row(
+                "SELECT value FROM cache_meta WHERE key = ?1",
+                params![key],
+                |r| r.get(0),
+            )
             .optional()?)
     }
 
@@ -304,8 +322,14 @@ impl PageStore {
     /// Drop everything cached for these pages.
     pub fn forget_pages(&self, page_ids: &[String]) -> Result<()> {
         for page_id in page_ids {
-            self.conn.execute("DELETE FROM page_versions WHERE page_id = ?1", params![page_id])?;
-            self.conn.execute("DELETE FROM page_extras WHERE page_id = ?1", params![page_id])?;
+            self.conn.execute(
+                "DELETE FROM page_versions WHERE page_id = ?1",
+                params![page_id],
+            )?;
+            self.conn.execute(
+                "DELETE FROM page_extras WHERE page_id = ?1",
+                params![page_id],
+            )?;
         }
         Ok(())
     }
@@ -320,8 +344,9 @@ impl PageStore {
     }
 
     pub fn len(&self) -> Result<usize> {
-        let count: i64 =
-            self.conn.query_row("SELECT COUNT(*) FROM page_versions", [], |r| r.get(0))?;
+        let count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM page_versions", [], |r| r.get(0))?;
         Ok(count as usize)
     }
 
@@ -358,7 +383,11 @@ mod tests {
         store.put_body("1", 7, "<p>seven</p>").unwrap();
 
         assert_eq!(store.body("1", 7).unwrap().as_deref(), Some("<p>seven</p>"));
-        assert_eq!(store.body("1", 8).unwrap(), None, "a version never seen is a miss");
+        assert_eq!(
+            store.body("1", 8).unwrap(),
+            None,
+            "a version never seen is a miss"
+        );
         assert_eq!(store.body("2", 7).unwrap(), None, "another page is a miss");
     }
 
@@ -376,18 +405,26 @@ mod tests {
     fn old_versions_are_pruned_so_the_cache_does_not_grow_forever() {
         let store = PageStore::open_in_memory().unwrap();
         for version in 1..=12 {
-            store.put_body("1", version, &format!("<p>v{version}</p>")).unwrap();
+            store
+                .put_body("1", version, &format!("<p>v{version}</p>"))
+                .unwrap();
         }
 
         assert_eq!(store.len().unwrap(), KEEP_VERSIONS_PER_PAGE);
         assert!(store.body("1", 12).unwrap().is_some(), "the newest is kept");
-        assert!(store.body("1", 1).unwrap().is_none(), "the oldest is dropped");
+        assert!(
+            store.body("1", 1).unwrap().is_none(),
+            "the oldest is dropped"
+        );
     }
 
     #[test]
     fn extras_are_only_returned_for_the_version_they_were_captured_at() {
         let store = PageStore::open_in_memory().unwrap();
-        let extras = PageExtras { attachments: "[]".into(), comments: "[1]".into() };
+        let extras = PageExtras {
+            attachments: "[]".into(),
+            comments: "[1]".into(),
+        };
         store.put_extras("1", 7, &extras).unwrap();
 
         assert!(store.extras("1", 7).unwrap().is_some());
@@ -400,13 +437,19 @@ mod tests {
     #[test]
     fn comments_are_refreshed_only_beside_the_attachments_of_the_same_version() {
         let store = PageStore::open_in_memory().unwrap();
-        let extras = PageExtras { attachments: "[\"a\"]".into(), comments: "[1]".into() };
+        let extras = PageExtras {
+            attachments: "[\"a\"]".into(),
+            comments: "[1]".into(),
+        };
         store.put_extras("1", 7, &extras).unwrap();
 
         store.put_comments("1", 7, "[1,2]").unwrap();
         let stored = store.extras("1", 7).unwrap().unwrap();
         assert_eq!(stored.comments, "[1,2]");
-        assert_eq!(stored.attachments, "[\"a\"]", "the attachments are left alone");
+        assert_eq!(
+            stored.attachments, "[\"a\"]",
+            "the attachments are left alone"
+        );
 
         store.put_attachments("1", 8, "[\"a\",\"b\"]").unwrap();
         let stored = store.extras("1", 8).unwrap().unwrap();
@@ -437,20 +480,36 @@ mod tests {
     fn the_cache_remembers_when_its_comments_were_current() {
         let store = PageStore::open_in_memory().unwrap();
         assert_eq!(store.comments_checked_at().unwrap(), None);
-        store.set_comments_checked_at("2026-01-01T00:00:00Z").unwrap();
-        store.set_comments_checked_at("2026-02-02T00:00:00Z").unwrap();
-        assert_eq!(store.comments_checked_at().unwrap().as_deref(), Some("2026-02-02T00:00:00Z"));
+        store
+            .set_comments_checked_at("2026-01-01T00:00:00Z")
+            .unwrap();
+        store
+            .set_comments_checked_at("2026-02-02T00:00:00Z")
+            .unwrap();
+        assert_eq!(
+            store.comments_checked_at().unwrap().as_deref(),
+            Some("2026-02-02T00:00:00Z")
+        );
 
         assert_eq!(store.attachments_checked_at().unwrap(), None);
-        store.set_attachments_checked_at("2026-03-03T00:00:00Z").unwrap();
+        store
+            .set_attachments_checked_at("2026-03-03T00:00:00Z")
+            .unwrap();
         assert_eq!(
             store.attachments_checked_at().unwrap().as_deref(),
             Some("2026-03-03T00:00:00Z")
         );
-        assert_eq!(store.comments_checked_at().unwrap().as_deref(), Some("2026-02-02T00:00:00Z"));
+        assert_eq!(
+            store.comments_checked_at().unwrap().as_deref(),
+            Some("2026-02-02T00:00:00Z")
+        );
 
         store.clear().unwrap();
-        assert_eq!(store.comments_checked_at().unwrap(), None, "an empty cache knows nothing");
+        assert_eq!(
+            store.comments_checked_at().unwrap(),
+            None,
+            "an empty cache knows nothing"
+        );
         assert_eq!(store.attachments_checked_at().unwrap(), None);
     }
 

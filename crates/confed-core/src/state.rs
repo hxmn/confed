@@ -341,7 +341,11 @@ impl StateDb {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.pragma_update(None, "busy_timeout", 5_000)?;
-        Ok(Self { conn, path, index_generation: std::cell::Cell::new(0) })
+        Ok(Self {
+            conn,
+            path,
+            index_generation: std::cell::Cell::new(0),
+        })
     }
 
     pub fn path(&self) -> &Path {
@@ -435,13 +439,17 @@ impl StateDb {
 
     /// Cheap corruption check, used by `confed doctor`.
     pub fn integrity_check(&self) -> Result<String> {
-        Ok(self.conn.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))?)
+        Ok(self
+            .conn
+            .query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))?)
     }
 
     pub fn get_meta(&self, key: &str) -> Result<Option<String>> {
         Ok(self
             .conn
-            .query_row("SELECT value FROM meta WHERE key = ?1", params![key], |r| r.get(0))
+            .query_row("SELECT value FROM meta WHERE key = ?1", params![key], |r| {
+                r.get(0)
+            })
             .optional()?)
     }
 
@@ -461,12 +469,15 @@ impl StateDb {
         if matches!(key, "base_url" | "flavor" | "space_key") {
             self.touch_index();
         }
-        self.conn.execute("DELETE FROM meta WHERE key = ?1", params![key])?;
+        self.conn
+            .execute("DELETE FROM meta WHERE key = ?1", params![key])?;
         Ok(())
     }
 
     pub fn all_meta(&self) -> Result<Vec<(String, String)>> {
-        let mut stmt = self.conn.prepare("SELECT key, value FROM meta ORDER BY key")?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT key, value FROM meta ORDER BY key")?;
         let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
@@ -480,7 +491,11 @@ impl StateDb {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
-        let after = (page.title.clone(), page.local_path.clone(), page.parent_id.clone());
+        let after = (
+            page.title.clone(),
+            page.local_path.clone(),
+            page.parent_id.clone(),
+        );
         if before.as_ref() != Some(&after) {
             self.touch_index();
         }
@@ -602,11 +617,18 @@ impl StateDb {
     pub fn delete_page(&self, page_id: &str) -> Result<()> {
         self.touch_index();
         self.atomically(|db| {
-            db.conn.execute("DELETE FROM pages WHERE page_id = ?1", params![page_id])?;
-            db.conn.execute("DELETE FROM attachments WHERE page_id = ?1", params![page_id])?;
             db.conn
-                .execute("DELETE FROM removed_attachments WHERE page_id = ?1", params![page_id])?;
-            db.conn.execute("DELETE FROM comments WHERE page_id = ?1", params![page_id])?;
+                .execute("DELETE FROM pages WHERE page_id = ?1", params![page_id])?;
+            db.conn.execute(
+                "DELETE FROM attachments WHERE page_id = ?1",
+                params![page_id],
+            )?;
+            db.conn.execute(
+                "DELETE FROM removed_attachments WHERE page_id = ?1",
+                params![page_id],
+            )?;
+            db.conn
+                .execute("DELETE FROM comments WHERE page_id = ?1", params![page_id])?;
             Ok(())
         })
     }
@@ -659,14 +681,19 @@ impl StateDb {
 
     pub fn mark_remote_deleted(&self, page_id: &str) -> Result<()> {
         self.touch_index();
-        self.conn
-            .execute("UPDATE remote_pages SET deleted = 1 WHERE page_id = ?1", params![page_id])?;
+        self.conn.execute(
+            "UPDATE remote_pages SET deleted = 1 WHERE page_id = ?1",
+            params![page_id],
+        )?;
         Ok(())
     }
 
     pub fn delete_remote(&self, page_id: &str) -> Result<()> {
         self.touch_index();
-        self.conn.execute("DELETE FROM remote_pages WHERE page_id = ?1", params![page_id])?;
+        self.conn.execute(
+            "DELETE FROM remote_pages WHERE page_id = ?1",
+            params![page_id],
+        )?;
         Ok(())
     }
 
@@ -715,13 +742,18 @@ impl StateDb {
     }
 
     pub fn delete_attachment(&self, attachment_id: &str) -> Result<()> {
-        self.conn
-            .execute("DELETE FROM attachments WHERE attachment_id = ?1", params![attachment_id])?;
+        self.conn.execute(
+            "DELETE FROM attachments WHERE attachment_id = ?1",
+            params![attachment_id],
+        )?;
         Ok(())
     }
 
     pub fn clear_page_attachments(&self, page_id: &str) -> Result<()> {
-        self.conn.execute("DELETE FROM attachments WHERE page_id = ?1", params![page_id])?;
+        self.conn.execute(
+            "DELETE FROM attachments WHERE page_id = ?1",
+            params![page_id],
+        )?;
         Ok(())
     }
 
@@ -747,7 +779,11 @@ impl StateDb {
              WHERE page_id = ?1 ORDER BY filename",
         )?;
         let rows = stmt.query_map(params![page_id], |r| {
-            Ok(RemovedAttachment { page_id: r.get(0)?, filename: r.get(1)?, sha256: r.get(2)? })
+            Ok(RemovedAttachment {
+                page_id: r.get(0)?,
+                filename: r.get(1)?,
+                sha256: r.get(2)?,
+            })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
@@ -829,12 +865,16 @@ impl StateDb {
     }
 
     pub fn delete_comment(&self, comment_id: &str) -> Result<()> {
-        self.conn.execute("DELETE FROM comments WHERE comment_id = ?1", params![comment_id])?;
+        self.conn.execute(
+            "DELETE FROM comments WHERE comment_id = ?1",
+            params![comment_id],
+        )?;
         Ok(())
     }
 
     pub fn clear_page_comments(&self, page_id: &str) -> Result<()> {
-        self.conn.execute("DELETE FROM comments WHERE page_id = ?1", params![page_id])?;
+        self.conn
+            .execute("DELETE FROM comments WHERE page_id = ?1", params![page_id])?;
         Ok(())
     }
 
@@ -915,8 +955,10 @@ impl StateDb {
     }
 
     pub fn mark_fetch_done(&self, page_id: &str) -> Result<()> {
-        self.conn
-            .execute("UPDATE fetch_queue SET done = 1 WHERE page_id = ?1", params![page_id])?;
+        self.conn.execute(
+            "UPDATE fetch_queue SET done = 1 WHERE page_id = ?1",
+            params![page_id],
+        )?;
         Ok(())
     }
 
@@ -938,12 +980,17 @@ impl StateDb {
     /// settle it once nothing is left. An entry still waiting for the body
     /// stays whole, or the page would never be fetched.
     pub fn mark_fetched(&self, page_id: &str, read: &[&str]) -> Result<()> {
-        let Some(needs) = self.pending_fetch(page_id)? else { return Ok(()) };
+        let Some(needs) = self.pending_fetch(page_id)? else {
+            return Ok(());
+        };
         if needs.iter().any(|n| n == "body") {
             return Ok(());
         }
-        let left: Vec<&str> =
-            needs.iter().map(String::as_str).filter(|n| !read.contains(n)).collect();
+        let left: Vec<&str> = needs
+            .iter()
+            .map(String::as_str)
+            .filter(|n| !read.contains(n))
+            .collect();
         if left.is_empty() {
             self.mark_fetch_done(page_id)
         } else {
@@ -962,11 +1009,14 @@ impl StateDb {
     }
 
     pub fn fetch_queue_len(&self) -> Result<(usize, usize)> {
-        let total: i64 =
-            self.conn.query_row("SELECT COUNT(*) FROM fetch_queue", [], |r| r.get(0))?;
+        let total: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM fetch_queue", [], |r| r.get(0))?;
         let done: i64 =
             self.conn
-                .query_row("SELECT COUNT(*) FROM fetch_queue WHERE done = 1", [], |r| r.get(0))?;
+                .query_row("SELECT COUNT(*) FROM fetch_queue WHERE done = 1", [], |r| {
+                    r.get(0)
+                })?;
         Ok((done as usize, total as usize))
     }
 
@@ -1077,7 +1127,10 @@ pub fn upsert_remote_on(conn: &Connection, page: &RemotePage) -> Result<()> {
             page.author,
             page.created_at,
             page.updated_at,
-            page.storage_body.as_ref().map(|b| compress(b)).transpose()?,
+            page.storage_body
+                .as_ref()
+                .map(|b| compress(b))
+                .transpose()?,
             page.storage_hash,
             page.fetched_at,
             page.deleted as i32,
@@ -1126,7 +1179,10 @@ fn remote_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<RemotePage> {
         author: r.get(7)?,
         created_at: r.get(8)?,
         updated_at: r.get(9)?,
-        storage_body: body.map(|b| decompress(&b)).transpose().map_err(|e| corrupt_body(10, e))?,
+        storage_body: body
+            .map(|b| decompress(&b))
+            .transpose()
+            .map_err(|e| corrupt_body(10, e))?,
         storage_hash: r.get(11)?,
         fetched_at: r.get(12)?,
         deleted: r.get::<_, i32>(13)? != 0,
@@ -1166,10 +1222,12 @@ pub fn hash_str(text: &str) -> String {
 /// Lowercase hex, the form every stored hash has always been written in.
 pub(crate) fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
-    bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut out, b| {
-        let _ = write!(out, "{b:02x}");
-        out
-    })
+    bytes
+        .iter()
+        .fold(String::with_capacity(bytes.len() * 2), |mut out, b| {
+            let _ = write!(out, "{b:02x}");
+            out
+        })
 }
 
 #[cfg(test)]
@@ -1193,9 +1251,11 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         StateDb::create(dir.path()).unwrap();
-        let mode =
-            std::fs::metadata(dir.path().join(STATE_DB_FILENAME)).unwrap().permissions().mode()
-                & 0o777;
+        let mode = std::fs::metadata(dir.path().join(STATE_DB_FILENAME))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
         assert_eq!(mode, 0o600, "{mode:o}");
         crate::pagestore::PageStore::open(dir.path()).unwrap();
         let mode = std::fs::metadata(dir.path().join(crate::pagestore::PAGES_DB_FILENAME))
@@ -1252,9 +1312,13 @@ mod tests {
             Err(ConfedError::Other("stopped".into()))
         });
         assert!(outer.is_err());
-        assert!(db.get_page("1003").unwrap().is_none(), "the inner run did not commit");
+        assert!(
+            db.get_page("1003").unwrap().is_none(),
+            "the inner run did not commit"
+        );
 
-        db.atomically(|db| db.upsert_page(&sample_page("1004"))).unwrap();
+        db.atomically(|db| db.upsert_page(&sample_page("1004")))
+            .unwrap();
         assert!(db.get_page("1004").unwrap().is_some());
         assert_eq!(db.page_index().unwrap()[0].page_id, "1004");
     }
@@ -1266,7 +1330,10 @@ mod tests {
         let db = StateDb::open_in_memory().unwrap();
         db.upsert_page(&sample_page("1001")).unwrap();
         db.conn()
-            .execute("UPDATE pages SET storage_body = X'00' WHERE page_id = '1001'", [])
+            .execute(
+                "UPDATE pages SET storage_body = X'00' WHERE page_id = '1001'",
+                [],
+            )
             .unwrap();
         assert!(db.get_page("1001").is_err());
         assert!(db.all_pages().is_err());
@@ -1289,14 +1356,20 @@ mod tests {
         let page = sample_page("163842");
         db.upsert_page(&page).unwrap();
         assert_eq!(db.get_page("163842").unwrap().unwrap(), page);
-        assert_eq!(db.get_page_by_path("Handbook/163842.md").unwrap().unwrap(), page);
+        assert_eq!(
+            db.get_page_by_path("Handbook/163842.md").unwrap().unwrap(),
+            page
+        );
 
         let mut updated = page;
         updated.version = 8;
         updated.storage_body = "<p>changed</p>".into();
         db.upsert_page(&updated).unwrap();
         assert_eq!(db.all_pages().unwrap().len(), 1);
-        assert_eq!(db.get_page("163842").unwrap().unwrap().storage_body, "<p>changed</p>");
+        assert_eq!(
+            db.get_page("163842").unwrap().unwrap().storage_body,
+            "<p>changed</p>"
+        );
     }
 
     #[test]
@@ -1329,7 +1402,8 @@ mod tests {
         })
         .unwrap();
 
-        db.note_removed_attachment("1", "old.png", Some("def")).unwrap();
+        db.note_removed_attachment("1", "old.png", Some("def"))
+            .unwrap();
 
         db.delete_page("1").unwrap();
         assert!(db.page_attachments("1").unwrap().is_empty());
@@ -1340,10 +1414,13 @@ mod tests {
     #[test]
     fn a_removed_attachment_is_remembered_until_it_is_dealt_with() {
         let db = StateDb::open_in_memory().unwrap();
-        db.note_removed_attachment("1", "old.png", Some("abc")).unwrap();
-        db.note_removed_attachment("1", "never-downloaded.png", None).unwrap();
+        db.note_removed_attachment("1", "old.png", Some("abc"))
+            .unwrap();
+        db.note_removed_attachment("1", "never-downloaded.png", None)
+            .unwrap();
         db.note_removed_attachment("2", "other.png", None).unwrap();
-        db.note_removed_attachment("1", "old.png", Some("def")).unwrap();
+        db.note_removed_attachment("1", "old.png", Some("def"))
+            .unwrap();
 
         let removed = db.removed_attachments("1").unwrap();
         let names: Vec<&str> = removed.iter().map(|r| r.filename.as_str()).collect();
@@ -1352,7 +1429,11 @@ mod tests {
 
         db.forget_removed_attachment("1", "old.png").unwrap();
         assert_eq!(db.removed_attachments("1").unwrap().len(), 1);
-        assert_eq!(db.removed_attachments("2").unwrap().len(), 1, "another page's is untouched");
+        assert_eq!(
+            db.removed_attachments("2").unwrap().len(),
+            1,
+            "another page's is untouched"
+        );
     }
 
     #[test]
@@ -1360,7 +1441,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         {
             let db = StateDb::create(dir.path()).unwrap();
-            db.conn().execute("DROP TABLE removed_attachments", []).unwrap();
+            db.conn()
+                .execute("DROP TABLE removed_attachments", [])
+                .unwrap();
         }
         let db = StateDb::open(dir.path()).unwrap();
         assert!(db.removed_attachments("1").unwrap().is_empty());
@@ -1441,21 +1524,32 @@ mod tests {
         db.enqueue_fetch("3", &["comments"]).unwrap();
         db.mark_comments_fetched("1").unwrap();
         db.mark_comments_fetched("3").unwrap();
-        let pending: Vec<String> =
-            db.pending_fetches().unwrap().into_iter().map(|(id, _)| id).collect();
+        let pending: Vec<String> = db
+            .pending_fetches()
+            .unwrap()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
         assert_eq!(pending, ["1", "2"], "the body of page 1 is still owed");
 
         db.enqueue_fetch("4", &["attachments", "comments"]).unwrap();
         db.mark_fetched("4", &["attachments"]).unwrap();
-        assert_eq!(db.pending_fetch("4").unwrap(), Some(vec!["comments".to_string()]));
+        assert_eq!(
+            db.pending_fetch("4").unwrap(),
+            Some(vec!["comments".to_string()])
+        );
         db.mark_fetched("4", &["comments"]).unwrap();
         assert_eq!(db.pending_fetch("4").unwrap(), None);
         db.mark_fetched("1", &["attachments", "comments"]).unwrap();
-        assert_eq!(db.pending_fetch("1").unwrap(), Some(vec!["body".to_string()]));
+        assert_eq!(
+            db.pending_fetch("1").unwrap(),
+            Some(vec!["body".to_string()])
+        );
         db.mark_fetched("nobody", &["comments"]).unwrap();
 
         db.enqueue_fetch("5", &["comments"]).unwrap();
-        db.enqueue_fetch_also("5", &["attachments", "comments"]).unwrap();
+        db.enqueue_fetch_also("5", &["attachments", "comments"])
+            .unwrap();
         db.enqueue_fetch_also("6", &["attachments"]).unwrap();
         db.enqueue_fetch_also("1", &["attachments"]).unwrap();
         let needs = |id: &str| db.pending_fetch(id).unwrap().unwrap();
@@ -1467,8 +1561,10 @@ mod tests {
     #[test]
     fn sync_log_returns_newest_first() {
         let db = StateDb::open_in_memory().unwrap();
-        db.log("pull", Some("1"), Some(1), Some(2), "ok", None).unwrap();
-        db.log("push", Some("1"), Some(2), Some(3), "ok", Some("body")).unwrap();
+        db.log("pull", Some("1"), Some(1), Some(2), "ok", None)
+            .unwrap();
+        db.log("push", Some("1"), Some(2), Some(3), "ok", Some("body"))
+            .unwrap();
         let entries = db.recent_log(10, Some("1")).unwrap();
         assert_eq!(entries[0].op, "push");
         assert_eq!(entries[1].op, "pull");
@@ -1484,7 +1580,10 @@ mod tests {
             db.set_sync_state("1", SyncState::Conflicted).unwrap();
         }
         let db = StateDb::open(dir.path()).unwrap();
-        assert_eq!(db.get_page("1").unwrap().unwrap().sync_state, SyncState::Conflicted);
+        assert_eq!(
+            db.get_page("1").unwrap().unwrap().sync_state,
+            SyncState::Conflicted
+        );
     }
 
     #[test]
@@ -1519,15 +1618,23 @@ mod migration_tests {
         {
             let conn = Connection::open(dir.path().join(STATE_DB_FILENAME)).unwrap();
             conn.execute_batch(SCHEMA_V1).unwrap();
-            conn.execute("INSERT INTO meta (key, value) VALUES ('schema_version', '1')", [])
+            conn.execute(
+                "INSERT INTO meta (key, value) VALUES ('schema_version', '1')",
+                [],
+            )
+            .unwrap();
+            conn.execute_batch("ALTER TABLE pages ADD COLUMN render_key TEXT")
                 .unwrap();
-            conn.execute_batch("ALTER TABLE pages ADD COLUMN render_key TEXT").unwrap();
         }
         assert!(StateDb::open(dir.path()).is_err());
 
         let conn = Connection::open(dir.path().join(STATE_DB_FILENAME)).unwrap();
         let version: String = conn
-            .query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| r.get(0))
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'schema_version'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(version, "1");
         let users: bool = conn
@@ -1537,7 +1644,10 @@ mod migration_tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert!(!users, "the step that worked was rolled back with the one that did not");
+        assert!(
+            !users,
+            "the step that worked was rolled back with the one that did not"
+        );
     }
 
     /// A database written by an older confed is migrated in place, keeping the
@@ -1548,8 +1658,11 @@ mod migration_tests {
         {
             let conn = Connection::open(dir.path().join(STATE_DB_FILENAME)).unwrap();
             conn.execute_batch(SCHEMA_V1).unwrap();
-            conn.execute("INSERT INTO meta (key, value) VALUES ('schema_version', '1')", [])
-                .unwrap();
+            conn.execute(
+                "INSERT INTO meta (key, value) VALUES ('schema_version', '1')",
+                [],
+            )
+            .unwrap();
             conn.execute(
                 "INSERT INTO pages (page_id, title, slug, local_path, version, status,
                                     storage_body, storage_hash, markdown_hash, synced_at)
@@ -1565,10 +1678,16 @@ mod migration_tests {
             Some(SCHEMA_VERSION.to_string().as_str())
         );
 
-        let page = db.get_page("1").unwrap().expect("the page survived the migration");
+        let page = db
+            .get_page("1")
+            .unwrap()
+            .expect("the page survived the migration");
         assert_eq!(page.title, "Kept");
         assert_eq!(page.version, 3);
-        assert_eq!(page.render_key, "", "an unknown fingerprint means 'render it again'");
+        assert_eq!(
+            page.render_key, "",
+            "an unknown fingerprint means 'render it again'"
+        );
         assert_eq!(page.storage_body, "<p>Kept.</p>");
 
         db.upsert_user(&UserRecord {
@@ -1580,7 +1699,10 @@ mod migration_tests {
             fetched_at: now(),
         })
         .unwrap();
-        assert_eq!(db.get_user("key-1").unwrap().unwrap().display_name, "Alice Ng");
+        assert_eq!(
+            db.get_user("key-1").unwrap().unwrap().display_name,
+            "Alice Ng"
+        );
     }
 
     #[test]

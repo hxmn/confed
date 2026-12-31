@@ -36,7 +36,10 @@ pub fn parse(storage: &str) -> ConvertResult<StorageDoc> {
             Node::Text(_) | Node::CData(_) => BlockKind::Paragraph,
             Node::Comment(_) | Node::Raw(_) | Node::Deep(_) => BlockKind::Preserved,
         };
-        blocks.push(StorageBlock { span: node.span(), kind });
+        blocks.push(StorageBlock {
+            span: node.span(),
+            kind,
+        });
     }
     Ok(StorageDoc { blocks })
 }
@@ -67,7 +70,10 @@ pub fn block_nodes(nodes: &[Node]) -> Vec<&Node> {
             let one_cell = section_el.name == "ac:layout-section"
                 && cells.len() == 1
                 && cells[0].name == "ac:layout-cell"
-                && section_el.children.iter().all(|c| c.is_blank() || c.as_element().is_some());
+                && section_el
+                    .children
+                    .iter()
+                    .all(|c| c.is_blank() || c.as_element().is_some());
             if one_cell {
                 out.extend(cells[0].children.iter());
             } else {
@@ -195,13 +201,22 @@ mod tests {
         let src = "  <p>one</p>\n  <p>two</p>\n";
         let doc = parse(src).unwrap();
         assert_eq!(doc.blocks.len(), 2);
-        assert_eq!(&src[doc.blocks[0].span.0..doc.blocks[0].span.1], "<p>one</p>");
-        assert_eq!(&src[doc.blocks[1].span.0..doc.blocks[1].span.1], "<p>two</p>");
+        assert_eq!(
+            &src[doc.blocks[0].span.0..doc.blocks[0].span.1],
+            "<p>one</p>"
+        );
+        assert_eq!(
+            &src[doc.blocks[1].span.0..doc.blocks[1].span.1],
+            "<p>two</p>"
+        );
     }
 
     #[test]
     fn whitespace_between_blocks_is_not_a_block() {
-        assert_eq!(kinds("<p>a</p>\n\n   \n<p>b</p>"), vec![BlockKind::Paragraph; 2]);
+        assert_eq!(
+            kinds("<p>a</p>\n\n   \n<p>b</p>"),
+            vec![BlockKind::Paragraph; 2]
+        );
     }
 
     #[test]

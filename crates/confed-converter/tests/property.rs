@@ -32,7 +32,12 @@ fn cases() -> Vec<Case> {
                 .filter(|(_, b)| matches!(b.kind, BlockKind::Paragraph | BlockKind::Heading))
                 .map(|(i, _)| i)
                 .collect();
-            Case { name: f.name, storage: f.storage, converted, editable }
+            Case {
+                name: f.name,
+                storage: f.storage,
+                converted,
+                editable,
+            }
         })
         .filter(|c: &Case| !c.editable.is_empty())
         .collect()

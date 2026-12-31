@@ -18,60 +18,93 @@ pub trait AdminClient: ConfluenceClient {
     /// Create a user in the server's own directory.
     async fn create_user(&self, user: &NewUser) -> ApiResult<User> {
         let _ = user;
-        Err(crate::error::ApiError::unsupported(self.flavor(), "create a user"))
+        Err(crate::error::ApiError::unsupported(
+            self.flavor(),
+            "create a user",
+        ))
     }
 
     async fn update_user(&self, username: &str, update: &UserUpdate) -> ApiResult<()> {
         let _ = (username, update);
-        Err(crate::error::ApiError::unsupported(self.flavor(), "change a user's profile"))
+        Err(crate::error::ApiError::unsupported(
+            self.flavor(),
+            "change a user's profile",
+        ))
     }
 
     /// Disable a user (they keep their content and can no longer sign in), or
     /// enable them again.
     async fn set_user_enabled(&self, username: &str, enabled: bool) -> ApiResult<()> {
         let _ = (username, enabled);
-        Err(crate::error::ApiError::unsupported(self.flavor(), "disable or enable a user"))
+        Err(crate::error::ApiError::unsupported(
+            self.flavor(),
+            "disable or enable a user",
+        ))
     }
 
     async fn delete_user(&self, username: &str) -> ApiResult<()> {
         let _ = username;
-        Err(crate::error::ApiError::unsupported(self.flavor(), "delete a user"))
+        Err(crate::error::ApiError::unsupported(
+            self.flavor(),
+            "delete a user",
+        ))
     }
 
     /// The groups `user` belongs to.
     async fn user_groups(&self, user: &str) -> ApiResult<Vec<Group>> {
         let _ = user;
-        Err(crate::error::ApiError::unsupported(self.flavor(), "list a user's groups"))
+        Err(crate::error::ApiError::unsupported(
+            self.flavor(),
+            "list a user's groups",
+        ))
     }
 
     async fn list_groups(&self, limit: Option<usize>) -> ApiResult<Vec<Group>> {
         let _ = limit;
-        Err(crate::error::ApiError::unsupported(self.flavor(), "list groups"))
+        Err(crate::error::ApiError::unsupported(
+            self.flavor(),
+            "list groups",
+        ))
     }
 
     async fn create_group(&self, name: &str) -> ApiResult<Group> {
         let _ = name;
-        Err(crate::error::ApiError::unsupported(self.flavor(), "create a group"))
+        Err(crate::error::ApiError::unsupported(
+            self.flavor(),
+            "create a group",
+        ))
     }
 
     async fn delete_group(&self, name: &str) -> ApiResult<()> {
         let _ = name;
-        Err(crate::error::ApiError::unsupported(self.flavor(), "delete a group"))
+        Err(crate::error::ApiError::unsupported(
+            self.flavor(),
+            "delete a group",
+        ))
     }
 
     async fn group_members(&self, group: &str, limit: Option<usize>) -> ApiResult<Vec<User>> {
         let _ = (group, limit);
-        Err(crate::error::ApiError::unsupported(self.flavor(), "list a group's members"))
+        Err(crate::error::ApiError::unsupported(
+            self.flavor(),
+            "list a group's members",
+        ))
     }
 
     async fn add_group_member(&self, group: &str, user: &str) -> ApiResult<()> {
         let _ = (group, user);
-        Err(crate::error::ApiError::unsupported(self.flavor(), "add a user to a group"))
+        Err(crate::error::ApiError::unsupported(
+            self.flavor(),
+            "add a user to a group",
+        ))
     }
 
     async fn remove_group_member(&self, group: &str, user: &str) -> ApiResult<()> {
         let _ = (group, user);
-        Err(crate::error::ApiError::unsupported(self.flavor(), "remove a user from a group"))
+        Err(crate::error::ApiError::unsupported(
+            self.flavor(),
+            "remove a user from a group",
+        ))
     }
 
     /// Whether the site grants space access as permissions, as roles, or both.
@@ -82,7 +115,10 @@ pub trait AdminClient: ConfluenceClient {
     /// Every permission granted in the space.
     async fn space_permissions(&self, space_key: &str) -> ApiResult<Vec<SpacePermission>> {
         let _ = space_key;
-        Err(crate::error::ApiError::unsupported(self.flavor(), "list space permissions"))
+        Err(crate::error::ApiError::unsupported(
+            self.flavor(),
+            "list space permissions",
+        ))
     }
 
     /// Grant `operations` in the space, leaving the subject's others alone.
@@ -93,7 +129,10 @@ pub trait AdminClient: ConfluenceClient {
         operations: &[SpaceOperation],
     ) -> ApiResult<()> {
         let _ = (space_key, subject, operations);
-        Err(crate::error::ApiError::unsupported(self.flavor(), "grant space permissions"))
+        Err(crate::error::ApiError::unsupported(
+            self.flavor(),
+            "grant space permissions",
+        ))
     }
 
     /// Revoke `operations` in the space, leaving the subject's others alone.
@@ -104,18 +143,27 @@ pub trait AdminClient: ConfluenceClient {
         operations: &[SpaceOperation],
     ) -> ApiResult<()> {
         let _ = (space_key, subject, operations);
-        Err(crate::error::ApiError::unsupported(self.flavor(), "revoke space permissions"))
+        Err(crate::error::ApiError::unsupported(
+            self.flavor(),
+            "revoke space permissions",
+        ))
     }
 
     /// The roles a space can assign.
     async fn space_roles(&self, space_key: &str) -> ApiResult<Vec<SpaceRole>> {
         let _ = space_key;
-        Err(crate::error::ApiError::unsupported(self.flavor(), "list space roles"))
+        Err(crate::error::ApiError::unsupported(
+            self.flavor(),
+            "list space roles",
+        ))
     }
 
     async fn space_role_assignments(&self, space_key: &str) -> ApiResult<Vec<RoleAssignment>> {
         let _ = space_key;
-        Err(crate::error::ApiError::unsupported(self.flavor(), "list space role assignments"))
+        Err(crate::error::ApiError::unsupported(
+            self.flavor(),
+            "list space role assignments",
+        ))
     }
 
     /// Assign `role_id` to the subject in the space, or with `None` take the
@@ -127,6 +175,9 @@ pub trait AdminClient: ConfluenceClient {
         role_id: Option<&str>,
     ) -> ApiResult<()> {
         let _ = (space_key, subject, role_id);
-        Err(crate::error::ApiError::unsupported(self.flavor(), "assign a space role"))
+        Err(crate::error::ApiError::unsupported(
+            self.flavor(),
+            "assign a space role",
+        ))
     }
 }

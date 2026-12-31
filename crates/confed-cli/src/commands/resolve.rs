@@ -12,8 +12,11 @@ use std::fmt::Write;
 pub fn run(ctx: &mut Context, args: &ResolveArgs) -> Result<Output> {
     let ws = ctx.workspace()?;
     let scan = worktree::scan(ws)?;
-    let conflicted: Vec<_> =
-        scan.pages.iter().filter(|p| p.state == PageState::Conflicted).collect();
+    let conflicted: Vec<_> = scan
+        .pages
+        .iter()
+        .filter(|p| p.state == PageState::Conflicted)
+        .collect();
 
     if args.list {
         let mut human = String::new();
@@ -32,7 +35,10 @@ pub fn run(ctx: &mut Context, args: &ResolveArgs) -> Result<Output> {
     }
 
     if args.paths.is_empty() && conflicted.is_empty() {
-        return Ok(Output::new(json!({ "resolved": [] }), "No unresolved conflicts.\n"));
+        return Ok(Output::new(
+            json!({ "resolved": [] }),
+            "No unresolved conflicts.\n",
+        ));
     }
 
     let targets: Vec<String> = if args.paths.is_empty() {
@@ -57,8 +63,11 @@ pub fn run(ctx: &mut Context, args: &ResolveArgs) -> Result<Output> {
         let content = std::fs::read_to_string(&path)
             .map_err(|e| ConfedError::io(format!("reading {}", record.local_path), e))?;
 
-        let cleaned =
-            if args.ours || args.theirs { take_side(&content, args.ours) } else { content.clone() };
+        let cleaned = if args.ours || args.theirs {
+            take_side(&content, args.ours)
+        } else {
+            content.clone()
+        };
 
         let ws = ctx.workspace_mut()?;
         let markers = finish_resolution(ws, &record, &content, &cleaned)?;
@@ -72,24 +81,37 @@ pub fn run(ctx: &mut Context, args: &ResolveArgs) -> Result<Output> {
                 "  {} {} — still has conflict markers on line(s) {}",
                 ctx.style.red("unresolved"),
                 record.local_path,
-                markers.iter().map(usize::to_string).collect::<Vec<_>>().join(", ")
+                markers
+                    .iter()
+                    .map(usize::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
             );
             continue;
         }
 
         resolved.push(json!({ "page_id": page_id, "path": record.local_path }));
-        let _ = writeln!(human, "  {} {}", ctx.style.green("resolved"), record.local_path);
+        let _ = writeln!(
+            human,
+            "  {} {}",
+            ctx.style.green("resolved"),
+            record.local_path
+        );
     }
 
     if !resolved.is_empty() {
         let _ = writeln!(
             human,
             "\n{}",
-            ctx.style.dim("Run `confed push` to upload the resolved pages.")
+            ctx.style
+                .dim("Run `confed push` to upload the resolved pages.")
         );
     }
 
-    let mut output = Output::new(json!({ "resolved": resolved, "remaining": remaining }), human);
+    let mut output = Output::new(
+        json!({ "resolved": resolved, "remaining": remaining }),
+        human,
+    );
     if !remaining.is_empty() {
         output.exit = confed_core::ExitCode::State;
     }

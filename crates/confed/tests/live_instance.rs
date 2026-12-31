@@ -22,7 +22,9 @@ async fn a_taken_space_key_is_refused() {
     let out = confed(
         &site,
         dir.path(),
-        &["space", "create", &space.key, "--name", "Another", "-y", "--json"],
+        &[
+            "space", "create", &space.key, "--name", "Another", "-y", "--json",
+        ],
     );
     assert_eq!(code(&out), 7, "{}{}", stdout(&out), stderr(&out));
     let said = stdout(&out);
@@ -49,14 +51,20 @@ async fn a_page_moved_to_another_space_keeps_its_links() {
     let to = TestSpace::create(&site, dir.path());
     let raw = Raw::new(&site);
     let (from_id, to_id) = (raw.space_id(&from.key).await, raw.space_id(&to.key).await);
-    let moving = raw.create_page(&from_id, None, "Moving Page", "storage", "<p>I move.</p>").await;
+    let moving = raw
+        .create_page(&from_id, None, "Moving Page", "storage", "<p>I move.</p>")
+        .await;
     let link_here = "<p>See <ac:link><ri:page ri:content-title=\"Moving Page\" /></ac:link>.</p>";
-    let linker_from = raw.create_page(&from_id, None, "Linker Here", "storage", link_here).await;
+    let linker_from = raw
+        .create_page(&from_id, None, "Linker Here", "storage", link_here)
+        .await;
     let link_there = format!(
         "<p>See <ac:link><ri:page ri:space-key=\"{}\" ri:content-title=\"Moving Page\" /></ac:link>.</p>",
         from.key
     );
-    let linker_to = raw.create_page(&to_id, None, "Linker There", "storage", &link_there).await;
+    let linker_to = raw
+        .create_page(&to_id, None, "Linker There", "storage", &link_there)
+        .await;
 
     let root = dir.path().join("root");
     ok(
@@ -73,15 +81,27 @@ async fn a_page_moved_to_another_space_keeps_its_links() {
         ],
     );
     ok(&site, &root, &["instance", "clone", &from.key, &to.key]);
-    let moved = ok(&site, &root, &["instance", "mv", &moving, &format!("{}:", to.key), "-y"]);
+    let moved = ok(
+        &site,
+        &root,
+        &["instance", "mv", &moving, &format!("{}:", to.key), "-y"],
+    );
     eprintln!("verified: {}", moved["verified"]);
 
     let page = raw.ok(&format!("api/v2/pages/{moving}")).await;
-    assert_eq!(page["spaceId"], json!(to_id), "the page is in the other space, with its id");
-    let found = walk(&root.join(&to.key)).into_iter().any(|p| p.ends_with("Moving Page.md"));
+    assert_eq!(
+        page["spaceId"],
+        json!(to_id),
+        "the page is in the other space, with its id"
+    );
+    let found = walk(&root.join(&to.key))
+        .into_iter()
+        .any(|p| p.ends_with("Moving Page.md"));
     assert!(found, "its file follows it into {}", to.key);
     assert!(
-        !walk(&root.join(&from.key)).iter().any(|p| p.ends_with("Moving Page.md")),
+        !walk(&root.join(&from.key))
+            .iter()
+            .any(|p| p.ends_with("Moving Page.md")),
         "and leaves"
     );
 
@@ -100,5 +120,8 @@ async fn a_page_moved_to_another_space_keeps_its_links() {
 }
 
 async fn storage(raw: &Raw, id: &str) -> String {
-    raw.page(id).await["body"]["storage"]["value"].as_str().unwrap_or("").to_string()
+    raw.page(id).await["body"]["storage"]["value"]
+        .as_str()
+        .unwrap_or("")
+        .to_string()
 }
