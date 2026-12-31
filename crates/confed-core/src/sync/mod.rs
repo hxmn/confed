@@ -26,11 +26,11 @@ use confed_api::{
 use confed_converter::{
     marks, BlockMap, ConvertOptions, InlineMark, Mark, MarkId, MarkIssue, PlacedMark,
 };
-use futures::stream::{FuturesUnordered, StreamExt};
+use futures::stream::FuturesUnordered;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 mod comment_push;
 mod convert;
@@ -48,8 +48,12 @@ pub use files::*;
 pub use inline_marks::*;
 pub use pull::*;
 pub use push::*;
-use sidecar::*;
+use sidecar::{
+    listed_attachments, missing_comment_attachments, needs_download, same_refs, would_download,
+    write_attachment_refs, AttachmentSync,
+};
 
+/// Moves pages between a workspace and the server.
 pub struct SyncEngine {
     client: Arc<dyn ConfluenceClient>,
     space: SpaceId,
@@ -57,10 +61,11 @@ pub struct SyncEngine {
     progress: ProgressRef,
     /// What a run has to tell its caller from deep inside, such as a body
     /// regenerated whole; drained into the outcome's warnings.
-    notes: std::sync::Mutex<Vec<String>>,
+    notes: Mutex<Vec<String>>,
 }
 
 /// Group a scan's pages by state, for reporting.
+#[must_use]
 pub fn group_by_state(statuses: &[PageStatus]) -> BTreeMap<&'static str, Vec<&PageStatus>> {
     let mut out: BTreeMap<&'static str, Vec<&PageStatus>> = BTreeMap::new();
     for status in statuses {
@@ -70,6 +75,7 @@ pub fn group_by_state(statuses: &[PageStatus]) -> BTreeMap<&'static str, Vec<&Pa
 }
 
 impl SyncEngine {
+    /// An engine for one space that sends at most `concurrency` requests at a time.
     pub fn new(client: Arc<dyn ConfluenceClient>, space: SpaceId, concurrency: usize) -> Self {
         let concurrency = if concurrency == 0 {
             client.capabilities().max_request_concurrency
@@ -81,16 +87,18 @@ impl SyncEngine {
             space,
             concurrency,
             progress: progress::none(),
-            notes: Default::default(),
+            notes: Mutex::default(),
         }
     }
 
     /// Report what the engine is doing. Without this, progress is discarded.
+    #[must_use]
     pub fn with_progress(mut self, progress: ProgressRef) -> Self {
         self.progress = progress;
         self
     }
 
+    /// The client it talks to the server with.
     pub fn client(&self) -> &Arc<dyn ConfluenceClient> {
         &self.client
     }

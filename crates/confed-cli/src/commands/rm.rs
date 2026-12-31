@@ -63,6 +63,10 @@ fn remove_locally(ctx: &mut Context, args: &RmArgs) -> Result<(Vec<Value>, Strin
 }
 
 /// `confed rm` without `--push` (or with `--dry-run`): on disk only.
+///
+/// # Errors
+///
+/// Returns an error when a path names no page, or a file cannot be removed.
 pub fn run(ctx: &mut Context, args: &RmArgs) -> Result<Output> {
     let (removed, mut human) = remove_locally(ctx, args)?;
     if args.dry_run {
@@ -84,6 +88,10 @@ pub fn run(ctx: &mut Context, args: &RmArgs) -> Result<Output> {
 }
 
 /// `confed rm --push`: removed on disk, then deleted on the server.
+///
+/// # Errors
+///
+/// Returns an error when a page cannot be removed here or on the server.
 pub async fn run_and_push(ctx: &mut Context, args: &RmArgs) -> Result<Output> {
     if args.dry_run {
         return run(ctx, args);

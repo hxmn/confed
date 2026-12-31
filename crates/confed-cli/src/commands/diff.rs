@@ -8,6 +8,7 @@ use confed_converter::ConvertOptions;
 use confed_core::error::{ConfedError, ExitCode, Result};
 use confed_core::state::PageRecord;
 use confed_core::sync::path_matches;
+use confed_core::sync::FetchOptions;
 use confed_core::worktree;
 use serde::Serialize;
 use serde_json::json;
@@ -43,15 +44,26 @@ struct DiffLine {
     text: String,
 }
 
+/// Run `confed diff` against the last synced or fetched state.
+///
+/// # Errors
+///
+/// Returns an error when the workspace cannot be read, or a path names no page.
 pub fn run(ctx: &mut Context, args: &DiffArgs) -> Result<Output> {
     let diffs = collect(ctx, args, false)?;
-    render(ctx, args, diffs)
+    Ok(render(ctx, args, &diffs))
 }
 
+/// Run `confed diff --remote`, after reading the pages from the server.
+///
+/// # Errors
+///
+/// Returns an error when the workspace or the server cannot be read, or a path names no
+/// page.
 pub async fn run_remote(ctx: &mut Context, args: &DiffArgs) -> Result<Output> {
     if let Some(number) = args.version {
         let diffs = against_version(ctx, args, number).await?;
-        return render(ctx, args, diffs);
+        return Ok(render(ctx, args, &diffs));
     }
     let mut stale = Vec::new();
     if args.remote {
@@ -60,12 +72,12 @@ pub async fn run_remote(ctx: &mut Context, args: &DiffArgs) -> Result<Output> {
         let ws = ctx.workspace_mut()?;
         let _lock = ws.lock()?;
         stale = engine
-            .fetch(ws, &Default::default())
+            .fetch(ws, &FetchOptions::default())
             .await?
             .staleness_warnings();
     }
     let diffs = collect(ctx, args, args.remote)?;
-    Ok(render(ctx, args, diffs)?.warn_all(stale))
+    Ok(render(ctx, args, &diffs).warn_all(stale))
 }
 
 /// `diff <page> --version N`: the file against that version on the server.
@@ -107,6 +119,7 @@ async fn against_version(ctx: &mut Context, args: &DiffArgs, number: u32) -> Res
     }])
 }
 
+#[expect(clippy::too_many_lines, reason = "one pass over the pages in scope")]
 fn collect(ctx: &Context, args: &DiffArgs, against_remote: bool) -> Result<Vec<PageDiff>> {
     let ws = ctx.workspace()?;
     let (files, _) = worktree::read_working_files(ws)?;
@@ -116,7 +129,7 @@ fn collect(ctx: &Context, args: &DiffArgs, against_remote: bool) -> Result<Vec<P
     let scope = ctx.workspace_paths(&args.paths);
     let unmatched = confed_core::sync::unmatched_scope(
         &scope,
-        files
+        &files
             .iter()
             .map(|f| {
                 (
@@ -430,18 +443,18 @@ fn frontmatter_diff(base: &PageRecord, local: &worktree::LocalFile) -> Option<se
     (!changes.is_empty()).then_some(serde_json::Value::Object(changes))
 }
 
-fn render(ctx: &Context, args: &DiffArgs, diffs: Vec<PageDiff>) -> Result<Output> {
+fn render(ctx: &Context, args: &DiffArgs, diffs: &[PageDiff]) -> Output {
     let style = &ctx.style;
     let mut human = String::new();
 
     if diffs.is_empty() {
         human.push_str(&style.dim("No differences.\n"));
     } else if args.name_only {
-        for diff in &diffs {
+        for diff in diffs {
             let _ = writeln!(human, "{}", diff.path);
         }
     } else if args.stat {
-        for diff in &diffs {
+        for diff in diffs {
             let _ = writeln!(
                 human,
                 "{:<50} {} {}",
@@ -460,7 +473,7 @@ fn render(ctx: &Context, args: &DiffArgs, diffs: Vec<PageDiff>) -> Result<Output
             total_del
         );
     } else {
-        for diff in &diffs {
+        for diff in diffs {
             let _ = writeln!(
                 human,
                 "\n{}",
@@ -501,5 +514,5 @@ fn render(ctx: &Context, args: &DiffArgs, diffs: Vec<PageDiff>) -> Result<Output
     if args.exit_code && differences {
         output.exit = ExitCode::Differences;
     }
-    Ok(output)
+    output
 }

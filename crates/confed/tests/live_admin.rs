@@ -172,8 +172,7 @@ async fn a_role_is_granted_and_revoked() {
         .unwrap_or_else(|| panic!("a Viewer role: {roles}"));
     let role_id = role["id"]
         .as_str()
-        .map(str::to_string)
-        .unwrap_or_else(|| role["id"].to_string());
+        .map_or_else(|| role["id"].to_string(), str::to_string);
 
     admin(
         &site,

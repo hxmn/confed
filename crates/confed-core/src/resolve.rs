@@ -25,9 +25,11 @@ use crate::workspace::Workspace;
 /// the file byte for byte.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ConflictHunk {
+    /// The local lines.
     pub ours: String,
     /// Empty unless the merge used the diff3 style (confed always does).
     pub base: String,
+    /// The lines from the server.
     pub theirs: String,
     /// Text after `>>>>>>> `, e.g. `remote (v9, edited by Ada)`.
     pub label: String,
@@ -36,7 +38,9 @@ pub struct ConflictHunk {
 /// A file split into plain text and conflict blocks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Segment {
+    /// Text both sides agree on.
     Text(String),
+    /// A conflict to resolve.
     Conflict(ConflictHunk),
 }
 
@@ -45,6 +49,7 @@ pub enum Segment {
 /// Unterminated blocks (a `<<<<<<<` with no `>>>>>>>`) are still returned as a
 /// conflict, so the resolver shows something rather than silently dropping the
 /// tail of the file.
+#[must_use]
 pub fn split_conflicts(content: &str) -> Vec<Segment> {
     #[derive(PartialEq)]
     enum Section {
@@ -101,6 +106,7 @@ pub fn split_conflicts(content: &str) -> Vec<Segment> {
 }
 
 /// Keep one side of every conflict block and drop the markers.
+#[must_use]
 pub fn take_side(content: &str, ours: bool) -> String {
     let mut out = String::with_capacity(content.len());
     for segment in split_conflicts(content) {
@@ -117,6 +123,11 @@ pub fn take_side(content: &str, ours: bool) -> String {
 /// Returns the lines that still carry conflict markers; when that list is not
 /// empty nothing is written and the page stays conflicted. The TUI resolver and
 /// `confed resolve` both go through here so they agree on what "resolved" means.
+///
+/// # Errors
+///
+/// Returns an error when the resolved text is not a page confed can read, the page
+/// changed since it was read, or the file cannot be written.
 pub fn finish_resolution(
     ws: &mut Workspace,
     record: &PageRecord,
@@ -221,7 +232,7 @@ mod tests {
                 labels: Vec::new(),
                 parent_id: None,
                 managed: Some(managed),
-                extra: Default::default(),
+                extra: serde_norway::Mapping::default(),
             },
             "<<<<<<< local\nours\n||||||| base\nbase\n=======\ntheirs\n>>>>>>> remote (v2)\n",
         )
@@ -313,7 +324,7 @@ mod tests {
         let resolved = take_side(&page, true);
 
         let markers = finish_resolution(&mut ws, &record, &page, &resolved).unwrap();
-        assert!(markers.is_empty());
+        assert!(markers.is_empty(), "{markers:?}");
 
         let stored = ws.state().get_page("1").unwrap().unwrap();
         assert_eq!(stored.sync_state, SyncState::Clean);
@@ -388,7 +399,7 @@ mod tests {
         let Segment::Conflict(hunk) = &segments[0] else {
             panic!("expected a conflict")
         };
-        assert!(hunk.ours.is_empty());
+        assert!(hunk.ours.is_empty(), "{:?}", hunk.ours);
         assert_eq!(hunk.theirs, "new\n");
         assert_eq!(take_side(text, true), "");
         assert_eq!(take_side(text, false), "new\n");

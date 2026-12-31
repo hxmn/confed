@@ -1,18 +1,18 @@
-//! `confed mkdocs` — scaffold an MkDocs site over the pulled Markdown.
+//! `confed mkdocs` — scaffold an `MkDocs` site over the pulled Markdown.
 //!
 //! The workspace is already a documentation tree, so nothing is copied: `docs/`
 //! is a directory of symlinks pointing back at the pages confed syncs, which
-//! MkDocs follows. Editing a page or running `confed pull` updates the site with
+//! `MkDocs` follows. Editing a page or running `confed pull` updates the site with
 //! no intermediate build step.
 //!
-//! The symlinks exist because MkDocs refuses a `docs_dir` that is not a child of
+//! The symlinks exist because `MkDocs` refuses a `docs_dir` that is not a child of
 //! its config file, so pointing it straight at the workspace is not allowed.
 //!
 //! Two more details make the result read properly. Confluence's hierarchy puts a
 //! page's children in a directory beside it (`Handbook.md` next to `Handbook/`),
-//! which MkDocs would otherwise show as two unrelated entries, so the navigation
+//! which `MkDocs` would otherwise show as two unrelated entries, so the navigation
 //! is generated from confed's own page tree with each parent as its section's
-//! index. And attachments live in dot-directories, which MkDocs excludes by
+//! index. And attachments live in dot-directories, which `MkDocs` excludes by
 //! default; since that default is a gitignore-style pattern, the generated
 //! config negates it rather than reaching for a plugin.
 
@@ -27,6 +27,12 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
+/// Run `confed mkdocs`.
+///
+/// # Errors
+///
+/// Returns an error when the workspace cannot be read, or the configuration cannot be
+/// written.
 pub fn run(ctx: &mut Context, args: &MkdocsArgs) -> Result<Output> {
     let ws = ctx.workspace()?;
     let root = ws.root().to_path_buf();
@@ -463,10 +469,14 @@ fn is_page_content(name: &str, path: &Path) -> bool {
         "uv.lock",
         ".gitignore",
     ];
-    if NEVER.contains(&name) || name.ends_with(".db") || name.ends_with(".lock") {
+    if NEVER.contains(&name) || has_extension(name, "db") || has_extension(name, "lock") {
         return false;
     }
-    path.is_dir() || name.ends_with(".md")
+    path.is_dir() || has_extension(name, "md")
+}
+
+fn has_extension(name: &str, extension: &str) -> bool {
+    Path::new(name).extension().is_some_and(|e| e == extension)
 }
 
 #[cfg(unix)]

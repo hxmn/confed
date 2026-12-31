@@ -52,6 +52,10 @@ impl Found {
 /// path from the current directory, or a page id looked up in every
 /// registered space — and, with a client, on the server when no workspace
 /// knows it.
+#[expect(
+    clippy::too_many_lines,
+    reason = "each reading of a reference is tried in turn"
+)]
 pub async fn locate(
     ctx: &Context,
     instance: &Instance,
@@ -133,7 +137,7 @@ pub async fn locate(
     }
 
     let ws = instance.open_workspace(&member)?;
-    let with_md = if path.ends_with(".md") {
+    let with_md = if confed_core::paths::is_markdown(&path) {
         path.clone()
     } else {
         format!("{path}.md")
@@ -490,12 +494,10 @@ pub async fn tree(
     output.result["dir"] = json!(member.dir);
     if output.result["pages"]
         .as_array()
-        .is_some_and(|p| p.is_empty())
+        .is_some_and(std::vec::Vec::is_empty)
         && root.is_some()
     {
-        output
-            .human
-            .push_str(&format!("{}\n", ctx.style.dim("(no pages under it)")));
+        let _ = writeln!(output.human, "{}", ctx.style.dim("(no pages under it)"));
     }
     Ok(output)
 }

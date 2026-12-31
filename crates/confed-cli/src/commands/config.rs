@@ -32,6 +32,12 @@ fn meta_key(key: &str) -> Option<&'static str> {
     }
 }
 
+/// Run `confed config`; `pick_page` asks for a page when a setting needs one.
+///
+/// # Errors
+///
+/// Returns an error when the setting is not known, its value is not valid, or it cannot
+/// be stored.
 pub fn run(ctx: &mut Context, args: &ConfigArgs, pick_page: PagePicker) -> Result<Output> {
     if args.no_keychain || args.force_keychain {
         let target = if args.no_keychain {
@@ -185,39 +191,36 @@ fn set_rules_page(ctx: &Context, reference: Option<&str>, pick_page: PagePicker)
     let synced = agent_docs::sync_rules(ws)?;
 
     let mut human = String::new();
-    let mut output = match &synced.rules {
-        Some(rules) => {
-            let _ = writeln!(human, "Set {key} = {page_id} (\"{}\")", rules.title);
-            let files = agent_docs::FILENAMES.join(" and ");
-            let _ = if synced.written.is_empty() {
-                writeln!(human, "{files} already start with it.")
-            } else {
-                writeln!(
-                    human,
-                    "Copied version {} of it to the top of {files}.",
-                    rules.version
-                )
-            };
-            Output::new(
-                json!({
-                    "key": key, "value": page_id, "title": rules.title, "path": rules.path,
-                    "version": rules.version, "agent_docs": synced.written,
-                }),
-                String::new(),
+    let mut output = if let Some(rules) = &synced.rules {
+        let _ = writeln!(human, "Set {key} = {page_id} (\"{}\")", rules.title);
+        let files = agent_docs::FILENAMES.join(" and ");
+        let _ = if synced.written.is_empty() {
+            writeln!(human, "{files} already start with it.")
+        } else {
+            writeln!(
+                human,
+                "Copied version {} of it to the top of {files}.",
+                rules.version
             )
-        }
-        None => {
-            let _ = writeln!(human, "Set {key} = {page_id}");
-            Output::new(
-                json!({ "key": key, "value": page_id, "agent_docs": synced.written }),
-                String::new(),
-            )
-            .warn(format!(
-                "page {page_id} has not been pulled, so there are no rules to copy yet; \
-                 `confed pull` adds them to {}",
-                agent_docs::FILENAMES.join(" and ")
-            ))
-        }
+        };
+        Output::new(
+            json!({
+                "key": key, "value": page_id, "title": rules.title, "path": rules.path,
+                "version": rules.version, "agent_docs": synced.written,
+            }),
+            String::new(),
+        )
+    } else {
+        let _ = writeln!(human, "Set {key} = {page_id}");
+        Output::new(
+            json!({ "key": key, "value": page_id, "agent_docs": synced.written }),
+            String::new(),
+        )
+        .warn(format!(
+            "page {page_id} has not been pulled, so there are no rules to copy yet; \
+             `confed pull` adds them to {}",
+            agent_docs::FILENAMES.join(" and ")
+        ))
     };
     output.human = human;
     Ok(output)

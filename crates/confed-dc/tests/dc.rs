@@ -175,11 +175,18 @@ async fn an_empty_collection_yields_no_items_and_stops_immediately() {
         .mount(&server)
         .await;
 
-    assert!(client(&server)
-        .list_pages(&SpaceId::from_key("DOCS"))
-        .await
-        .unwrap()
-        .is_empty());
+    assert!(
+        client(&server)
+            .list_pages(&SpaceId::from_key("DOCS"))
+            .await
+            .unwrap()
+            .is_empty(),
+        "{:?}",
+        client(&server)
+            .list_pages(&SpaceId::from_key("DOCS"))
+            .await
+            .unwrap()
+    );
 }
 
 #[tokio::test]
@@ -671,7 +678,7 @@ async fn a_reply_to_an_inline_thread_goes_to_its_replies() {
         .and(query_param("containerId", TEST_PAGE))
         .and(header("x-atlassian-token", "no-check"))
         .and(body_json(
-            json!({ "body": "<p>replya</p>", "commentId": 900000099222u64 }),
+            json!({ "body": "<p>replya</p>", "commentId": 900_000_099_222_u64 }),
         ))
         .respond_with(ResponseTemplate::new(200).set_body_json(fixture("reply.response.json")))
         .expect(1)
@@ -2129,7 +2136,11 @@ async fn members_of_a_missing_group_are_not_found_and_of_an_empty_one_are_none()
     let err = c.group_members("nobody", None).await.unwrap_err();
     assert!(matches!(err, ApiError::NotFound(_)), "{err}");
     assert!(err.to_string().contains("nobody"), "{err}");
-    assert!(c.group_members("empty", None).await.unwrap().is_empty());
+    assert!(
+        c.group_members("empty", None).await.unwrap().is_empty(),
+        "{:?}",
+        c.group_members("empty", None).await.unwrap()
+    );
 }
 
 #[tokio::test]
@@ -2293,7 +2304,10 @@ async fn a_space_is_created_with_a_plain_description_and_read_back_for_its_home_
     };
     let space = client(&server).create_space(&new).await.unwrap();
     assert_eq!(space.id.numeric.as_deref(), Some("600"));
-    assert_eq!(space.homepage_id.as_ref().map(|p| p.as_str()), Some("9001"));
+    assert_eq!(
+        space.homepage_id.as_ref().map(confed_api::PageId::as_str),
+        Some("9001")
+    );
 }
 
 #[tokio::test]

@@ -5,9 +5,11 @@
 
 use confed_api::{Flavor, MockClient, SpaceId};
 use confed_core::state::SyncState;
+use confed_core::sync::FetchOptions;
 use confed_core::sync::{PullOptions, PushOptions, SyncEngine};
 use confed_core::workspace::Workspace;
 use confed_core::worktree::{self, PageState};
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 struct Harness {
@@ -229,7 +231,7 @@ both_flavors!(
         h.mock
             .remote_edit("1001", "<p>One.</p><p>Two, added on the server.</p>");
         h.engine
-            .fetch(&mut h.ws, &Default::default())
+            .fetch(&mut h.ws, &FetchOptions::default())
             .await
             .expect("fetch");
         assert_eq!(h.status("1001"), PageState::Behind);
@@ -265,7 +267,7 @@ both_flavors!(
         );
 
         h.engine
-            .fetch(&mut h.ws, &Default::default())
+            .fetch(&mut h.ws, &FetchOptions::default())
             .await
             .expect("fetch");
         assert_eq!(h.status("1001"), PageState::Diverged);
@@ -276,7 +278,7 @@ both_flavors!(
             1,
             "a non-overlapping divergence merges cleanly"
         );
-        assert!(outcome.conflicted.is_empty());
+        assert!(outcome.conflicted.is_empty(), "{:?}", outcome.conflicted);
 
         let merged = h.read("Doc.md");
         assert!(
@@ -330,7 +332,7 @@ both_flavors!(
             )
             .await
             .expect("dry run");
-        assert!(dry.pushed.is_empty());
+        assert!(dry.pushed.is_empty(), "{:?}", dry.pushed);
         assert_eq!(dry.skipped.len(), 1);
         assert!(
             dry.skipped[0].reason.contains("conflict"),
@@ -584,7 +586,7 @@ both_flavors!(
         h.mock.skip_in_listing("1001", true);
         let fetch = h
             .engine
-            .fetch(&mut h.ws, &Default::default())
+            .fetch(&mut h.ws, &FetchOptions::default())
             .await
             .expect("fetch");
         assert!(
@@ -615,7 +617,7 @@ both_flavors!(
         h.pull().await;
         for _ in 0..2 {
             h.engine
-                .fetch(&mut h.ws, &Default::default())
+                .fetch(&mut h.ws, &FetchOptions::default())
                 .await
                 .expect("fetch");
         }
@@ -681,7 +683,11 @@ both_flavors!(table_padding_is_not_a_change, |mut h: Harness| async move {
     let repadded = row.replace(" | ", "     |     ");
     h.write("Doc.md", &file.replace(&row, &repadded));
     assert_eq!(h.status("1001"), PageState::Unchanged);
-    assert!(h.push().await.pushed.is_empty());
+    assert!(
+        h.push().await.pushed.is_empty(),
+        "{:?}",
+        h.push().await.pushed
+    );
 
     let before = h.mock.page_body("1001").unwrap();
     h.write(
@@ -713,7 +719,11 @@ both_flavors!(
 
         assert_eq!(h.status("1001"), PageState::Unchanged);
         let calls = h.mock.mutating_calls().len();
-        assert!(h.push().await.pushed.is_empty());
+        assert!(
+            h.push().await.pushed.is_empty(),
+            "{:?}",
+            h.push().await.pushed
+        );
         assert_eq!(h.mock.mutating_calls().len(), calls, "nothing was sent");
     }
 );
@@ -887,7 +897,7 @@ both_flavors!(
         }
         let err = h
             .engine
-            .fetch(&mut h.ws, &Default::default())
+            .fetch(&mut h.ws, &FetchOptions::default())
             .await
             .unwrap_err();
         assert_eq!(err.kind(), Some("mass_delete"), "{err:?}");
@@ -1120,7 +1130,7 @@ both_flavors!(
             .remote_edit("1001", "<p>Their version of the sentence.</p>");
 
         h.engine
-            .fetch(&mut h.ws, &Default::default())
+            .fetch(&mut h.ws, &FetchOptions::default())
             .await
             .expect("fetch");
         let outcome = h.pull().await;
@@ -1161,7 +1171,7 @@ both_flavors!(
         h.mock
             .remote_edit("1001", "<p>Their version of the sentence, again.</p>");
         let third = h.pull().await;
-        assert!(third.merged.is_empty());
+        assert!(third.merged.is_empty(), "{:?}", third.merged);
         assert_eq!(h.status("1001"), PageState::Conflicted);
         assert!(h.read("Doc.md").contains("<<<<<<< local"));
     }
@@ -1176,7 +1186,7 @@ both_flavors!(
         h.edit_body("Doc.md", "\nLocal addition.\n");
         h.mock.remote_edit("1001", "<p>Text changed elsewhere.</p>");
         h.engine
-            .fetch(&mut h.ws, &Default::default())
+            .fetch(&mut h.ws, &FetchOptions::default())
             .await
             .expect("fetch");
 
@@ -1312,8 +1322,7 @@ both_flavors!(
             .engine
             .push(&mut h.ws, &PushOptions::default())
             .await
-            .map(|o| o.created.len())
-            .unwrap_or(0);
+            .map_or(0, |o| o.created.len());
         assert_eq!(first, 0, "the create was not confirmed");
         assert!(
             !h.read("Parent/Child.md").contains("page_id"),
@@ -1443,7 +1452,7 @@ both_flavors!(
         assert_eq!(h.status("1001"), PageState::LocalDeleted);
 
         let guarded = h.push().await;
-        assert!(guarded.deleted.is_empty());
+        assert!(guarded.deleted.is_empty(), "{:?}", guarded.deleted);
         assert_eq!(guarded.skipped.len(), 1);
         assert!(guarded.skipped[0].reason.contains("--allow-delete"));
         assert!(h.mock.page_exists("1001"), "the page survives a plain push");
@@ -1759,7 +1768,7 @@ both_flavors!(
 
         let outcome = h
             .engine
-            .fetch(&mut h.ws, &Default::default())
+            .fetch(&mut h.ws, &FetchOptions::default())
             .await
             .expect("fetch");
         assert!(
@@ -1786,7 +1795,7 @@ async fn a_conflicted_page_stays_conflicted_across_reopen() {
     h.write("Doc.md", &file);
     h.mock.remote_edit("1001", "<p>Theirs.</p>");
     h.engine
-        .fetch(&mut h.ws, &Default::default())
+        .fetch(&mut h.ws, &FetchOptions::default())
         .await
         .unwrap();
     h.pull().await;
@@ -2356,13 +2365,20 @@ async fn a_refused_attachment_deletion_is_reported_not_dropped() {
         .skipped
         .iter()
         .all(|s| s.path != ".Diagrams/diagram.png"));
-    assert!(h
-        .engine
-        .client()
-        .list_attachments(&confed_api::PageId::new("1001"))
-        .await
-        .unwrap()
-        .is_empty());
+    assert!(
+        h.engine
+            .client()
+            .list_attachments(&confed_api::PageId::new("1001"))
+            .await
+            .unwrap()
+            .is_empty(),
+        "{:?}",
+        h.engine
+            .client()
+            .list_attachments(&confed_api::PageId::new("1001"))
+            .await
+            .unwrap()
+    );
 }
 
 /// Two pages swapping titles makes each want the path the other still holds.
@@ -3173,7 +3189,7 @@ async fn a_version_already_seen_is_served_from_the_cache() {
 
     let outcome = h
         .engine
-        .fetch(&mut h.ws, &Default::default())
+        .fetch(&mut h.ws, &FetchOptions::default())
         .await
         .expect("fetch");
     assert_eq!(outcome.fetched, 0, "nothing was downloaded");
@@ -3200,7 +3216,7 @@ async fn a_new_version_is_fetched_once_and_then_cached() {
     h.mock.remote_edit("1001", "<p>Two.</p>");
     let outcome = h
         .engine
-        .fetch(&mut h.ws, &Default::default())
+        .fetch(&mut h.ws, &FetchOptions::default())
         .await
         .expect("fetch");
     assert_eq!(outcome.fetched, 1, "the new version is downloaded");
@@ -3222,7 +3238,7 @@ async fn a_new_version_is_fetched_once_and_then_cached() {
         .unwrap();
     let outcome = h
         .engine
-        .fetch(&mut h.ws, &Default::default())
+        .fetch(&mut h.ws, &FetchOptions::default())
         .await
         .expect("fetch");
     assert_eq!(outcome.fetched, 0);
@@ -3244,7 +3260,7 @@ async fn a_missing_cache_just_means_fetching_again() {
 
     let outcome = h
         .engine
-        .fetch(&mut h.ws, &Default::default())
+        .fetch(&mut h.ws, &FetchOptions::default())
         .await
         .expect("fetch");
     assert_eq!(
@@ -3576,7 +3592,11 @@ async fn a_new_mark_pushes_as_an_inline_comment() {
     assert!(body.contains("An unrelated paragraph"));
 
     let again = h.push().await;
-    assert!(again.comments_added.is_empty());
+    assert!(
+        again.comments_added.is_empty(),
+        "{:?}",
+        again.comments_added
+    );
 }
 
 both_flavors!(
@@ -3839,11 +3859,12 @@ async fn data_center_sidecar_drafts_replies_and_resolve() {
     h.pull().await;
 
     let mut sidecar = h.read(".Onboarding/comments.md");
-    sidecar.push_str(&format!(
+    let _ = write!(
+        sidecar,
         "\n<!-- confed:new anchor=\"team\" occurrence=2 -->\nSecond team?\n\
          \n<!-- confed:new reply-to={root} -->\nAgreed.\n\
          \n<!-- confed:resolve id={root} -->\n"
-    ));
+    );
     h.write(".Onboarding/comments.md", &sidecar);
 
     let outcome = h.push().await;
@@ -4266,10 +4287,11 @@ async fn the_dry_run_describes_sidecar_drafts() {
         .seed_comment("1001", "<p>Root.</p>", confed_api::CommentKind::Footer);
     h.pull().await;
     let mut sidecar = h.read(".Page/comments.md");
-    sidecar.push_str(&format!(
+    let _ = write!(
+        sidecar,
         "\n<!-- confed:new anchor=\"Фраза 2.\" occurrence=2 -->\nt\n\
          \n<!-- confed:new reply-to={root} -->\nОк.\n"
-    ));
+    );
     h.write(".Page/comments.md", &sidecar);
 
     let plan = h
@@ -4307,7 +4329,7 @@ async fn a_new_remote_page_has_its_future_path_in_status() {
     h.mock
         .seed_page("1002", "CH-200.7", Some("1001"), "<p>new</p>");
     h.engine
-        .fetch(&mut h.ws, &Default::default())
+        .fetch(&mut h.ws, &FetchOptions::default())
         .await
         .unwrap();
 
@@ -4326,7 +4348,7 @@ async fn an_unpulled_page_deleted_on_the_server_is_not_reported() {
     h.pull().await;
     h.mock.seed_page("1002", "Short-lived", None, "<p>s</p>");
     h.engine
-        .fetch(&mut h.ws, &Default::default())
+        .fetch(&mut h.ws, &FetchOptions::default())
         .await
         .unwrap();
     h.mock.delete_page_directly("1002");
@@ -4337,6 +4359,7 @@ async fn an_unpulled_page_deleted_on_the_server_is_not_reported() {
 /// A posted comment can be edited and deleted from confed; the sidecar and
 /// the mark layer follow.
 #[tokio::test]
+#[expect(clippy::too_many_lines, reason = "one scenario, told in order")]
 async fn comments_are_edited_and_deleted_on_the_server() {
     let mut h = Harness::new(Flavor::DataCenter);
     h.mock.seed_page("1001", "Onboarding", None, COMMENTED);
@@ -4398,7 +4421,11 @@ async fn comments_are_edited_and_deleted_on_the_server() {
         .unwrap();
     let replies = h.engine.delete_comment(&mut h.ws, &id.0).await.unwrap();
     assert_eq!(replies, vec![reply.id.0.clone()]);
-    assert!(h.ws.state().page_comments("1001").unwrap().is_empty());
+    assert!(
+        h.ws.state().page_comments("1001").unwrap().is_empty(),
+        "{:?}",
+        h.ws.state().page_comments("1001").unwrap()
+    );
     assert!(h.mock.calls().contains(&format!("delete_comment:{id}")));
     assert!(
         !h.read("Onboarding.md").contains("<!--c"),
@@ -4436,9 +4463,13 @@ async fn comments_are_edited_and_deleted_on_the_server() {
         "{body}"
     );
     assert_eq!(h.mock.page_version("1001"), Some(version + 1));
-    assert!(confed_core::sync::orphan_markers(&h.ws, "1001")
-        .unwrap()
-        .is_empty());
+    assert!(
+        confed_core::sync::orphan_markers(&h.ws, "1001")
+            .unwrap()
+            .is_empty(),
+        "{:?}",
+        confed_core::sync::orphan_markers(&h.ws, "1001").unwrap()
+    );
     assert_eq!(h.status("1001"), PageState::Unchanged);
 
     let err = h.engine.delete_comment(&mut h.ws, "999").await.unwrap_err();
@@ -4687,7 +4718,7 @@ async fn unsent_drafts_on_a_page_deleted_on_the_server() {
     );
     h.mock.delete_page_directly("1002");
     h.engine
-        .fetch(&mut h.ws, &Default::default())
+        .fetch(&mut h.ws, &FetchOptions::default())
         .await
         .unwrap();
 
@@ -5114,7 +5145,7 @@ async fn the_comment_check_covers_everything_since_the_last_one() {
     last_checked_minutes_ago(&h, 3 * 24 * 60);
     let outcome = h
         .engine
-        .fetch(&mut h.ws, &Default::default())
+        .fetch(&mut h.ws, &FetchOptions::default())
         .await
         .expect("fetch");
     assert_eq!(outcome.comments_refreshed, 1, "{outcome:?}");
@@ -5124,7 +5155,7 @@ async fn the_comment_check_covers_everything_since_the_last_one() {
     let reads = comment_reads(&h, "1001");
     let outcome = h
         .engine
-        .fetch(&mut h.ws, &Default::default())
+        .fetch(&mut h.ws, &FetchOptions::default())
         .await
         .expect("fetch");
     assert_eq!(outcome.comments_refreshed, 0, "{outcome:?}");
@@ -5215,7 +5246,7 @@ async fn too_many_comment_changes_to_list_means_reading_them_all() {
     let before = h.mock.comment_listings().len();
     let outcome = h
         .engine
-        .fetch(&mut h.ws, &Default::default())
+        .fetch(&mut h.ws, &FetchOptions::default())
         .await
         .expect("fetch");
     assert_eq!(outcome.comments_refreshed, 2, "{outcome:?}");
@@ -5285,7 +5316,7 @@ async fn force_and_reset_read_comments_whatever_the_page_version() {
         h.mock.age_comments(24 * 60);
         h.mock.delete_comment_directly(&only);
 
-        assert!(h.pull().await.is_empty());
+        assert!(h.pull().await.is_empty(), "{:?}", h.pull().await);
 
         let opts = PullOptions {
             force: !reset,
@@ -5306,7 +5337,11 @@ async fn force_and_reset_read_comments_whatever_the_page_version() {
             sidecar.contains("No comments yet"),
             "reset={reset}: {sidecar}"
         );
-        assert!(h.ws.state().page_comments("1001").unwrap().is_empty());
+        assert!(
+            h.ws.state().page_comments("1001").unwrap().is_empty(),
+            "{:?}",
+            h.ws.state().page_comments("1001").unwrap()
+        );
     }
 }
 
@@ -5414,7 +5449,7 @@ async fn a_failed_comment_listing_keeps_the_comments_already_here() {
     h.mock.edit_comment_directly(&id, "<p>After.</p>");
     let outcome = h
         .engine
-        .fetch(&mut h.ws, &Default::default())
+        .fetch(&mut h.ws, &FetchOptions::default())
         .await
         .expect("fetch");
     assert_eq!(
@@ -5438,7 +5473,7 @@ async fn a_failed_comment_listing_keeps_the_comments_already_here() {
     h.mock.age_comments(24 * 60);
     let outcome = h
         .engine
-        .fetch(&mut h.ws, &Default::default())
+        .fetch(&mut h.ws, &FetchOptions::default())
         .await
         .expect("fetch");
     assert_eq!(outcome.failed.len(), 1, "{outcome:?}");
@@ -5449,7 +5484,11 @@ async fn a_failed_comment_listing_keeps_the_comments_already_here() {
     assert!(outcome.warnings.is_empty(), "{outcome:?}");
     assert!(h.read(".Discussed/comments.md").contains("After."));
     assert!(h.read("Discussed.md").contains("Body, edited."));
-    assert!(h.ws.state().pending_fetches().unwrap().is_empty());
+    assert!(
+        h.ws.state().pending_fetches().unwrap().is_empty(),
+        "{:?}",
+        h.ws.state().pending_fetches().unwrap()
+    );
 }
 
 /// A read still owed for a page that has since been deleted is dropped, not
@@ -5465,7 +5504,7 @@ async fn nothing_stays_owed_for_a_page_that_is_gone() {
     h.mock.break_comment_listing("1001", true);
     let outcome = h
         .engine
-        .fetch(&mut h.ws, &Default::default())
+        .fetch(&mut h.ws, &FetchOptions::default())
         .await
         .expect("fetch");
     assert_eq!(outcome.failed.len(), 1, "the read is owed: {outcome:?}");
@@ -5473,12 +5512,16 @@ async fn nothing_stays_owed_for_a_page_that_is_gone() {
     h.mock.delete_page_directly("1001");
     let outcome = h
         .engine
-        .fetch(&mut h.ws, &Default::default())
+        .fetch(&mut h.ws, &FetchOptions::default())
         .await
         .expect("fetch");
     assert_eq!(outcome.deleted_on_remote, ["1001"]);
     assert!(outcome.failed.is_empty(), "{outcome:?}");
-    assert!(h.ws.state().pending_fetches().unwrap().is_empty());
+    assert!(
+        h.ws.state().pending_fetches().unwrap().is_empty(),
+        "{:?}",
+        h.ws.state().pending_fetches().unwrap()
+    );
 }
 
 /// A state rebuilt from the cache gets the cache's comments, and then asks the
@@ -5517,7 +5560,7 @@ async fn comments_restored_from_the_cache_are_brought_up_to_date() {
     let before = h.mock.comment_listings().len();
     let outcome = h
         .engine
-        .fetch(&mut h.ws, &Default::default())
+        .fetch(&mut h.ws, &FetchOptions::default())
         .await
         .expect("fetch");
     assert_eq!((outcome.fetched, outcome.from_cache), (0, 3), "{outcome:?}");
@@ -5542,7 +5585,7 @@ async fn comments_restored_from_the_cache_are_brought_up_to_date() {
     let before = h.mock.comment_listings().len();
     let outcome = h
         .engine
-        .fetch(&mut h.ws, &Default::default())
+        .fetch(&mut h.ws, &FetchOptions::default())
         .await
         .expect("fetch");
     assert_eq!(outcome.from_cache, 3, "{outcome:?}");
@@ -5599,7 +5642,7 @@ async fn a_queued_resolve_survives_a_pull() {
 
     let request = format!("<!-- confed:resolve id={id} -->");
     let mut sidecar = h.read(".Onboarding/comments.md");
-    sidecar.push_str(&format!("\n{request}\n"));
+    let _ = write!(sidecar, "\n{request}\n");
     h.write(".Onboarding/comments.md", &sidecar);
 
     let outcome = h.pull().await;
@@ -5696,7 +5739,11 @@ async fn reading_comments_does_not_cancel_a_body_still_owed() {
         "{}",
         h.read("Notes.md")
     );
-    assert!(h.ws.state().pending_fetches().unwrap().is_empty());
+    assert!(
+        h.ws.state().pending_fetches().unwrap().is_empty(),
+        "{:?}",
+        h.ws.state().pending_fetches().unwrap()
+    );
 }
 
 /// A new page whose body could not be fetched is not written as an empty
@@ -5762,7 +5809,7 @@ async fn a_page_that_comes_back_has_its_comments_read() {
 
     h.mock.delete_page_directly("1001");
     h.engine
-        .fetch(&mut h.ws, &Default::default())
+        .fetch(&mut h.ws, &FetchOptions::default())
         .await
         .expect("fetch");
     h.mock.edit_comment_directly(&id, "<p>After.</p>");
@@ -5771,7 +5818,7 @@ async fn a_page_that_comes_back_has_its_comments_read() {
 
     let outcome = h
         .engine
-        .fetch(&mut h.ws, &Default::default())
+        .fetch(&mut h.ws, &FetchOptions::default())
         .await
         .expect("fetch");
     assert_eq!(outcome.comments_changed, ["1001"], "{outcome:?}");
@@ -5796,12 +5843,12 @@ async fn attachments_are_cached_even_when_the_comments_could_not_be_read() {
 
     h.mock.break_comment_listing("1001", true);
     h.engine
-        .fetch(&mut h.ws, &Default::default())
+        .fetch(&mut h.ws, &FetchOptions::default())
         .await
         .expect("fetch");
     h.mock.break_comment_listing("1001", false);
     h.engine
-        .fetch(&mut h.ws, &Default::default())
+        .fetch(&mut h.ws, &FetchOptions::default())
         .await
         .expect("fetch");
     assert_eq!(h.ws.state().page_comments("1001").unwrap().len(), 1);
@@ -5820,7 +5867,7 @@ async fn attachments_are_cached_even_when_the_comments_could_not_be_read() {
         .unwrap();
     let outcome = h
         .engine
-        .fetch(&mut h.ws, &Default::default())
+        .fetch(&mut h.ws, &FetchOptions::default())
         .await
         .expect("fetch");
     assert_eq!(outcome.from_cache, 1, "{outcome:?}");
@@ -5896,7 +5943,11 @@ both_flavors!(
         h.mock
             .attach_directly("1002", "settled.txt", b"nobody touches this one");
         h.pull().await;
-        assert!(listed_files(&h, "Diagrams.md").is_empty());
+        assert!(
+            listed_files(&h, "Diagrams.md").is_empty(),
+            "{:?}",
+            listed_files(&h, "Diagrams.md")
+        );
 
         h.mock.age_attachments(24 * 60);
         h.mock
@@ -6001,7 +6052,7 @@ both_flavors!(
         h.mock.age_attachments(24 * 60);
         h.mock.delete_attachment_directly(&gone);
 
-        assert!(h.pull().await.is_empty());
+        assert!(h.pull().await.is_empty(), "{:?}", h.pull().await);
         assert!(h.path(".Diagrams/old.png").exists());
 
         h.mock.break_attachment_search(true);
@@ -6044,11 +6095,14 @@ both_flavors!(
             settled.is_empty() && settled.warnings.is_empty(),
             "{settled:?}"
         );
-        assert!(h
-            .engine
-            .plan_push(&h.ws, &push_attachments())
-            .unwrap()
-            .is_empty());
+        assert!(
+            h.engine
+                .plan_push(&h.ws, &push_attachments())
+                .unwrap()
+                .is_empty(),
+            "{:?}",
+            h.engine.plan_push(&h.ws, &push_attachments()).unwrap()
+        );
     }
 );
 
@@ -6114,11 +6168,14 @@ async fn a_new_version_of_an_attachment_replaces_the_local_copy() {
     );
     let record = &h.ws.state().page_attachments("1001").unwrap()[0];
     assert_eq!((record.version, record.downloaded), (2, true));
-    assert!(h
-        .engine
-        .plan_push(&h.ws, &push_attachments())
-        .unwrap()
-        .is_empty());
+    assert!(
+        h.engine
+            .plan_push(&h.ws, &push_attachments())
+            .unwrap()
+            .is_empty(),
+        "{:?}",
+        h.engine.plan_push(&h.ws, &push_attachments()).unwrap()
+    );
 }
 
 /// An edit to the page does not bring its unchanged attachments down again.
@@ -6277,7 +6334,7 @@ async fn a_failed_attachment_listing_keeps_the_attachments_already_here() {
     h.mock.attach_directly("1001", "second.png", b"more bytes");
     let outcome = h
         .engine
-        .fetch(&mut h.ws, &Default::default())
+        .fetch(&mut h.ws, &FetchOptions::default())
         .await
         .expect("fetch");
     assert_eq!(
@@ -6292,7 +6349,11 @@ async fn a_failed_attachment_listing_keeps_the_attachments_already_here() {
         "{outcome:?}"
     );
     assert_eq!(h.ws.state().page_attachments("1001").unwrap().len(), 1);
-    assert!(h.ws.state().removed_attachments("1001").unwrap().is_empty());
+    assert!(
+        h.ws.state().removed_attachments("1001").unwrap().is_empty(),
+        "{:?}",
+        h.ws.state().removed_attachments("1001").unwrap()
+    );
 
     let outcome = h.pull().await;
     assert_eq!(outcome.warnings.len(), 1, "{outcome:?}");
@@ -6322,7 +6383,11 @@ async fn a_failed_attachment_listing_keeps_the_attachments_already_here() {
         std::fs::read(h.path(".Diagrams/second.png")).unwrap(),
         b"more bytes"
     );
-    assert!(h.ws.state().pending_fetches().unwrap().is_empty());
+    assert!(
+        h.ws.state().pending_fetches().unwrap().is_empty(),
+        "{:?}",
+        h.ws.state().pending_fetches().unwrap()
+    );
 }
 
 /// A file that will not download is a warning, not the end of the pull, and
@@ -6345,11 +6410,14 @@ async fn a_failed_download_is_reported_and_retried() {
     assert_eq!(outcome.warnings.len(), 1, "{outcome:?}");
     assert!(outcome.warnings[0].contains(".Diagrams/big.bin: could not be downloaded"));
     assert!(h.path(".Diagrams/small.txt").exists());
-    assert!(h
-        .engine
-        .plan_push(&h.ws, &push_attachments())
-        .unwrap()
-        .is_empty());
+    assert!(
+        h.engine
+            .plan_push(&h.ws, &push_attachments())
+            .unwrap()
+            .is_empty(),
+        "{:?}",
+        h.engine.plan_push(&h.ws, &push_attachments()).unwrap()
+    );
 
     h.mock.break_download("big.bin", false);
     h.mock.age_attachments(24 * 60);
@@ -6527,11 +6595,14 @@ async fn a_push_does_not_upload_back_what_the_server_deleted() {
         .expect("pull");
     assert_eq!(outcome.attachments_removed, 1, "{outcome:?}");
     assert!(!h.path(".Diagrams/old.png").exists());
-    assert!(h
-        .engine
-        .plan_push(&h.ws, &push_attachments())
-        .unwrap()
-        .is_empty());
+    assert!(
+        h.engine
+            .plan_push(&h.ws, &push_attachments())
+            .unwrap()
+            .is_empty(),
+        "{:?}",
+        h.engine.plan_push(&h.ws, &push_attachments()).unwrap()
+    );
 }
 
 /// An attachment a fetch has listed and no pull has downloaded is missing
@@ -6545,7 +6616,7 @@ async fn an_attachment_not_downloaded_yet_is_not_deleted_by_a_push() {
     h.mock
         .attach_directly("1001", "theirs.pdf", b"a colleague's file");
     h.engine
-        .fetch(&mut h.ws, &Default::default())
+        .fetch(&mut h.ws, &FetchOptions::default())
         .await
         .expect("fetch");
     assert_eq!(h.ws.state().page_attachments("1001").unwrap().len(), 1);
@@ -6863,7 +6934,7 @@ async fn attachments_restored_from_the_cache_are_brought_up_to_date() {
     let before = h.mock.attachment_listings().len();
     let outcome = h
         .engine
-        .fetch(&mut h.ws, &Default::default())
+        .fetch(&mut h.ws, &FetchOptions::default())
         .await
         .expect("fetch");
     assert_eq!((outcome.fetched, outcome.from_cache), (0, 3), "{outcome:?}");
@@ -6886,7 +6957,7 @@ async fn attachments_restored_from_the_cache_are_brought_up_to_date() {
     let before = h.mock.attachment_listings().len();
     let outcome = h
         .engine
-        .fetch(&mut h.ws, &Default::default())
+        .fetch(&mut h.ws, &FetchOptions::default())
         .await
         .expect("fetch");
     assert_eq!(outcome.from_cache, 3, "{outcome:?}");
@@ -6925,11 +6996,14 @@ async fn a_renamed_page_keeps_its_attachments_and_loses_the_deleted_ones() {
     );
     assert!(!h.path(".Before").exists());
     assert_eq!(listed_files(&h, "After.md"), ["kept.png"]);
-    assert!(h
-        .engine
-        .plan_push(&h.ws, &push_attachments())
-        .unwrap()
-        .is_empty());
+    assert!(
+        h.engine
+            .plan_push(&h.ws, &push_attachments())
+            .unwrap()
+            .is_empty(),
+        "{:?}",
+        h.engine.plan_push(&h.ws, &push_attachments()).unwrap()
+    );
 }
 
 /// When two pages swap titles neither sidecar can simply follow its page. The
@@ -6980,7 +7054,7 @@ async fn a_file_deleted_before_it_was_downloaded_is_let_go() {
         .mock
         .attach_directly("1001", "brief.pdf", b"here and gone");
     h.engine
-        .fetch(&mut h.ws, &Default::default())
+        .fetch(&mut h.ws, &FetchOptions::default())
         .await
         .expect("fetch");
     assert_eq!(h.ws.state().page_attachments("1001").unwrap().len(), 1);
@@ -6995,8 +7069,16 @@ async fn a_file_deleted_before_it_was_downloaded_is_let_go() {
         outcome.is_empty() && outcome.warnings.is_empty(),
         "{outcome:?}"
     );
-    assert!(h.ws.state().page_attachments("1001").unwrap().is_empty());
-    assert!(listed_files(&h, "Diagrams.md").is_empty());
+    assert!(
+        h.ws.state().page_attachments("1001").unwrap().is_empty(),
+        "{:?}",
+        h.ws.state().page_attachments("1001").unwrap()
+    );
+    assert!(
+        listed_files(&h, "Diagrams.md").is_empty(),
+        "{:?}",
+        listed_files(&h, "Diagrams.md")
+    );
 
     let reads = attachment_reads(&h, "1001");
     pull_with(&mut h, offline).await;
@@ -7035,7 +7117,11 @@ async fn a_file_that_only_shares_a_deleted_attachments_name_is_left_alone() {
         std::fs::read(h.path(".Diagrams/chart.png")).unwrap(),
         b"mine, never pushed"
     );
-    assert!(h.ws.state().removed_attachments("1001").unwrap().is_empty());
+    assert!(
+        h.ws.state().removed_attachments("1001").unwrap().is_empty(),
+        "{:?}",
+        h.ws.state().removed_attachments("1001").unwrap()
+    );
 }
 
 /// An attachment's name becomes a path in the sidecar. One that would leave
@@ -7122,12 +7208,18 @@ async fn a_page_taking_over_anothers_title_keeps_its_own_attachments() {
         std::fs::read(h.path(".Gamma/image.png")).unwrap(),
         b"of the second page"
     );
-    assert!(h
-        .engine
-        .plan_push(&h.ws, &push_attachments())
-        .unwrap()
-        .attachment_ops
-        .is_empty());
+    assert!(
+        h.engine
+            .plan_push(&h.ws, &push_attachments())
+            .unwrap()
+            .attachment_ops
+            .is_empty(),
+        "{:?}",
+        h.engine
+            .plan_push(&h.ws, &push_attachments())
+            .unwrap()
+            .attachment_ops
+    );
 }
 
 /// A pull that fails part-way must leave every page it did write whole. A
@@ -7228,8 +7320,16 @@ async fn an_unstorable_name_from_an_older_workspace_is_dropped_without_removing_
     assert_eq!(forced.attachments_removed, 0, "{forced:?}");
     assert!(h.read(".Diagrams/comments.md").contains("A comment."));
     assert!(h.read("Other.md").contains("Another page."));
-    assert!(h.ws.state().page_attachments("1001").unwrap().is_empty());
-    assert!(h.ws.state().removed_attachments("1001").unwrap().is_empty());
+    assert!(
+        h.ws.state().page_attachments("1001").unwrap().is_empty(),
+        "{:?}",
+        h.ws.state().page_attachments("1001").unwrap()
+    );
+    assert!(
+        h.ws.state().removed_attachments("1001").unwrap().is_empty(),
+        "{:?}",
+        h.ws.state().removed_attachments("1001").unwrap()
+    );
 }
 
 /// A dot-named attachment is a file like any other: once pulled, it is there,
@@ -7243,11 +7343,14 @@ async fn a_dot_named_attachment_is_pulled_and_not_taken_for_removed() {
     let outcome = h.pull().await;
     assert_eq!(outcome.attachments_downloaded, 1, "{outcome:?}");
     assert!(h.path(".Diagrams/.editorconfig").exists());
-    assert!(h
-        .engine
-        .plan_push(&h.ws, &push_attachments())
-        .unwrap()
-        .is_empty());
+    assert!(
+        h.engine
+            .plan_push(&h.ws, &push_attachments())
+            .unwrap()
+            .is_empty(),
+        "{:?}",
+        h.engine.plan_push(&h.ws, &push_attachments()).unwrap()
+    );
 }
 
 both_flavors!(
@@ -7402,7 +7505,11 @@ both_flavors!(
         h.mock.lose_comment_answers(false);
 
         let outcome = h.push().await;
-        assert!(h.push().await.comments_added.is_empty());
+        assert!(
+            h.push().await.comments_added.is_empty(),
+            "{:?}",
+            h.push().await.comments_added
+        );
         use confed_api::ConfluenceClient;
         let posted = h
             .mock
@@ -7466,7 +7573,7 @@ both_flavors!(
             .filter(|n| n.ends_with(".md"))
             .collect();
         assert_eq!(files.len(), 2, "one file per page: {files:?}");
-        assert!(h.pull().await.is_empty());
+        assert!(h.pull().await.is_empty(), "{:?}", h.pull().await);
     }
 );
 
@@ -8169,7 +8276,7 @@ both_flavors!(
         h.pull().await;
         h.ws.state().delete_page("1001").unwrap();
         h.engine
-            .fetch(&mut h.ws, &Default::default())
+            .fetch(&mut h.ws, &FetchOptions::default())
             .await
             .unwrap();
         let scan = confed_core::worktree::scan(&h.ws).unwrap();

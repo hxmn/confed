@@ -8,7 +8,12 @@ use confed_core::sync::path_matches;
 use serde_json::json;
 use std::fmt::Write;
 
-pub async fn run(ctx: &mut Context, args: &ExportArgs) -> Result<Output> {
+/// Run `confed export`.
+///
+/// # Errors
+///
+/// Returns an error when a page cannot be read, or the output folder cannot be written.
+pub fn run(ctx: &mut Context, args: &ExportArgs) -> Result<Output> {
     let ws = ctx.workspace()?;
     let pages = ws.state().all_pages()?;
     let out_dir = ctx.cwd.join(&args.out);
@@ -19,7 +24,7 @@ pub async fn run(ctx: &mut Context, args: &ExportArgs) -> Result<Output> {
     let scope = ctx.workspace_paths(&args.paths);
     let unmatched = confed_core::sync::unmatched_scope(
         &scope,
-        pages
+        &pages
             .iter()
             .map(|p| (p.page_id.as_str(), p.local_path.as_str())),
     );
@@ -35,13 +40,12 @@ pub async fn run(ctx: &mut Context, args: &ExportArgs) -> Result<Output> {
             continue;
         }
 
-        let (extension, content) = match args.format.as_str() {
-            "storage" => ("xml", page.storage_body.clone()),
-            _ => {
-                let opts = confed_core::sync::page_convert_options(ws, &page.local_path)?;
-                let markdown = confed_converter::storage_to_markdown(&page.storage_body, &opts)?;
-                ("html", standalone_html(&page.title, &markdown.markdown))
-            }
+        let (extension, content) = if args.format.as_str() == "storage" {
+            ("xml", page.storage_body.clone())
+        } else {
+            let opts = confed_core::sync::page_convert_options(ws, &page.local_path)?;
+            let markdown = confed_converter::storage_to_markdown(&page.storage_body, &opts)?;
+            ("html", standalone_html(&page.title, &markdown.markdown))
         };
 
         let relative = page
@@ -150,7 +154,11 @@ mod tests {
     #[test]
     fn code_is_exported_as_text_never_as_markup() {
         let storage = r#"<ac:structured-macro ac:name="code"><ac:plain-text-body><![CDATA[if a > b { run("<img src=x>") }]]></ac:plain-text-body></ac:structured-macro>"#;
-        let md = confed_converter::storage_to_markdown(storage, &Default::default()).unwrap();
+        let md = confed_converter::storage_to_markdown(
+            storage,
+            &confed_converter::ConvertOptions::default(),
+        )
+        .unwrap();
         let html = standalone_html("Code", &md.markdown);
         assert!(html.contains("<pre>"), "{html}");
         assert!(

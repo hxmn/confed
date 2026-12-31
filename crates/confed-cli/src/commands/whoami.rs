@@ -6,6 +6,11 @@ use confed_core::error::Result;
 use serde_json::json;
 use std::fmt::Write;
 
+/// Run `confed whoami`.
+///
+/// # Errors
+///
+/// Returns an error when the server cannot be reached, or it refuses the credential.
 pub async fn run(ctx: &mut Context, args: &crate::cli::WhoamiArgs) -> Result<Output> {
     let client = ctx.build_client()?;
     let user = client.whoami().await?;

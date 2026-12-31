@@ -21,7 +21,12 @@ use confed_api::client::ConfluenceClient;
 use confed_api::error::{ApiError, ApiResult};
 use confed_api::http::{Auth, Http};
 use confed_api::paginate::{collect_offset, OffsetPage};
-use confed_api::types::*;
+use confed_api::types::{
+    Attachment, AttachmentId, BodyFormat, Capabilities, Comment, CommentActivity, CommentId,
+    CommentKind, ContentActivity, Flavor, Group, InlineAnchor, MovePosition, NewPage, NewSpace,
+    NewUser, Page, PageId, PageSummary, PageUpdate, PageVersion, Position, Probe, SearchResult,
+    Space, SpaceId, SpaceOperation, SpacePermission, Subject, User, UserReference, UserUpdate,
+};
 use confed_api::wire::{resolve_under_base, v1};
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde_json::json;
@@ -46,6 +51,7 @@ pub const TESTED_MAJORS: &[u32] = &[9];
 /// DOM positions confed cannot reproduce; the server accepts an empty list.
 const SERIALIZED_HIGHLIGHTS: &str = "[]";
 
+/// The Confluence Data Center client.
 pub struct DcClient {
     http: Http,
     base_url: String,
@@ -56,6 +62,10 @@ pub struct DcClient {
 
 impl DcClient {
     /// `base_url` is the Confluence context root, e.g. `https://wiki.corp/confluence`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the client cannot be built, or `base_url` is not valid.
     pub fn new(base_url: &str, auth: Auth, concurrency: usize) -> ApiResult<Self> {
         let mut caps = Capabilities::data_center();
         if concurrency > 0 {
@@ -69,10 +79,13 @@ impl DcClient {
         })
     }
 
+    /// The HTTP client requests go through.
     pub fn http(&self) -> &Http {
         &self.http
     }
 
+    /// The same client with another HTTP client.
+    #[must_use]
     pub fn with_http(mut self, http: Http) -> Self {
         self.http = http;
         self
@@ -283,8 +296,9 @@ impl DcClient {
     /// Before the first call to the private API: warn when this server's major
     /// is one the API was not captured on.
     async fn check_inline_api(&self) {
-        let version = self.cached_version().await;
         static WARNED: std::sync::Once = std::sync::Once::new();
+
+        let version = self.cached_version().await;
         let major = version
             .as_deref()
             .and_then(|v| v.split('.').next()?.parse::<u32>().ok());
@@ -616,7 +630,7 @@ impl ConfluenceClient for DcClient {
         page.results
             .into_iter()
             .next()
-            .map(|s| s.into_domain())
+            .map(confed_api::wire::v1::Space::into_domain)
             .ok_or_else(|| ApiError::NotFound(format!("space {key}")))
     }
 
@@ -629,7 +643,10 @@ impl ConfluenceClient for DcClient {
             limit,
         )
         .await?;
-        Ok(raw.into_iter().map(|s| s.into_domain()).collect())
+        Ok(raw
+            .into_iter()
+            .map(confed_api::wire::v1::Space::into_domain)
+            .collect())
     }
 
     async fn list_archived_spaces(&self) -> ApiResult<Vec<Space>> {
@@ -644,7 +661,10 @@ impl ConfluenceClient for DcClient {
             None,
         )
         .await?;
-        let mut spaces: Vec<Space> = raw.into_iter().map(|s| s.into_domain()).collect();
+        let mut spaces: Vec<Space> = raw
+            .into_iter()
+            .map(confed_api::wire::v1::Space::into_domain)
+            .collect();
         for space in &mut spaces {
             space.status.get_or_insert_with(|| "archived".to_string());
         }
@@ -758,7 +778,7 @@ impl ConfluenceClient for DcClient {
         let mut page = updated.into_page("");
         if page.body_storage.is_empty() {
             if let Some(body) = &update.body_storage {
-                page.body_storage = body.clone();
+                page.body_storage.clone_from(body);
             }
         }
         Ok(page)
@@ -816,7 +836,7 @@ impl ConfluenceClient for DcClient {
     }
 
     async fn probe_move(&self, page: &PageId) -> ApiResult<Probe> {
-        match v1::probe_move(&self.http).await? {
+        match v1::probe_move(&self.http).await {
             Probe::Unavailable => self.probe_web_action(page).await,
             other => Ok(other),
         }
@@ -1018,7 +1038,7 @@ impl ConfluenceClient for DcClient {
         }
         if let Some(a) = comment.anchor.as_mut() {
             if a.text.is_empty() {
-                a.text = anchor.text.clone();
+                a.text.clone_from(&anchor.text);
             }
             a.match_index = anchor.match_index;
             a.match_count = anchor.match_count;
@@ -1036,8 +1056,7 @@ impl ConfluenceClient for DcClient {
         let parent_id: serde_json::Value = parent
             .as_str()
             .parse::<u64>()
-            .map(Into::into)
-            .unwrap_or_else(|_| parent.as_str().into());
+            .map_or_else(|_| parent.as_str().into(), Into::into);
         let has_links = body.contains("<ac:link");
         let posted_body = if has_links {
             without_ac_links(body)
@@ -1085,8 +1104,7 @@ impl ConfluenceClient for DcClient {
         let numeric: serde_json::Value = id
             .as_str()
             .parse::<u64>()
-            .map(Into::into)
-            .unwrap_or_else(|_| id.as_str().into());
+            .map_or_else(|_| id.as_str().into(), Into::into);
         let payload = json!({
             "id": numeric,
             "originalSelection": anchor.text,
@@ -1135,7 +1153,7 @@ impl ConfluenceClient for DcClient {
             .container
             .as_ref()
             .and_then(|c| c.id.as_ref())
-            .map(|i| i.as_string());
+            .map(confed_api::wire::Id::as_string);
         let version = current.summary("").version;
         let mut payload = json!({
             "id": id.as_str(),
@@ -1183,9 +1201,7 @@ impl ConfluenceClient for DcClient {
             .into_iter()
             .filter_map(|r| {
                 r.into_domain(|u| {
-                    resolve_under_base(&base, u)
-                        .map(String::from)
-                        .unwrap_or_else(|_| u.to_string())
+                    resolve_under_base(&base, u).map_or_else(|_| u.to_string(), String::from)
                 })
             })
             .collect())
@@ -1208,8 +1224,13 @@ impl ConfluenceClient for DcClient {
             )
             .await;
             match listed {
-                Ok(raw) => return Ok(raw.into_iter().map(|v| v.into_domain()).collect()),
-                Err(ApiError::NotFound(_)) => continue,
+                Ok(raw) => {
+                    return Ok(raw
+                        .into_iter()
+                        .map(confed_api::wire::v1::Version::into_domain)
+                        .collect())
+                }
+                Err(ApiError::NotFound(_)) => {}
                 Err(e) => return Err(e),
             }
         }

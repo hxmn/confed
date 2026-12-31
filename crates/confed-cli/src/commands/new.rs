@@ -9,6 +9,12 @@ use confed_core::slug::slugify;
 use confed_core::sync::write_atomic;
 use serde_json::json;
 
+/// Run `confed new`.
+///
+/// # Errors
+///
+/// Returns an error when the path is taken, the template cannot be read, or the file
+/// cannot be written.
 pub fn run(ctx: &mut Context, args: &NewArgs) -> Result<Output> {
     let (path, file) = scaffold(ctx, args)?;
     let ws = ctx.workspace()?;
@@ -39,6 +45,11 @@ pub fn run(ctx: &mut Context, args: &NewArgs) -> Result<Output> {
     ))
 }
 
+/// Run `confed new --push`: create the page here, then on the server.
+///
+/// # Errors
+///
+/// Returns an error when the page cannot be created here or on the server.
 pub async fn run_and_push(ctx: &mut Context, args: &NewArgs) -> Result<Output> {
     let created = run(ctx, args)?;
     if !args.push {
@@ -122,7 +133,7 @@ fn scaffold(ctx: &Context, args: &NewArgs) -> Result<(String, MarkdownFile)> {
                 parent_id,
                 // A missing `confed:` block marks the page as new (ADR-0013#d52)
                 managed: None,
-                extra: Default::default(),
+                ..Frontmatter::default()
             },
             body,
         ),

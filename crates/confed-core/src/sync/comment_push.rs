@@ -1,11 +1,23 @@
 //! Comment work in a push: drafts posted, replies, resolves and edits, and
 //! the selection an inline comment is anchored to.
 
-use super::*;
+use super::{
+    comment_convert_options, comments, comparable_markdown, deleted_page_message, draft_anchor,
+    draft_span, hash_str, mark_preview, marks, marks_mode, page_convert_options, paths,
+    refuse_unpushed_block, render_key, rewrite_body, sync_marks, validate_drafts, worktree,
+    write_atomic, BodyFormat, Comment, CommentKind, CommentRecord, CommentWork, ConfedError,
+    FailedPage, Mark, MarkId, MarkdownFile, Page, PageId, PageRecord, PageUpdate, Path, PushKind,
+    PushOptions, PushPlan, Result, StoragePreview, SyncEngine, Workspace,
+};
 
 /// Inline-comment markers in a page's base copy that no comment confed knows
 /// claims, as `(ref, text)` — usually left by deleted comments, which Data
 /// Center does not unwrap.
+///
+/// # Errors
+///
+/// Returns an error when the state database cannot be read, or the page is not well-
+/// formed.
 pub fn orphan_markers(ws: &Workspace, page_id: &str) -> Result<Vec<(String, String)>> {
     let Some(page) = ws.state().get_page(page_id)? else {
         return Ok(Vec::new());
@@ -88,7 +100,7 @@ pub fn pending_comment_work(ws: &Workspace, page_path: &str) -> usize {
             .join(comments::COMMENTS_FILENAME),
     )
     .ok()
-    .and_then(|t| comments::parse(&t).ok())
+    .map(|t| comments::parse(&t))
     .map_or(0, |s| s.drafts().count() + s.resolve_requests.len());
     body + sidecar
 }
@@ -103,7 +115,7 @@ pub(super) fn sidecar_is_current(ws: &Workspace, page_id: &str, page_path: &str)
             .join(comments::COMMENTS_FILENAME),
     )
     .ok()
-    .and_then(|text| comments::parse(&text).ok())
+    .map(|text| comments::parse(&text))
     .unwrap_or_default();
     Ok(comments::is_current(&existing, &records))
 }
@@ -136,6 +148,10 @@ pub(super) fn server_occurrences(storage: &str, text: &str, fold: bool) -> usize
 ///
 /// `local` is the page file's body: text that is in the file but not on the
 /// server is an unpushed edit, which is the user's to push, not a typo.
+///
+/// # Errors
+///
+/// Returns an error when the text is not on the page, or occurs more than once.
 pub fn server_selection(
     storage: &str,
     text: &str,
@@ -181,6 +197,7 @@ pub(super) fn selection_on(
 
 /// The exit a selection problem deserves: 6 for text that is not there, 2 for
 /// a request that has to say more.
+#[must_use]
 pub fn selection_error(
     e: confed_converter::selection::SelectionError,
     text: &str,
@@ -249,7 +266,6 @@ impl SyncEngine {
 
     /// Give a posted body draft its comment's id in the file.
     fn name_draft(
-        &self,
         ws: &Workspace,
         abs: &Path,
         content: &str,
@@ -293,6 +309,10 @@ impl SyncEngine {
 
     /// Post one page's comment drafts and resolve requests, rewriting its
     /// sidecar after each so a failure part-way posts nothing twice.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one step after another for each draft"
+    )]
     async fn push_page_comments(
         &self,
         ws: &mut Workspace,
@@ -302,7 +322,11 @@ impl SyncEngine {
         sidecar: &mut comments::Sidecar,
         work: &mut CommentWork,
     ) -> Result<()> {
-        while let Some(index) = sidecar.comments.iter().position(|c| c.is_draft()) {
+        while let Some(index) = sidecar
+            .comments
+            .iter()
+            .position(super::super::comments::SidecarComment::is_draft)
+        {
             let draft = sidecar.comments[index].clone();
             let storage = confed_converter::markdown_to_storage(
                 &draft.body,
@@ -330,7 +354,7 @@ impl SyncEngine {
                         work.added.push(found.id.0);
                     }
                     sidecar.comments.remove(index);
-                    self.rewrite_sidecar(ws, record, path, sidecar)?;
+                    Self::rewrite_sidecar(ws, record, path, sidecar)?;
                     ws.state().delete_meta(&journal)?;
                     continue;
                 }
@@ -395,7 +419,7 @@ impl SyncEngine {
             // Removed at once, so a later failure cannot post it twice (ADR-0013#d195)
             ws.state().delete_meta(&journal)?;
             sidecar.comments.remove(index);
-            self.rewrite_sidecar(ws, record, path, sidecar)?;
+            Self::rewrite_sidecar(ws, record, path, sidecar)?;
         }
 
         while let Some(id) = sidecar.resolve_requests.first().cloned() {
@@ -419,12 +443,13 @@ impl SyncEngine {
             }
             work.resolved.push(id.clone());
             sidecar.resolve_requests.remove(0);
-            self.rewrite_sidecar(ws, record, path, sidecar)?;
+            Self::rewrite_sidecar(ws, record, path, sidecar)?;
         }
         sync_marks(ws, &record.page_id, &record.local_path)?;
         Ok(())
     }
 
+    #[expect(clippy::too_many_lines, reason = "one pass over the pages")]
     pub(super) async fn push_comments(
         &self,
         ws: &mut Workspace,
@@ -441,7 +466,7 @@ impl SyncEngine {
             let Ok(text) = std::fs::read_to_string(&path) else {
                 continue;
             };
-            let mut sidecar = comments::parse(&text)?;
+            let mut sidecar = comments::parse(&text);
             if sidecar.drafts().next().is_none() && sidecar.resolve_requests.is_empty() {
                 continue;
             }
@@ -478,7 +503,7 @@ impl SyncEngine {
                     .join(comments::COMMENTS_FILENAME),
             )
             .ok()
-            .and_then(|t| comments::parse(&t).ok());
+            .map(|t| comments::parse(&t));
             let has_work = local.file.drafts().next().is_some()
                 || sidecar
                     .is_some_and(|s| s.drafts().next().is_some() || !s.resolve_requests.is_empty());
@@ -599,8 +624,11 @@ impl SyncEngine {
                     .join(comments::COMMENTS_FILENAME),
             )
             .ok()
-            .and_then(|t| comments::parse(&t).ok());
-            for draft in sidecar.iter().flat_map(|s| s.drafts()) {
+            .map(|t| comments::parse(&t));
+            for draft in sidecar
+                .iter()
+                .flat_map(super::super::comments::Sidecar::drafts)
+            {
                 let what = match (&draft.anchor, &draft.reply_to) {
                     (Some(a), _) => format!("inline comment on \"{}\"", a.text),
                     (_, Some(parent)) => format!("reply to {parent}"),
@@ -646,6 +674,10 @@ impl SyncEngine {
     }
 
     /// Replace a posted comment's body on the server, then here.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the comment is not known, or the server refuses.
     pub async fn edit_comment(
         &self,
         ws: &mut Workspace,
@@ -667,13 +699,17 @@ impl SyncEngine {
         record.body_storage = Some(storage);
         record.body_markdown = body_markdown.trim().to_string();
         ws.state().upsert_comment(&record)?;
-        self.refresh_comment_files(ws, &page)
+        Self::refresh_comment_files(ws, &page)
     }
 
     /// Delete a posted comment, with its replies, on the server, then here.
     /// An inline comment's marker may stay in the page on Data Center; `comment
     /// list` reports such markers as `orphan_markers`.
     /// Returns the ids of the replies that went with it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the comment is not known, or the server refuses.
     pub async fn delete_comment(
         &self,
         ws: &mut Workspace,
@@ -701,25 +737,21 @@ impl SyncEngine {
         for id in &gone {
             ws.state().delete_comment(id)?;
         }
-        self.refresh_comment_files(ws, &page)?;
+        Self::refresh_comment_files(ws, &page)?;
         Ok(replies)
     }
 
     /// Rewrite a page's sidecar and mark layer from the database, keeping
     /// unpushed drafts.
-    pub(super) fn refresh_comment_files(
-        &self,
-        ws: &mut Workspace,
-        page: &PageRecord,
-    ) -> Result<()> {
+    pub(super) fn refresh_comment_files(ws: &mut Workspace, page: &PageRecord) -> Result<()> {
         let path = ws
             .absolute(&paths::sidecar_for(&page.local_path))
             .join(comments::COMMENTS_FILENAME);
         let sidecar = std::fs::read_to_string(&path)
             .ok()
-            .and_then(|t| comments::parse(&t).ok())
+            .map(|t| comments::parse(&t))
             .unwrap_or_default();
-        self.rewrite_sidecar(ws, page, &path, &sidecar)?;
+        Self::rewrite_sidecar(ws, page, &path, &sidecar)?;
         sync_marks(ws, &page.page_id, &page.local_path)
     }
 
@@ -737,7 +769,6 @@ impl SyncEngine {
     /// Write the sidecar back from the database plus the drafts and resolve
     /// requests still waiting.
     pub(super) fn rewrite_sidecar(
-        &self,
         ws: &Workspace,
         record: &PageRecord,
         path: &Path,
@@ -758,6 +789,10 @@ impl SyncEngine {
     /// Post every `new` mark in a page file as an inline comment, rewriting
     /// each mark with its id as soon as it is posted so a failure part-way is
     /// safe to retry.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one step after another for each draft"
+    )]
     pub(super) async fn push_body_drafts(
         &self,
         ws: &mut Workspace,
@@ -819,7 +854,7 @@ impl SyncEngine {
             if let Some(found) = lost {
                 let new_record = self.named_record(ws, &record.page_id, &found).await?;
                 ws.state().upsert_comment(&new_record)?;
-                self.name_draft(ws, &abs, &content, &mut file, &draft, &new_record)?;
+                Self::name_draft(ws, &abs, &content, &mut file, &draft, &new_record)?;
                 ws.state().delete_meta(&journal)?;
                 added.push(found.id.0.clone());
                 self.adopt_comment_version(ws, &record.page_id, &found)
@@ -882,7 +917,7 @@ impl SyncEngine {
             };
             let new_record = self.named_record(ws, &record.page_id, &posted).await?;
             ws.state().upsert_comment(&new_record)?;
-            self.name_draft(ws, &abs, &content, &mut file, &draft, &new_record)?;
+            Self::name_draft(ws, &abs, &content, &mut file, &draft, &new_record)?;
             ws.state().delete_meta(&journal)?;
             added.push(posted.id.0.clone());
             self.adopt_comment_version(ws, &record.page_id, &posted)
@@ -897,6 +932,11 @@ impl SyncEngine {
     ///
     /// The page must be as the server has it: a newer version on the server
     /// is pulled first, so nobody's edit is overwritten.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the page cannot be read, or the server refuses the new
+    /// version.
     pub async fn prune_markers(
         &self,
         ws: &mut Workspace,
@@ -956,7 +996,7 @@ impl SyncEngine {
                 },
             )
             .await?;
-        self.adopt_body(ws, &base, &updated).await?;
+        Self::adopt_body(ws, &base, &updated)?;
         Ok(orphans)
     }
 
@@ -1006,7 +1046,7 @@ impl SyncEngine {
             }
         }
 
-        self.adopt_body(ws, &base, &page).await
+        Self::adopt_body(ws, &base, &page)
     }
 
     /// Take into the base the inline-comment markers somebody else added on
@@ -1061,7 +1101,7 @@ impl SyncEngine {
         let opts = page_convert_options(ws, &path)?;
         let converted = confed_converter::storage_to_markdown(&page.body_storage, &opts)?;
         let mut updated = base.clone();
-        updated.storage_body = page.body_storage.clone();
+        updated.storage_body.clone_from(&page.body_storage);
         updated.storage_hash = hash_str(&page.body_storage);
         updated.block_map = serde_json::to_string(&converted.block_map).ok();
         ws.state().upsert_page(&updated)?;
@@ -1080,19 +1120,19 @@ impl SyncEngine {
             page = %page_id, markers = added.len(),
             "took in inline-comment markers added on the server without a new version"
         );
-        self.write_storage_copy(ws, &path, &page.body_storage)?;
+        Self::write_storage_copy(ws, &path, &page.body_storage)?;
         Ok(true)
     }
 
     /// Make `page`, as the server now has it, the base of `base`'s page —
     /// re-rendering the file when it carries no local edits.
-    async fn adopt_body(&self, ws: &mut Workspace, base: &PageRecord, page: &Page) -> Result<()> {
+    fn adopt_body(ws: &mut Workspace, base: &PageRecord, page: &Page) -> Result<()> {
         let page_id = base.page_id.as_str();
         let path = base.local_path.clone();
         let opts = page_convert_options(ws, &path)?;
         let converted = confed_converter::storage_to_markdown(&page.body_storage, &opts)?;
         let mut updated = base.clone();
-        updated.storage_body = page.body_storage.clone();
+        updated.storage_body.clone_from(&page.body_storage);
         updated.storage_hash = hash_str(&page.body_storage);
         updated.version = page.summary.version;
         updated.updated_at = page.summary.updated_at.clone().or(updated.updated_at);
@@ -1125,6 +1165,6 @@ impl SyncEngine {
         if let Ok(cache) = ws.page_store() {
             cache.put_body(page_id, page.summary.version, &page.body_storage)?;
         }
-        self.write_storage_copy(ws, &path, &page.body_storage)
+        Self::write_storage_copy(ws, &path, &page.body_storage)
     }
 }

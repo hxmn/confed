@@ -163,7 +163,11 @@ async fn an_unknown_operation_is_refused_before_anything_is_sent() {
         stderr.contains("space:read"),
         "the hint lists the valid operations: {stderr}"
     );
-    assert!(mutations(&server).await.is_empty());
+    assert!(
+        mutations(&server).await.is_empty(),
+        "{:?}",
+        mutations(&server).await
+    );
 }
 
 #[tokio::test]
@@ -192,7 +196,7 @@ async fn members_of_a_group_that_does_not_exist_exit_6() {
     );
 }
 
-/// Somebody the server does not know is exit 6 with kind unknown_user.
+/// Somebody the server does not know is exit 6 with kind `unknown_user`.
 #[tokio::test]
 async fn the_groups_of_an_unknown_user_are_not_found() {
     let server = MockServer::start().await;
@@ -235,7 +239,11 @@ async fn a_role_on_data_center_exits_9() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(mutations(&server).await.is_empty());
+    assert!(
+        mutations(&server).await.is_empty(),
+        "{:?}",
+        mutations(&server).await
+    );
 }
 
 #[tokio::test]
@@ -542,5 +550,9 @@ async fn cloud_user_changes_are_refused_in_a_dry_run_too() {
         );
         assert!(!said.contains("not through Confluence is"), "{said}");
     }
-    assert!(mutations(&server).await.is_empty());
+    assert!(
+        mutations(&server).await.is_empty(),
+        "{:?}",
+        mutations(&server).await
+    );
 }

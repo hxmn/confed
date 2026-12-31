@@ -4,6 +4,7 @@ use clap::builder::BoolishValueParser;
 use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
 
+/// The `confed` command line.
 #[derive(Parser, Debug)]
 #[command(
     name = "confed",
@@ -17,15 +18,19 @@ use std::path::PathBuf;
     propagate_version = true
 )]
 pub struct Cli {
+    /// The options every command takes.
     #[command(flatten)]
     pub global: GlobalArgs,
 
+    /// What to do.
     #[command(subcommand)]
     pub command: Command,
 }
 
+/// The options every command takes.
 #[derive(Args, Debug, Clone, Default)]
 #[command(next_help_heading = "Global options")]
+#[expect(clippy::struct_excessive_bools, reason = "each is one flag")]
 pub struct GlobalArgs {
     /// Machine-readable output. Implies --non-interactive.
     #[arg(long, global = true, env = "CONFED_JSON", value_parser = BoolishValueParser::new())]
@@ -35,7 +40,7 @@ pub struct GlobalArgs {
     #[arg(long, global = true, env = "CONFED_NON_INTERACTIVE", value_parser = BoolishValueParser::new())]
     pub non_interactive: bool,
 
-    /// Confluence base URL (Cloud: https://site.atlassian.net/wiki).
+    /// Confluence base URL (Cloud: `https://site.atlassian.net/wiki`).
     #[arg(long, global = true, env = "CONFED_BASE_URL")]
     pub base_url: Option<String>,
 
@@ -119,12 +124,14 @@ impl GlobalArgs {
     }
 
     /// Prompting is possible only on a terminal, and never in machine modes.
+    #[must_use]
     pub fn interactive(&self) -> bool {
         use std::io::IsTerminal;
         !self.json && !self.non_interactive && std::io::stdin().is_terminal()
     }
 }
 
+/// The commands.
 #[derive(Subcommand, Debug)]
 pub enum Command {
     /// Authenticate, bind this directory to a space, and create local state.
@@ -237,6 +244,7 @@ pub enum Command {
 
 impl Command {
     /// Name used in the JSON envelope.
+    #[must_use]
     pub fn name(&self) -> &'static str {
         match self {
             Command::Init(_) => "init",
@@ -275,6 +283,7 @@ impl Command {
     }
 }
 
+/// Arguments of `confed init`.
 #[derive(Args, Debug)]
 pub struct InitArgs {
     /// Where to store credentials.
@@ -290,6 +299,7 @@ pub struct InitArgs {
     pub force: bool,
 }
 
+/// Arguments of `confed clone`.
 #[derive(Args, Debug)]
 pub struct CloneArgs {
     /// Space key, or a Confluence space URL. With --all: the folder to clone
@@ -341,10 +351,12 @@ pub struct CloneArgs {
     )]
     pub exclude: Vec<String>,
 
+    /// What `confed init` takes; `clone` begins with it.
     #[command(flatten)]
     pub init: InitArgs,
 }
 
+/// Arguments of `confed fetch`.
 #[derive(Args, Debug)]
 pub struct FetchArgs {
     /// Fetch only these pages (id or path).
@@ -361,7 +373,9 @@ pub struct FetchArgs {
     pub allow_mass_delete: bool,
 }
 
+/// Arguments of `confed pull`.
 #[derive(Args, Debug)]
+#[expect(clippy::struct_excessive_bools, reason = "each is one flag")]
 pub struct PullArgs {
     /// Paths or globs to pull; default is the whole space.
     pub paths: Vec<String>,
@@ -413,7 +427,9 @@ pub struct PullArgs {
     pub allow_mass_delete: bool,
 }
 
+/// Arguments of `confed push`.
 #[derive(Args, Debug)]
+#[expect(clippy::struct_excessive_bools, reason = "each is one flag")]
 pub struct PushArgs {
     /// Paths or globs to push; default is everything with local changes.
     pub paths: Vec<String>,
@@ -453,7 +469,9 @@ pub struct PushArgs {
     pub no_comments: bool,
 }
 
+/// Arguments of `confed status`.
 #[derive(Args, Debug)]
+#[expect(clippy::struct_excessive_bools, reason = "each is one flag")]
 pub struct StatusArgs {
     /// Refresh remote state first.
     #[arg(long)]
@@ -473,6 +491,7 @@ pub struct StatusArgs {
     pub summary: bool,
 }
 
+/// Arguments of `confed tree`.
 #[derive(Args, Debug)]
 pub struct TreeArgs {
     /// The page whose subtree to show: a path, a page id or its URL
@@ -488,9 +507,11 @@ pub struct TreeArgs {
     pub remote: bool,
 }
 
+/// Arguments of `confed diff`.
 #[derive(Args, Debug)]
 // `--version N` is the page's version here, not confed's (ADR-0013#d26)
 #[command(disable_version_flag = true)]
+#[expect(clippy::struct_excessive_bools, reason = "each is one flag")]
 pub struct DiffArgs {
     /// Paths or globs to diff.
     pub paths: Vec<String>,
@@ -525,6 +546,7 @@ pub struct DiffArgs {
     pub version: Option<u32>,
 }
 
+/// Arguments of `confed resolve`.
 #[derive(Args, Debug)]
 pub struct ResolveArgs {
     /// Pages to mark resolved.
@@ -543,6 +565,7 @@ pub struct ResolveArgs {
     pub list: bool,
 }
 
+/// Arguments of `confed new`.
 #[derive(Args, Debug)]
 pub struct NewArgs {
     /// Path of the new page, e.g. "Runbooks/Database Failover".
@@ -565,6 +588,7 @@ pub struct NewArgs {
     pub push: bool,
 }
 
+/// Arguments of `confed mv`.
 #[derive(Args, Debug)]
 pub struct MvArgs {
     /// Page to move (path or id).
@@ -594,6 +618,7 @@ pub struct MvArgs {
     pub push: bool,
 }
 
+/// Arguments of `confed rm`.
 #[derive(Args, Debug)]
 pub struct RmArgs {
     /// Pages to delete (paths or ids).
@@ -613,6 +638,7 @@ pub struct RmArgs {
     pub dry_run: bool,
 }
 
+/// Arguments of `confed attach`.
 #[derive(Args, Debug)]
 pub struct AttachArgs {
     /// Page to attach to (path or id).
@@ -638,13 +664,17 @@ pub struct AttachArgs {
     pub push: bool,
 }
 
+/// The commands under `confed comment`.
 #[derive(Subcommand, Debug)]
 pub enum CommentCommand {
     /// Show a page's comments, as of the last fetch (`checked_at` says when).
     List {
+        /// Page whose comments to show (path or id).
         page: String,
+        /// Only threads that are still open.
         #[arg(long)]
         unresolved: bool,
+        /// Only comments on a piece of the text.
         #[arg(long)]
         inline: bool,
         /// Read the page's comments from the server first, and update
@@ -654,7 +684,9 @@ pub enum CommentCommand {
     },
     /// Add a comment.
     Add {
+        /// Page to comment on (path or id).
         page: String,
+        /// The comment, as Markdown; asked for on a terminal when omitted.
         #[arg(long, short = 'm')]
         body: Option<String>,
         /// Anchor an inline comment to this text, as it reads on the page. The
@@ -673,15 +705,19 @@ pub enum CommentCommand {
         /// Write the draft into the sidecar instead of the page body.
         #[arg(long)]
         sidecar: bool,
+        /// Post it immediately.
         #[arg(long)]
         push: bool,
     },
     /// Reply to one or more comments with the same text.
     Reply {
+        /// Comments to reply to, by id.
         #[arg(required = true, num_args = 1.., value_parser = comment_id)]
         comment_ids: Vec<String>,
+        /// The reply, as Markdown.
         #[arg(long, short = 'm')]
         body: String,
+        /// Post it immediately.
         #[arg(long)]
         push: bool,
     },
@@ -695,25 +731,30 @@ pub enum CommentCommand {
         /// inline thread; page comments are listed as skipped).
         #[arg(long, value_name = "PAGE")]
         all: Option<String>,
+        /// Resolve on the server immediately.
         #[arg(long)]
         push: bool,
     },
     /// Replace a posted comment's text on the server.
     Edit {
+        /// Comment to change, by id.
         #[arg(value_parser = comment_id)]
         comment_id: String,
+        /// The new text, as Markdown.
         #[arg(long, short = 'm')]
         body: String,
     },
     /// Delete posted comments on the server, with their replies. Asks first
     /// when interactive, unless --yes.
     Rm {
+        /// Comments to delete, by id.
         #[arg(required = true, num_args = 1.., value_parser = comment_id)]
         comment_ids: Vec<String>,
     },
     /// Remove the inline-comment markers no comment claims — left in the page
     /// by deleted comments — keeping their text, as one new page version.
     PruneMarkers {
+        /// Page to clean (path or id).
         page: String,
         /// List the markers that would go, and change nothing.
         #[arg(long)]
@@ -724,6 +765,7 @@ pub enum CommentCommand {
     },
 }
 
+/// Arguments of `confed log`.
 #[derive(Args, Debug)]
 pub struct LogArgs {
     /// Page to inspect (path or id). Omit for recent activity across the space.
@@ -742,6 +784,7 @@ pub struct LogArgs {
     pub show: Option<u32>,
 }
 
+/// Arguments of `confed restore`.
 #[derive(Args, Debug)]
 // `--version N` is the page's version here, not confed's (ADR-0013#d26)
 #[command(disable_version_flag = true)]
@@ -758,6 +801,7 @@ pub struct RestoreArgs {
     pub push: bool,
 }
 
+/// Arguments of `confed open`.
 #[derive(Args, Debug)]
 pub struct OpenArgs {
     /// Page to open (path or id). Omit to open the space.
@@ -768,11 +812,13 @@ pub struct OpenArgs {
     pub print: bool,
 }
 
+/// Arguments of `confed search`.
 #[derive(Args, Debug)]
 pub struct SearchArgs {
     /// CQL query, or plain text.
     pub query: Vec<String>,
 
+    /// How many results to show at most.
     #[arg(long, default_value = "25")]
     pub limit: usize,
 
@@ -781,17 +827,21 @@ pub struct SearchArgs {
     pub all_spaces: bool,
 }
 
+/// The commands under `confed user`.
 #[derive(Subcommand, Debug)]
 pub enum UserCommand {
     /// People whose name matches: username, userkey, account id, and the
     /// mention to paste into a page or comment.
     Search {
+        /// The name to look for, or a part of it.
         query: String,
+        /// How many people to show at most.
         #[arg(long, default_value = "10")]
         limit: usize,
     },
 }
 
+/// The commands under `confed admin`.
 #[derive(Subcommand, Debug)]
 pub enum AdminCommand {
     /// Create, change, disable and delete users. Data Center only: Cloud
@@ -809,6 +859,7 @@ pub enum AdminCommand {
 
 impl AdminCommand {
     /// `group.create`, for the JSON result.
+    #[must_use]
     pub fn action(&self) -> &'static str {
         match self {
             AdminCommand::User(c) => match c {
@@ -838,15 +889,19 @@ impl AdminCommand {
     }
 }
 
+/// The commands under `confed admin user`.
 #[derive(Subcommand, Debug)]
 pub enum AdminUserCommand {
     /// Create a user. The password is read from stdin with --password-stdin,
     /// asked for on a terminal, or, with --notify, set by the user from an
     /// e-mailed link.
     Create {
+        /// Name the user signs in with.
         username: String,
+        /// Name shown to people.
         #[arg(long)]
         full_name: String,
+        /// E-mail address.
         #[arg(long)]
         email: String,
         /// Read the password from the first line of stdin.
@@ -862,9 +917,12 @@ pub enum AdminUserCommand {
     /// Change a user's full name or e-mail address.
     #[command(group = clap::ArgGroup::new("change").required(true).multiple(true).args(["full_name", "email"]))]
     Update {
+        /// User to change, by username.
         username: String,
+        /// New name shown to people.
         #[arg(long)]
         full_name: Option<String>,
+        /// New e-mail address.
         #[arg(long)]
         email: Option<String>,
         /// Say what would be done, and send nothing that changes the server.
@@ -873,6 +931,7 @@ pub enum AdminUserCommand {
     },
     /// Stop a user signing in. Their content and history stay.
     Disable {
+        /// User to disable, by username.
         username: String,
         /// Say what would be done, and send nothing that changes the server.
         #[arg(long)]
@@ -880,6 +939,7 @@ pub enum AdminUserCommand {
     },
     /// Let a disabled user sign in again.
     Enable {
+        /// User to enable, by username.
         username: String,
         /// Say what would be done, and send nothing that changes the server.
         #[arg(long)]
@@ -887,15 +947,20 @@ pub enum AdminUserCommand {
     },
     /// Delete a user. Asks first when interactive, unless --yes.
     Delete {
+        /// User to delete, by username.
         username: String,
         /// Say what would be done, and send nothing that changes the server.
         #[arg(long)]
         dry_run: bool,
     },
     /// The groups a user is in: by username on Data Center, account id on Cloud.
-    Groups { user: String },
+    Groups {
+        /// User whose groups to list: username on Data Center, account id on Cloud.
+        user: String,
+    },
 }
 
+/// The commands under `confed admin group`.
 #[derive(Subcommand, Debug)]
 pub enum AdminGroupCommand {
     /// Every group, or those whose name contains --match.
@@ -903,11 +968,13 @@ pub enum AdminGroupCommand {
         /// Only groups whose name contains this, in any letter case.
         #[arg(long = "match", value_name = "TEXT")]
         matching: Option<String>,
+        /// How many groups to show at most.
         #[arg(long)]
         limit: Option<usize>,
     },
     /// Create a group, empty or with the members of another.
     Create {
+        /// Name of the new group.
         name: String,
         /// Add everybody who is in this group to the new one.
         #[arg(long, value_name = "GROUP")]
@@ -918,6 +985,7 @@ pub enum AdminGroupCommand {
     },
     /// Delete a group (its members stay). Asks first when interactive, unless --yes.
     Delete {
+        /// Group to delete, by name.
         name: String,
         /// Say what would be done, and send nothing that changes the server.
         #[arg(long)]
@@ -925,13 +993,17 @@ pub enum AdminGroupCommand {
     },
     /// Who is in a group.
     Members {
+        /// Group whose members to list, by name.
         name: String,
+        /// How many members to show at most.
         #[arg(long)]
         limit: Option<usize>,
     },
     /// Add users to a group: usernames on Data Center, account ids on Cloud.
     Add {
+        /// Group to add to, by name.
         group: String,
+        /// Users to add: username on Data Center, account id on Cloud.
         #[arg(required_unless_present = "members_from", num_args = 1..)]
         users: Vec<String>,
         /// Add everybody who is in this group, too.
@@ -943,7 +1015,9 @@ pub enum AdminGroupCommand {
     },
     /// Remove users from a group.
     Remove {
+        /// Group to remove from, by name.
         group: String,
+        /// Users to remove: username on Data Center, account id on Cloud.
         #[arg(required = true, num_args = 1..)]
         users: Vec<String>,
         /// Say what would be done, and send nothing that changes the server.
@@ -952,6 +1026,7 @@ pub enum AdminGroupCommand {
     },
 }
 
+/// The commands under `confed admin perms`.
 #[derive(Subcommand, Debug)]
 pub enum AdminPermsCommand {
     /// Every permission granted in the space, and on a Cloud site with roles,
@@ -1002,11 +1077,14 @@ pub enum AdminPermsCommand {
     /// Asks first when interactive, unless --yes.
     #[command(group = clap::ArgGroup::new("what").required(true).args(["ops", "role"]))]
     Revoke {
+        /// `group:NAME`, `user:NAME` (username on Data Center, account id on Cloud) or
+        /// `anonymous`.
         subject: String,
         /// The space, as `KEY:` or a space URL [default: --space, else the
         /// workspace's].
         #[arg(value_name = "KEY:")]
         target: Option<String>,
+        /// Operations as target:key, e.g. space:read,page:create. Repeatable.
         #[arg(long = "op", value_name = "TARGET:KEY", value_delimiter = ',')]
         ops: Vec<String>,
         /// Take away the subject's role (Cloud sites with roles).
@@ -1040,6 +1118,7 @@ pub enum AdminPermsCommand {
     },
 }
 
+/// Arguments of `confed spaces`.
 #[derive(Args, Debug)]
 pub struct SpacesArgs {
     /// How many spaces to list. `confed clone --all` takes every one.
@@ -1047,6 +1126,7 @@ pub struct SpacesArgs {
     pub limit: usize,
 }
 
+/// The commands under `confed space`.
 #[derive(Subcommand, Debug)]
 pub enum SpaceCommand {
     /// Create a space, with its home page, and nothing else: no workspace is
@@ -1055,6 +1135,8 @@ pub enum SpaceCommand {
 }
 
 impl SpaceCommand {
+    /// The name of the command, for the JSON result.
+    #[must_use]
     pub fn action(&self) -> &'static str {
         match self {
             SpaceCommand::Create(_) => "create",
@@ -1062,6 +1144,7 @@ impl SpaceCommand {
     }
 }
 
+/// Arguments of `confed space create`.
 #[derive(Args, Debug, Clone)]
 pub struct SpaceCreateArgs {
     /// The new space's key: uppercase letters A-Z and digits, up to 255.
@@ -1086,7 +1169,9 @@ pub struct SpaceCreateArgs {
     pub dry_run: bool,
 }
 
+/// Arguments of `confed config`.
 #[derive(Args, Debug)]
+#[expect(clippy::struct_excessive_bools, reason = "each is one flag")]
 pub struct ConfigArgs {
     /// Show every resolved value and where it came from.
     #[arg(long)]
@@ -1118,6 +1203,7 @@ pub struct ConfigArgs {
     pub force_keychain: bool,
 }
 
+/// Arguments of `confed doctor`.
 #[derive(Args, Debug, Default)]
 pub struct DoctorArgs {
     /// Apply the safe fixes (.gitignore, agent docs).
@@ -1136,6 +1222,7 @@ pub struct DoctorArgs {
     pub probe_move: bool,
 }
 
+/// Arguments of `confed whoami`.
 #[derive(Args, Debug, Default)]
 pub struct WhoamiArgs {
     /// Also ask whether the server can move pages between spaces (see
@@ -1144,18 +1231,22 @@ pub struct WhoamiArgs {
     pub probe_move: bool,
 }
 
+/// Arguments of `confed export`.
 #[derive(Args, Debug)]
 pub struct ExportArgs {
     /// Paths or globs to export.
     pub paths: Vec<String>,
 
+    /// Format to write.
     #[arg(long, default_value = "html", value_parser = ["html", "storage"])]
     pub format: String,
 
+    /// Folder to write into.
     #[arg(long, default_value = "export")]
     pub out: PathBuf,
 }
 
+/// Arguments of `confed mkdocs`.
 #[derive(Args, Debug)]
 pub struct MkdocsArgs {
     /// Site title. Defaults to the space name.
@@ -1168,6 +1259,7 @@ pub struct MkdocsArgs {
     pub force: bool,
 }
 
+/// Arguments of `confed version`.
 #[derive(Args, Debug)]
 pub struct VersionArgs {
     /// Print the release notes for this build, not just its version numbers.
@@ -1180,6 +1272,7 @@ pub struct VersionArgs {
     pub since: Option<String>,
 }
 
+/// The commands under `confed instance`.
 #[derive(Subcommand, Debug)]
 pub enum InstanceCommand {
     /// Create an instance root and authenticate once, for every space in it.
@@ -1245,6 +1338,8 @@ pub enum InstanceCommand {
 }
 
 impl InstanceCommand {
+    /// The name of the command, for the JSON result.
+    #[must_use]
     pub fn name(&self) -> &'static str {
         match self {
             InstanceCommand::Init(_) => "init",
@@ -1270,6 +1365,7 @@ impl InstanceCommand {
     }
 }
 
+/// Arguments of `confed instance init`.
 #[derive(Args, Debug)]
 pub struct InstanceInitArgs {
     /// The root to create (defaults to the current directory).
@@ -1285,6 +1381,7 @@ pub struct InstanceInitArgs {
     pub no_agent_docs: bool,
 }
 
+/// Arguments of `confed instance adopt`.
 #[derive(Args, Debug)]
 pub struct InstanceAdoptArgs {
     /// Workspaces to register, below the current directory (default: every
@@ -1311,6 +1408,7 @@ pub struct InstanceAdoptArgs {
     pub no_agent_docs: bool,
 }
 
+/// Arguments of `confed instance spaces`.
 #[derive(Args, Debug)]
 pub struct InstanceSpacesArgs {
     /// Also list the server's spaces, marking those not cloned.
@@ -1326,7 +1424,9 @@ pub struct InstanceSpacesArgs {
     pub status: Option<String>,
 }
 
+/// Arguments of `confed instance clone`.
 #[derive(Args, Debug)]
+#[expect(clippy::struct_excessive_bools, reason = "each is one flag")]
 pub struct InstanceCloneArgs {
     /// Spaces to clone. Without any, --all is needed.
     #[arg(value_name = "KEY", required_unless_present = "all")]
@@ -1370,8 +1470,10 @@ pub struct InstanceCloneArgs {
     pub no_comments: bool,
 }
 
+/// Arguments of `confed instance create`.
 #[derive(Args, Debug)]
 pub struct InstanceCreateArgs {
+    /// What `confed space create` takes.
     #[command(flatten)]
     pub space: SpaceCreateArgs,
 
@@ -1400,6 +1502,7 @@ pub struct InstanceCreateArgs {
     pub no_agent_docs: bool,
 }
 
+/// Arguments of `confed instance add`.
 #[derive(Args, Debug)]
 pub struct InstanceAddArgs {
     /// The space key.
@@ -1415,8 +1518,10 @@ pub struct InstanceAddArgs {
     pub force: bool,
 }
 
+/// Arguments of `confed instance remove`.
 #[derive(Args, Debug)]
 pub struct InstanceRemoveArgs {
+    /// Space to remove, by key.
     pub key: String,
 
     /// Delete the workspace's files too. Refused while it has local changes.
@@ -1424,7 +1529,9 @@ pub struct InstanceRemoveArgs {
     pub delete_files: bool,
 }
 
+/// Arguments of `confed instance status`.
 #[derive(Args, Debug)]
+#[expect(clippy::struct_excessive_bools, reason = "each is one flag")]
 pub struct InstanceStatusArgs {
     /// Refresh remote state first.
     #[arg(long)]
@@ -1443,6 +1550,7 @@ pub struct InstanceStatusArgs {
     pub summary: bool,
 }
 
+/// Arguments of `confed instance locate`.
 #[derive(Args, Debug)]
 pub struct InstanceLocateArgs {
     /// Pages to find: paths from here, KEY:path, page ids or Confluence URLs.
@@ -1454,6 +1562,7 @@ pub struct InstanceLocateArgs {
     pub remote: bool,
 }
 
+/// Arguments of `confed instance tree`.
 #[derive(Args, Debug)]
 pub struct InstanceTreeArgs {
     /// The page whose subtree to show, or `KEY:` (or a space URL) for a whole space.
@@ -1468,6 +1577,7 @@ pub struct InstanceTreeArgs {
     pub remote: bool,
 }
 
+/// Arguments of `confed instance fetch`.
 #[derive(Args, Debug)]
 pub struct InstanceFetchArgs {
     /// Only pages modified at or after this RFC 3339 timestamp.
@@ -1475,7 +1585,9 @@ pub struct InstanceFetchArgs {
     pub since: Option<String>,
 }
 
+/// Arguments of `confed instance pull`.
 #[derive(Args, Debug)]
+#[expect(clippy::struct_excessive_bools, reason = "each is one flag")]
 pub struct InstancePullArgs {
     /// Use the state already fetched.
     #[arg(long)]
@@ -1498,7 +1610,9 @@ pub struct InstancePullArgs {
     pub no_comments: bool,
 }
 
+/// Arguments of `confed instance push`.
 #[derive(Args, Debug)]
+#[expect(clippy::struct_excessive_bools, reason = "each is one flag")]
 pub struct InstancePushArgs {
     /// Version comment recorded on the server. Required.
     #[arg(long, short = 'm')]
@@ -1521,6 +1635,7 @@ pub struct InstancePushArgs {
     pub no_comments: bool,
 }
 
+/// Arguments of `confed instance doctor`.
 #[derive(Args, Debug)]
 pub struct InstanceDoctorArgs {
     /// Apply the safe fixes (.gitignore, agent docs) in the root and every space.
@@ -1537,7 +1652,9 @@ pub struct InstanceDoctorArgs {
     pub probe_move: bool,
 }
 
+/// Arguments of `confed instance mv`.
 #[derive(Args, Debug)]
+#[expect(clippy::struct_excessive_bools, reason = "each is one flag")]
 pub struct InstanceMvArgs {
     /// The pages to move, then where to: `SOURCE… DEST`. A page is a path
     /// from here, KEY:path, a page id or its Confluence URL. The destination
@@ -1616,6 +1733,7 @@ impl InstanceMvArgs {
     }
 
     /// Every argument but the last: the pages to move.
+    #[must_use]
     pub fn sources(&self) -> &[String] {
         if self.sibling_is_destination() {
             return &self.pages;
@@ -1637,21 +1755,25 @@ impl InstanceMvArgs {
     }
 }
 
+/// Arguments of `confed instance search`.
 #[derive(Args, Debug)]
 pub struct InstanceSearchArgs {
     /// CQL query, or plain text.
     pub query: Vec<String>,
 
+    /// How many results to show at most.
     #[arg(long, default_value = "25")]
     pub limit: usize,
 }
 
+/// Arguments of `confed instance journal`.
 #[derive(Args, Debug)]
 pub struct InstanceJournalArgs {
     /// The journal entry [default: the only unfinished one].
     pub id: Option<String>,
 }
 
+/// Arguments of `confed instance journal list`.
 #[derive(Args, Debug, Default)]
 pub struct InstanceJournalListArgs {
     /// Drop this entry from the journal. The server and the workspaces are
@@ -1660,6 +1782,7 @@ pub struct InstanceJournalListArgs {
     pub discard: Option<String>,
 }
 
+/// Arguments of `confed commands`.
 #[derive(Args, Debug, Default)]
 pub struct CommandsArgs {
     /// Only this command and those below it: `admin`, or `admin perms`.
@@ -1667,8 +1790,10 @@ pub struct CommandsArgs {
     pub path: Vec<String>,
 }
 
+/// Arguments of `confed completion`.
 #[derive(Args, Debug)]
 pub struct CompletionArgs {
+    /// Shell to write the script for.
     #[arg(value_parser = ["bash", "zsh", "fish", "powershell", "elvish"])]
     pub shell: String,
 }

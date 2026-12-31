@@ -42,6 +42,8 @@ pub enum PageState {
 }
 
 impl PageState {
+    /// The name used in the JSON output, such as `diverged`.
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             PageState::Unchanged => "unchanged",
@@ -58,6 +60,7 @@ impl PageState {
     }
 
     /// Single-letter code for `status --short`, in the spirit of `git status`.
+    #[must_use]
     pub fn short_code(self) -> char {
         match self {
             PageState::Unchanged => ' ',
@@ -74,6 +77,7 @@ impl PageState {
     }
 
     /// True when `push` has something to send.
+    #[must_use]
     pub fn has_local_work(self) -> bool {
         matches!(
             self,
@@ -85,6 +89,7 @@ impl PageState {
     }
 
     /// True when `pull` has something to write.
+    #[must_use]
     pub fn has_remote_work(self) -> bool {
         matches!(
             self,
@@ -99,28 +104,42 @@ impl PageState {
 /// Which writable fields differ from the base record.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FieldChanges {
+    /// The title changed.
     pub title: bool,
+    /// The labels changed.
     pub labels: bool,
+    /// The page was moved under another one.
     pub parent: bool,
 }
 
 impl FieldChanges {
+    /// Whether any of them changed.
+    #[must_use]
     pub fn any(self) -> bool {
         self.title || self.labels || self.parent
     }
 }
 
+/// Where one page stands, and what about it changed.
 #[derive(Clone, Debug)]
 pub struct PageStatus {
+    /// The page's id, or `None` for one that is not on the server yet.
     pub page_id: Option<String>,
     /// Workspace-relative path of the Markdown file.
     pub path: String,
+    /// The page's title.
     pub title: String,
+    /// Where it stands.
     pub state: PageState,
+    /// The version the file is based on.
     pub base_version: Option<u32>,
+    /// The version on the server, as of the last fetch.
     pub remote_version: Option<u32>,
+    /// Whether the file changed since the last sync.
     pub local_dirty: bool,
+    /// Whether the server has a newer version.
     pub remote_ahead: bool,
+    /// What changed in the frontmatter.
     pub field_changes: FieldChanges,
     /// Set when the file moved since the last sync (base recorded another path).
     pub moved_from: Option<String>,
@@ -131,6 +150,8 @@ pub struct PageStatus {
 }
 
 impl PageStatus {
+    /// Whether there is nothing to push, pull or resolve.
+    #[must_use]
     pub fn is_clean(&self) -> bool {
         self.state == PageState::Unchanged && self.tampering.is_empty()
     }
@@ -139,6 +160,7 @@ impl PageStatus {
 /// Everything a scan found.
 #[derive(Clone, Debug, Default)]
 pub struct Scan {
+    /// Every page of the workspace.
     pub pages: Vec<PageStatus>,
     /// `.md` files that are not confed pages (no frontmatter).
     pub untracked_files: Vec<String>,
@@ -147,24 +169,31 @@ pub struct Scan {
 }
 
 impl Scan {
+    /// Whether there is nothing to push, pull or resolve on any page.
     pub fn is_clean(&self) -> bool {
         self.pages.iter().all(PageStatus::is_clean) && self.unreadable.is_empty()
     }
 
+    /// The pages in this state.
     pub fn by_state(&self, state: PageState) -> impl Iterator<Item = &PageStatus> {
         self.pages.iter().filter(move |p| p.state == state)
     }
 
+    /// The pages with conflicts to resolve.
     pub fn conflicted(&self) -> impl Iterator<Item = &PageStatus> {
         self.by_state(PageState::Conflicted)
     }
 
+    /// The page with this id.
+    #[must_use]
     pub fn find(&self, page_id: &str) -> Option<&PageStatus> {
         self.pages
             .iter()
             .find(|p| p.page_id.as_deref() == Some(page_id))
     }
 
+    /// The page whose file is at this path.
+    #[must_use]
     pub fn find_path(&self, path: &str) -> Option<&PageStatus> {
         self.pages.iter().find(|p| p.path == path)
     }
@@ -173,12 +202,19 @@ impl Scan {
 /// One parsed working file.
 #[derive(Clone, Debug)]
 pub struct LocalFile {
+    /// The path, relative to the workspace.
     pub path: String,
+    /// The parsed file.
     pub file: MarkdownFile,
+    /// The hash of the file's content, to compare with the one of the last sync.
     pub content_hash: String,
 }
 
 /// Read every page file in the workspace.
+///
+/// # Errors
+///
+/// Returns an error when the directory or the state database cannot be read.
 pub fn read_working_files(ws: &Workspace) -> Result<(Vec<LocalFile>, Scan)> {
     let mut files = Vec::new();
     let mut scan = Scan::default();
@@ -237,6 +273,7 @@ pub fn read_working_files(ws: &Workspace) -> Result<(Vec<LocalFile>, Scan)> {
 
 /// Two label sets are the same whatever their order and case: Confluence
 /// stores a label lowercase.
+#[must_use]
 pub fn same_labels(a: &[String], b: &[String]) -> bool {
     let norm = |labels: &[String]| -> std::collections::BTreeSet<String> {
         labels.iter().map(|l| l.trim().to_lowercase()).collect()
@@ -246,6 +283,11 @@ pub fn same_labels(a: &[String], b: &[String]) -> bool {
 
 /// Derive the status of every page from working files, base records, and the
 /// last fetched remote state.
+#[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one arm per combination of snapshots"
+)]
 pub fn compute_status(
     files: &[LocalFile],
     base: &[PageRecord],
@@ -462,6 +504,10 @@ pub fn compute_status(
 }
 
 /// Scan the workspace and compute status for everything in it.
+///
+/// # Errors
+///
+/// Returns an error when the directory or the state database cannot be read.
 pub fn scan(ws: &Workspace) -> Result<Scan> {
     let (files, mut scan) = read_working_files(ws)?;
     // Status compares hashes, so bodies stay unread (ADR-0013#d259)
@@ -534,7 +580,7 @@ mod tests {
                 labels: vec!["hr".into()],
                 parent_id: None,
                 managed,
-                extra: Default::default(),
+                extra: serde_norway::Mapping::default(),
             },
             body,
         );
@@ -694,7 +740,11 @@ mod tests {
             ["Page.md"],
             "sidecars and generated docs are not pages"
         );
-        assert!(scan.untracked_files.is_empty());
+        assert!(
+            scan.untracked_files.is_empty(),
+            "{:?}",
+            scan.untracked_files
+        );
     }
 
     #[test]

@@ -19,6 +19,11 @@ use std::fmt::Write;
 /// The longest key either flavor takes.
 pub const MAX_KEY_LEN: usize = 255;
 
+/// Run `confed space`.
+///
+/// # Errors
+///
+/// Returns an error when the space cannot be read, or cannot be created.
 pub async fn run(ctx: &mut Context, command: &SpaceCommand) -> Result<Output> {
     match command {
         SpaceCommand::Create(args) => create(ctx, args).await,
@@ -31,7 +36,7 @@ async fn create(ctx: &mut Context, args: &SpaceCreateArgs) -> Result<Output> {
     let checks = check(client.as_ref(), &new, args.dry_run).await?;
     if args.dry_run {
         let steps = vec![create_step(&new, client.base_url())];
-        return Ok(plan(ctx, &new, &checks, steps));
+        return Ok(plan(ctx, &new, &checks, &steps));
     }
     checks.refuse_taken()?;
     if !confirmed(
@@ -63,6 +68,10 @@ async fn create(ctx: &mut Context, args: &SpaceCreateArgs) -> Result<Output> {
 
 /// The space to create, from the arguments: its key checked, its name given
 /// or asked for.
+///
+/// # Errors
+///
+/// Returns an error when the key is not valid.
 pub fn new_space(ctx: &Context, args: &SpaceCreateArgs, flavor: Flavor) -> Result<NewSpace> {
     if !args.key.starts_with('~') {
         validate_key(&args.key, flavor)?;
@@ -98,6 +107,10 @@ fn name_required(why: &str) -> ConfedError {
 
 /// A key either flavor takes: `A-Z` and `0-9`, 1 to [`MAX_KEY_LEN`] long.
 /// Personal spaces (`~name`) are made from a person's profile, never here.
+///
+/// # Errors
+///
+/// Returns an error when `key` is not a key Confluence takes.
 pub fn validate_key(key: &str, flavor: Flavor) -> Result<()> {
     let flavor_name = match flavor {
         Flavor::DataCenter => "Data Center",
@@ -149,6 +162,7 @@ pub struct Checks {
 
 impl Checks {
     /// Every reason the create would be refused, as errors with their kind.
+    #[must_use]
     pub fn problems(&self, key: &str) -> Vec<ConfedError> {
         let mut out = Vec::new();
         if let Some(space) = &self.taken_by {
@@ -167,6 +181,10 @@ impl Checks {
     }
 
     /// Refuse a key a space has, before asking the server to create it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the key is taken.
     pub fn refuse_taken(&self) -> Result<()> {
         match &self.taken_by {
             Some(space) => Err(key_taken(&space.id.key, space)),
@@ -174,6 +192,8 @@ impl Checks {
         }
     }
 
+    /// The checks, for the JSON result.
+    #[must_use]
     pub fn json(&self) -> Value {
         json!({
             "key_free": self.taken_by.is_none(),
@@ -206,6 +226,10 @@ fn key_taken(key: &str, space: &Space) -> ConfedError {
 /// Ask the server whether the key is free and — for a dry run — whether this
 /// account may create spaces. A space this account cannot see is not found
 /// here; the create itself says so then.
+///
+/// # Errors
+///
+/// Returns an error when the server cannot be reached, or the key is not valid.
 pub async fn check(client: &dyn ConfluenceClient, new: &NewSpace, dry_run: bool) -> Result<Checks> {
     let taken_by = client.find_space(&new.key).await?;
     if taken_by.is_none() {
@@ -230,6 +254,7 @@ pub fn space_url(client: &dyn ConfluenceClient, key: &str) -> String {
     }
 }
 
+/// A space, for the JSON result.
 pub fn space_json(space: &Space, client: &dyn ConfluenceClient) -> Value {
     json!({
         "key": space.id.key,
@@ -240,6 +265,8 @@ pub fn space_json(space: &Space, client: &dyn ConfluenceClient) -> Value {
     })
 }
 
+/// What creating the space would do, for a dry run.
+#[must_use]
 pub fn create_step(new: &NewSpace, base_url: &str) -> String {
     format!(
         "create space {} \"{}\"{} on {base_url}",
@@ -251,11 +278,11 @@ pub fn create_step(new: &NewSpace, base_url: &str) -> String {
 
 /// A dry run: what would be done, what the server said, and — when it would
 /// be refused — each reason in `errors`, with exit 7 (or 2).
-pub fn plan(ctx: &Context, new: &NewSpace, checks: &Checks, steps: Vec<String>) -> Output {
+pub fn plan(ctx: &Context, new: &NewSpace, checks: &Checks, steps: &[String]) -> Output {
     let style = &ctx.style;
     let problems = checks.problems(&new.key);
     let mut human = format!("{}\nWould:\n", style.dim("Dry run — nothing was written."));
-    for step in &steps {
+    for step in steps {
         let _ = writeln!(human, "  {step}");
     }
     let _ = writeln!(human, "Checks:");
@@ -296,6 +323,7 @@ pub fn plan(ctx: &Context, new: &NewSpace, checks: &Checks, steps: Vec<String>) 
     output.with_errors(problems.iter().map(ErrorEntry::from_error).collect())
 }
 
+/// The line that says the space was created.
 pub fn created_line(ctx: &Context, space: &Space, client: &dyn ConfluenceClient) -> String {
     let home = match &space.homepage_id {
         Some(id) => format!(", home page {id}"),
@@ -312,6 +340,10 @@ pub fn created_line(ctx: &Context, space: &Space, client: &dyn ConfluenceClient)
 
 /// As every confed write: asked on a terminal unless `--yes`; agents and
 /// scripts (no terminal, `--json`) are not asked.
+///
+/// # Errors
+///
+/// Returns an error when there is nobody to ask, or the terminal cannot be read.
 pub fn confirmed(ctx: &Context, question: &str) -> Result<bool> {
     if ctx.global.yes || !ctx.is_interactive() {
         return Ok(true);
@@ -319,6 +351,8 @@ pub fn confirmed(ctx: &Context, question: &str) -> Result<bool> {
     crate::prompt::confirm(question, false)
 }
 
+/// The result when the user declines to go on.
+#[must_use]
 pub fn cancelled() -> Output {
     Output::new(
         json!({ "action": "create", "dry_run": false, "cancelled": true }),

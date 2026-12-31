@@ -6,11 +6,18 @@
 
 use super::{display_url_space, strip_highlight_markers, Id};
 use crate::error::{ApiError, ApiResult};
-use crate::types::*;
+use crate::types::{
+    AttachmentId, CommentId, CommentKind, ContentActivity, Flavor, InlineAnchor, MovePosition,
+    PageId, PageStatus, PageSummary, PageVersion, Probe, SpaceId,
+};
 use serde::Deserialize;
 
 /// Attachment uploads answer with `{ "results": [ … ] }` when creating and with a
 /// bare attachment object when replacing the data of an existing one. Accept both.
+///
+/// # Errors
+///
+/// Returns an error when the answer names no attachment.
 pub fn attachment_from_response(
     value: serde_json::Value,
     page: &PageId,
@@ -33,19 +40,26 @@ pub fn attachment_from_response(
     Ok(content.into_attachment(page))
 }
 
+/// A user, as the v1 API sends one.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct User {
+    /// The username, on Data Center.
     #[serde(default)]
     pub username: Option<String>,
+    /// The user key, on Data Center.
     #[serde(default)]
     pub user_key: Option<String>,
+    /// The account id, on Cloud.
     #[serde(default)]
     pub account_id: Option<String>,
+    /// The name shown to people.
     #[serde(default)]
     pub display_name: Option<String>,
+    /// The name shown to people outside the organisation.
     #[serde(default)]
     pub public_name: Option<String>,
+    /// The email address, when the server shares it.
     #[serde(default)]
     pub email: Option<String>,
 }
@@ -53,6 +67,7 @@ pub struct User {
 /// One hit of `rest/api/search/user` (or `rest/api/search` with `type = user`).
 #[derive(Debug, Default, Deserialize)]
 pub struct UserHit {
+    /// The user that was found.
     #[serde(default)]
     pub user: Option<User>,
 }
@@ -60,6 +75,11 @@ pub struct UserHit {
 /// People whose full name or username matches `query`, through CQL. Tried as
 /// the user search endpoint first, then as a general search for `type = user`,
 /// which older Data Center releases answer instead.
+///
+/// # Errors
+///
+/// Returns an error when the server cannot be reached, refuses the request, or answers
+/// with something unexpected.
 pub async fn search_users(
     http: &crate::http::Http,
     query: &str,
@@ -93,7 +113,7 @@ pub async fn search_users(
             Err(
                 crate::error::ApiError::NotFound(_)
                 | crate::error::ApiError::Server { status: 400, .. },
-            ) => continue,
+            ) => {}
             Err(e) => return Err(e),
         }
     }
@@ -101,6 +121,8 @@ pub async fn search_users(
 }
 
 impl User {
+    /// Convert to the type both flavors share.
+    #[must_use]
     pub fn into_domain(self) -> crate::types::User {
         let display_name = self
             .display_name
@@ -118,20 +140,27 @@ impl User {
     }
 }
 
+/// A content version, as the v1 API sends one.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Version {
+    /// The version number.
     #[serde(default)]
     pub number: Option<u32>,
+    /// Who saved it.
     #[serde(default)]
     pub by: Option<User>,
+    /// When it was saved.
     #[serde(default)]
     pub when: Option<String>,
+    /// The version comment.
     #[serde(default)]
     pub message: Option<String>,
 }
 
 impl Version {
+    /// Convert to the type both flavors share.
+    #[must_use]
     pub fn into_domain(self) -> PageVersion {
         PageVersion {
             number: self.number.unwrap_or(1),
@@ -142,116 +171,157 @@ impl Version {
     }
 }
 
+/// One representation of a body.
 #[derive(Debug, Deserialize)]
 pub struct BodyValue {
+    /// The content itself.
     #[serde(default)]
     pub value: Option<String>,
 }
 
+/// The body of a piece of content.
 #[derive(Debug, Default, Deserialize)]
 pub struct Body {
+    /// The storage format, when it was asked for.
     #[serde(default)]
     pub storage: Option<BodyValue>,
 }
 
+/// A label.
 #[derive(Debug, Deserialize)]
 pub struct Label {
+    /// The name without its prefix.
     #[serde(default)]
     pub name: Option<String>,
+    /// The namespace: `global`, `my` or `team`.
     #[serde(default)]
     pub prefix: Option<String>,
 }
 
+/// The labels of a piece of content.
 #[derive(Debug, Default, Deserialize)]
 pub struct LabelPage {
+    /// The labels on this page of results.
     #[serde(default)]
     pub results: Vec<Label>,
 }
 
+/// The metadata of a piece of content.
 #[derive(Debug, Default, Deserialize)]
 pub struct Metadata {
+    /// Its labels, when they were asked for.
     #[serde(default)]
     pub labels: Option<LabelPage>,
 }
 
+/// The properties of an inline comment.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InlineProperties {
+    /// The highlighted text.
     #[serde(default)]
     pub original_selection: Option<String>,
+    /// The marker that wraps the text in the page.
     #[serde(default)]
     pub marker_ref: Option<String>,
+    /// The highlighted text, as some servers name it.
     #[serde(default)]
     pub original_text: Option<String>,
 }
 
+/// The resolution of a comment thread.
 #[derive(Debug, Default, Deserialize)]
 pub struct Resolution {
+    /// `open`, `resolved` or another state.
     #[serde(default)]
     pub status: Option<String>,
 }
 
+/// The type-specific fields of a piece of content.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Extensions {
+    /// The MIME type of an attachment.
     #[serde(default)]
     pub media_type: Option<String>,
+    /// The size of an attachment in bytes.
     #[serde(default)]
     pub file_size: Option<u64>,
     /// Only present on inline comments — this is how DC identifies them.
     #[serde(default)]
     pub inline_properties: Option<InlineProperties>,
+    /// The resolution of a comment.
     #[serde(default)]
     pub resolution: Option<Resolution>,
+    /// `inline` or `footer`, for a comment.
     #[serde(default)]
     pub location: Option<String>,
 }
 
+/// How a piece of content came to be.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct History {
+    /// Who created it.
     #[serde(default)]
     pub created_by: Option<User>,
+    /// When it was created.
     #[serde(default)]
     pub created_date: Option<String>,
 }
 
+/// The links of a piece of content.
 #[derive(Debug, Default, Deserialize)]
 pub struct Links {
+    /// Where an attachment's file is.
     #[serde(default)]
     pub download: Option<String>,
+    /// Where a browser shows it.
     #[serde(default)]
     pub webui: Option<String>,
+    /// The address the others are relative to.
     #[serde(default)]
     pub base: Option<String>,
 }
 
+/// A reference to another piece of content.
 #[derive(Debug, Deserialize)]
 pub struct Ref {
+    /// Its id.
     #[serde(default)]
     pub id: Option<Id>,
+    /// Its content type.
     #[serde(rename = "type", default)]
     pub kind: Option<String>,
 }
 
+/// A space, as the v1 API sends one.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Space {
+    /// The numeric id.
     #[serde(default)]
     pub id: Option<Id>,
+    /// The space key.
     #[serde(default)]
     pub key: Option<String>,
+    /// The display name.
     #[serde(default)]
     pub name: Option<String>,
+    /// `global` or `personal`.
     #[serde(rename = "type", default)]
     pub kind: Option<String>,
+    /// The page the space opens on, when it was asked for.
     #[serde(default)]
     pub homepage: Option<Box<Content>>,
+    /// `current` or `archived`.
     #[serde(default)]
     pub status: Option<String>,
 }
 
 impl Space {
+    /// Convert to the type both flavors share.
+    #[must_use]
     pub fn into_domain(self) -> crate::types::Space {
         let key = self.key.unwrap_or_default();
         crate::types::Space {
@@ -271,29 +341,42 @@ impl Space {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Content {
+    /// The content's id.
     pub id: Id,
+    /// `page`, `comment`, `attachment` or `folder`.
     #[serde(rename = "type", default)]
     pub kind: Option<String>,
+    /// `current`, `trashed`, `archived` or `draft`.
     #[serde(default)]
     pub status: Option<String>,
+    /// The title; for an attachment, the file name.
     #[serde(default)]
     pub title: Option<String>,
+    /// The space it is in, when it was asked for.
     #[serde(default)]
     pub space: Option<Space>,
+    /// The current version, when it was asked for.
     #[serde(default)]
     pub version: Option<Version>,
+    /// The pages above it, from the top, when they were asked for.
     #[serde(default)]
     pub ancestors: Option<Vec<Ref>>,
+    /// The content, when it was asked for.
     #[serde(default)]
     pub body: Option<Body>,
+    /// Its labels, when they were asked for.
     #[serde(default)]
     pub metadata: Option<Metadata>,
+    /// The fields only its type has.
     #[serde(default)]
     pub extensions: Option<Extensions>,
+    /// Who created it and when.
     #[serde(default)]
     pub history: Option<History>,
+    /// The page a comment or an attachment belongs to.
     #[serde(default)]
     pub container: Option<Ref>,
+    /// Where it can be opened or downloaded.
     #[serde(rename = "_links", default)]
     pub links: Option<Links>,
 }
@@ -348,10 +431,14 @@ impl Content {
             })
     }
 
+    /// The key of its space, when the answer names one.
+    #[must_use]
     pub fn space_key(&self) -> Option<String> {
         self.space.as_ref().and_then(|s| s.key.clone())
     }
 
+    /// The page without its body; `fallback_space` is used when the answer names no
+    /// space.
     pub fn summary(&self, fallback_space: &str) -> PageSummary {
         PageSummary {
             id: PageId::new(self.id.as_string()),
@@ -365,8 +452,7 @@ impl Content {
             status: self
                 .status
                 .as_deref()
-                .map(PageStatus::parse)
-                .unwrap_or(PageStatus::Current),
+                .map_or(PageStatus::Current, PageStatus::parse),
             labels: self.labels(),
             author: self.author(),
             created_at: self.history.as_ref().and_then(|h| h.created_date.clone()),
@@ -376,6 +462,8 @@ impl Content {
         }
     }
 
+    /// The page with its body; `fallback_space` is used when the answer names no space.
+    #[must_use]
     pub fn into_page(self, fallback_space: &str) -> crate::types::Page {
         let summary = self.summary(fallback_space);
         crate::types::Page {
@@ -384,13 +472,14 @@ impl Content {
         }
     }
 
+    /// The attachment; `fallback_page` is used when the answer names no page.
+    #[must_use]
     pub fn into_attachment(self, fallback_page: &PageId) -> crate::types::Attachment {
         let ext = self.extensions.unwrap_or_default();
         let page_id = self
             .container
             .and_then(|c| c.id)
-            .map(|i| PageId::new(i.as_string()))
-            .unwrap_or_else(|| fallback_page.clone());
+            .map_or_else(|| fallback_page.clone(), |i| PageId::new(i.as_string()));
         crate::types::Attachment {
             id: AttachmentId::new(self.id.as_string()),
             page_id,
@@ -404,6 +493,7 @@ impl Content {
 
     /// A v1 comment is *inline* exactly when `extensions.inlineProperties` is present;
     /// there is no other discriminator on Data Center.
+    #[must_use]
     pub fn into_comment(self, fallback_page: &PageId) -> crate::types::Comment {
         let author = self.author();
         let created_at = self
@@ -417,8 +507,7 @@ impl Content {
             .container
             .as_ref()
             .and_then(|c| c.id.as_ref())
-            .map(|i| PageId::new(i.as_string()))
-            .unwrap_or_else(|| fallback_page.clone());
+            .map_or_else(|| fallback_page.clone(), |i| PageId::new(i.as_string()));
 
         let ext = self.extensions.unwrap_or_default();
         let resolved = ext
@@ -469,11 +558,14 @@ impl Content {
     }
 }
 
+/// What a search hit is in: its space.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchContainer {
+    /// The name of the space.
     #[serde(default)]
     pub title: Option<String>,
+    /// The address of the space, relative to the server.
     #[serde(default)]
     pub display_url: Option<String>,
 }
@@ -482,20 +574,26 @@ pub struct SearchContainer {
 /// author and space — search returns a bare content stub otherwise.
 pub const SEARCH_EXPAND: &str = "content.version,content.space";
 
+/// A search hit, as the v1 API sends one.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchResult {
+    /// The content that was found.
     #[serde(default)]
     pub content: Option<Content>,
+    /// Its title, with the match marked.
     #[serde(default)]
     pub title: Option<String>,
+    /// The text around the match.
     #[serde(default)]
     pub excerpt: Option<String>,
+    /// Its address, relative to the server.
     #[serde(default)]
     pub url: Option<String>,
     /// Reported by search itself, so recency survives even unexpanded content.
     #[serde(default)]
     pub last_modified: Option<String>,
+    /// The space it is in.
     #[serde(default)]
     pub result_global_container: Option<SearchContainer>,
 }
@@ -566,12 +664,14 @@ fn recent_content_cql(space_key: &str, kind: &str, minutes: u64) -> String {
 }
 
 /// CQL for the comments of a space added or edited in the last `minutes`.
+#[must_use]
 pub fn recent_comments_cql(space_key: &str, minutes: u64) -> String {
     recent_content_cql(space_key, "comment", minutes)
 }
 
 /// CQL for the attachments of a space added, or given a new version, in the
 /// last `minutes`.
+#[must_use]
 pub fn recent_attachments_cql(space_key: &str, minutes: u64) -> String {
     recent_content_cql(space_key, "attachment", minutes)
 }
@@ -583,6 +683,11 @@ pub fn recent_attachments_cql(space_key: &str, minutes: u64) -> String {
 /// A hit that does not name its container is looked up through the content
 /// endpoint, and one that cannot be placed at all makes the answer "anywhere":
 /// an unattributed comment must not read as "nothing changed".
+///
+/// # Errors
+///
+/// Returns an error when the server cannot be reached, refuses the request, or answers
+/// with something unexpected.
 pub async fn recent_comment_activity(
     http: &crate::http::Http,
     space_key: &str,
@@ -597,6 +702,11 @@ pub async fn recent_comment_activity(
 ///
 /// A file uploaded while writing a comment is an attachment of the page the
 /// comment is on, so it is found here too.
+///
+/// # Errors
+///
+/// Returns an error when the server cannot be reached, refuses the request, or answers
+/// with something unexpected.
 pub async fn recent_attachment_activity(
     http: &crate::http::Http,
     space_key: &str,
@@ -632,25 +742,24 @@ async fn recent_activity(
         if content.kind.as_deref().is_some_and(|k| k != kind) {
             continue;
         }
-        let container = match content.container {
-            Some(container) => container,
-            None => {
-                let id = content.id.as_string();
-                let looked_up: ApiResult<Content> = http
-                    .get_json(
-                        &format!("rest/api/content/{id}"),
-                        &[("expand", "container".to_string())],
-                    )
-                    .await;
-                match looked_up {
-                    Ok(Content {
-                        container: Some(container),
-                        ..
-                    }) => container,
-                    Ok(_) => return Ok(ContentActivity::Unbounded),
-                    Err(ApiError::NotFound(_)) => continue,
-                    Err(e) => return Err(e),
-                }
+        let container = if let Some(container) = content.container {
+            container
+        } else {
+            let id = content.id.as_string();
+            let looked_up: ApiResult<Content> = http
+                .get_json(
+                    &format!("rest/api/content/{id}"),
+                    &[("expand", "container".to_string())],
+                )
+                .await;
+            match looked_up {
+                Ok(Content {
+                    container: Some(container),
+                    ..
+                }) => container,
+                Ok(_) => return Ok(ContentActivity::Unbounded),
+                Err(ApiError::NotFound(_)) => continue,
+                Err(e) => return Err(e),
             }
         };
         if container.kind.as_deref().is_some_and(|k| k != "page") {
@@ -673,6 +782,11 @@ async fn recent_activity(
 /// A 405 is a server without the endpoint, which is exit 9 rather than a
 /// server error; a 404 is left as it is, since it may just as well be a page
 /// that is gone, and the caller is the one who can tell the two apart.
+///
+/// # Errors
+///
+/// Returns an error when the server cannot be reached, refuses the move, or has no such
+/// endpoint.
 pub async fn move_page_to(
     http: &crate::http::Http,
     flavor: Flavor,
@@ -709,17 +823,22 @@ pub const PROBE_TARGET: &str = "0";
 /// to its resource, which answers in its JSON error format that it found no
 /// content; one without it never gets that far, and Jersey answers `null for
 /// uri` (or the request is a 405). An answer that is neither is `unknown`.
-pub async fn probe_move(http: &crate::http::Http) -> ApiResult<Probe> {
+pub async fn probe_move(http: &crate::http::Http) -> Probe {
     let path = format!("rest/api/content/{PROBE_TARGET}/move/append/{PROBE_TARGET}");
     let answer = http
         .put_json::<_, serde_json::Value>(&path, &serde_json::json!({}))
         .await;
-    Ok(classify_move_probe(answer))
+    classify_move_probe(answer)
 }
 
 /// `GET rest/api/content?spaceKey=…&title=…`: the page with exactly this
 /// title in this space, from the database rather than the search index — a
 /// page moved a moment ago is found where it is now.
+///
+/// # Errors
+///
+/// Returns an error when the server cannot be reached, refuses the request, or answers
+/// with something unexpected.
 pub async fn find_page_by_title(
     http: &crate::http::Http,
     space_key: &str,
@@ -740,11 +859,13 @@ pub async fn find_page_by_title(
     Ok(page.results.first().map(|c| c.summary(space_key)))
 }
 
+/// Read the answer to a request that asks whether the server can move pages.
+#[must_use]
 pub fn classify_move_probe(answer: ApiResult<serde_json::Value>) -> Probe {
     match answer {
-        Ok(_) => Probe::Available,
+        Ok(_) | Err(ApiError::Conflict(_)) => Probe::Available,
         Err(ApiError::Server { status: 405, .. }) => Probe::Unavailable,
-        Err(ApiError::NotFound(body)) | Err(ApiError::Server { status: 400, body }) => {
+        Err(ApiError::NotFound(body) | ApiError::Server { status: 400, body }) => {
             if is_route_miss(&body) {
                 Probe::Unavailable
             } else if body.contains("statusCode") {
@@ -753,18 +874,23 @@ pub fn classify_move_probe(answer: ApiResult<serde_json::Value>) -> Probe {
                 Probe::Unknown
             }
         }
-        Err(ApiError::Conflict(_)) => Probe::Available,
         Err(_) => Probe::Unknown,
     }
 }
 
 /// Whether a 404 is "no such route" rather than "no such content".
+#[must_use]
 pub fn is_route_miss(body: &str) -> bool {
     body.contains("null for uri") || !body.contains("statusCode")
 }
 
 /// `GET rest/api/content/{id}/restriction/byOperation`: the operations whose
 /// restriction names at least one person or group.
+///
+/// # Errors
+///
+/// Returns an error when the server cannot be reached, refuses the request, or answers
+/// with something unexpected.
 pub async fn page_restrictions(http: &crate::http::Http, id: &PageId) -> ApiResult<Vec<String>> {
     let raw: serde_json::Value = http
         .get_json(
@@ -776,6 +902,7 @@ pub async fn page_restrictions(http: &crate::http::Http, id: &PageId) -> ApiResu
 }
 
 /// The operations of a `restriction/byOperation` answer that restrict anyone.
+#[must_use]
 pub fn restricted_operations(raw: &serde_json::Value) -> Vec<String> {
     let Some(map) = raw.as_object() else {
         return Vec::new();
@@ -798,6 +925,11 @@ pub fn restricted_operations(raw: &serde_json::Value) -> Vec<String> {
 
 /// `GET rest/api/content/{id}?expand=operations`: what the signed-in user may
 /// do. `None` when the server ignores the expansion.
+///
+/// # Errors
+///
+/// Returns an error when the server cannot be reached, refuses the request, or answers
+/// with something unexpected.
 pub async fn page_operations(
     http: &crate::http::Http,
     id: &PageId,
@@ -812,6 +944,7 @@ pub async fn page_operations(
 }
 
 /// The `operation` names of an `operations` expansion, or `None` without one.
+#[must_use]
 pub fn operations_of(raw: &serde_json::Value) -> Option<Vec<String>> {
     let list = raw["operations"].as_array()?;
     let mut out: Vec<String> = list
@@ -873,7 +1006,11 @@ mod tests {
                 "group": { "results": [], "size": 0 } } }
         });
         assert_eq!(restricted_operations(&raw), ["update"]);
-        assert!(restricted_operations(&serde_json::json!({})).is_empty());
+        assert!(
+            restricted_operations(&serde_json::json!({})).is_empty(),
+            "{:?}",
+            restricted_operations(&serde_json::json!({}))
+        );
     }
 
     #[test]
@@ -1109,6 +1246,6 @@ mod tests {
             "title": "a user", "url": "/people/1"
         }))
         .unwrap();
-        assert!(r.into_domain(|u| u.to_string()).is_none());
+        assert!(r.into_domain(ToString::to_string).is_none());
     }
 }

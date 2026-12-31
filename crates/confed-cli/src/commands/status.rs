@@ -4,6 +4,7 @@ use crate::cli::StatusArgs;
 use crate::context::Context;
 use crate::output::{plural, Output};
 use confed_core::error::{ExitCode, Result};
+use confed_core::sync::FetchOptions;
 use confed_core::worktree::{self, PageState, PageStatus, Scan};
 use serde::Serialize;
 use serde_json::json;
@@ -35,6 +36,17 @@ struct StatusEntry {
     attachments_pending: usize,
 }
 
+/// A status section: which state it lists, its heading, and how to color it.
+type Section = (
+    PageState,
+    &'static str,
+    fn(&crate::output::Style, &str) -> String,
+);
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes the field by reference"
+)]
 fn is_zero(n: &usize) -> bool {
     *n == 0
 }
@@ -51,9 +63,7 @@ fn comment_counts(ws: &confed_core::workspace::Workspace, page: &PageStatus) -> 
             .absolute(&confed_core::paths::sidecar_for(&page.path))
             .join(confed_core::comments::COMMENTS_FILENAME);
         if let Ok(text) = std::fs::read_to_string(sidecar) {
-            if let Ok(parsed) = confed_core::comments::parse(&text) {
-                drafts += parsed.drafts().count();
-            }
+            drafts += confed_core::comments::parse(&text).drafts().count();
         }
     }
     if let Ok(records) = ws.state().page_comments(page_id) {
@@ -80,16 +90,25 @@ fn attachment_count(ws: &confed_core::workspace::Workspace, page: &PageStatus) -
     let sidecar = ws.absolute(&confed_core::paths::sidecar_for(&page.path));
     let recorded = ws.state().page_attachments(page_id).unwrap_or_default();
     confed_core::attachments::unpushed_attachments(&sidecar, &recorded)
-        .map(|pending| pending.len())
-        .unwrap_or(0)
+        .map_or(0, |pending| pending.len())
 }
 
+/// Run `confed status` from the last fetched state.
+///
+/// # Errors
+///
+/// Returns an error when the workspace cannot be read, or a path names no page.
 pub fn run(ctx: &mut Context, args: &StatusArgs) -> Result<Output> {
     let ws = ctx.workspace()?;
     let scan = worktree::scan(ws)?;
-    render(ctx, args, scan)
+    render(ctx, args, &scan)
 }
 
+/// Run `confed status --fetch`: read the server first, then report.
+///
+/// # Errors
+///
+/// Returns an error when the server cannot be read, or the workspace cannot be written.
 pub async fn run_with_fetch(ctx: &mut Context, args: &StatusArgs) -> Result<Output> {
     let mut stale = Vec::new();
     if args.fetch {
@@ -98,15 +117,15 @@ pub async fn run_with_fetch(ctx: &mut Context, args: &StatusArgs) -> Result<Outp
         let ws = ctx.workspace_mut()?;
         let _lock = ws.lock()?;
         stale = engine
-            .fetch(ws, &Default::default())
+            .fetch(ws, &FetchOptions::default())
             .await?
             .staleness_warnings();
     }
     let scan = worktree::scan(ctx.workspace()?)?;
-    Ok(render(ctx, args, scan)?.warn_all(stale))
+    Ok(render(ctx, args, &scan)?.warn_all(stale))
 }
 
-fn render(ctx: &Context, args: &StatusArgs, scan: Scan) -> Result<Output> {
+fn render(ctx: &Context, args: &StatusArgs, scan: &Scan) -> Result<Output> {
     let style = &ctx.style;
     let ws = ctx.workspace()?;
     let space = ws.space_key().unwrap_or_default();
@@ -159,7 +178,7 @@ fn render(ctx: &Context, args: &StatusArgs, scan: Scan) -> Result<Output> {
             &space,
             last_fetch.as_deref(),
             clean,
-            &scan,
+            scan,
             &counts,
             &attachments,
         )
@@ -169,11 +188,11 @@ fn render(ctx: &Context, args: &StatusArgs, scan: Scan) -> Result<Output> {
     let human = if args.summary {
         render_summary(&result)
     } else if args.short {
-        render_short(&scan, &counts, &attachments)
+        render_short(scan, &counts, &attachments)
     } else {
         render_long(
             ctx,
-            &scan,
+            scan,
             &counts,
             &attachments,
             &space,
@@ -283,10 +302,10 @@ fn render_short(scan: &Scan, counts: &[(usize, usize)], attachments: &[usize]) -
         };
         let mut line = format!("{code} {}", display_path(page));
         if drafts > 0 {
-            line.push_str(&format!("  +{drafts} comment"));
+            let _ = write!(line, "  +{drafts} comment");
         }
         if files > 0 {
-            line.push_str(&format!("  +{files} attachment"));
+            let _ = write!(line, "  +{files} attachment");
         }
         let _ = writeln!(out, "{line}");
     }
@@ -296,6 +315,10 @@ fn render_short(scan: &Scan, counts: &[(usize, usize)], attachments: &[usize]) -
     out
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one section of the report after another"
+)]
 fn render_long(
     ctx: &Context,
     scan: &Scan,
@@ -316,13 +339,6 @@ fn render_long(
             let _ = writeln!(out, "{}", style.dim("Never fetched — run `confed fetch`"));
         }
     }
-
-    /// A status section: which state it lists, its heading, and how to color it.
-    type Section = (
-        PageState,
-        &'static str,
-        fn(&crate::output::Style, &str) -> String,
-    );
 
     let sections: [Section; 8] = [
         (
@@ -497,9 +513,7 @@ fn render_long(
         }
     }
 
-    if !any {
-        let _ = writeln!(out, "\n{}", style.green("Everything is in sync."));
-    } else {
+    if any {
         let modified = scan
             .pages
             .iter()
@@ -519,6 +533,8 @@ fn render_long(
                 plural(incoming, "page", "pages")
             ))
         );
+    } else {
+        let _ = writeln!(out, "\n{}", style.green("Everything is in sync."));
     }
     out
 }

@@ -216,7 +216,7 @@ mod tests {
     /// A 10k-line page must render in well under a frame.
     #[test]
     fn large_pages_render_quickly() {
-        let big: String = (0..10_000).map(|i| format!("line {i}\n")).collect();
+        let big = (0..10_000).fold(String::new(), |all, i| all + &format!("line {i}\n"));
         let started = std::time::Instant::now();
         let lines = render_markdown(&big);
         assert_eq!(lines.len(), 10_000);

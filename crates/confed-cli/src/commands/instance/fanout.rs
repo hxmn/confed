@@ -131,6 +131,10 @@ fn has_work(result: &Value) -> bool {
 
 /// Every space's dry run first, all of it shown; then, once confirmed, the
 /// push in each space that has something to send.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one step after another, in the order the server needs"
+)]
 pub async fn push(
     ctx: &mut Context,
     args: &InstancePushArgs,
@@ -196,11 +200,12 @@ pub async fn push(
 
     let mut preview = report(ctx, planned, json!({ "dry_run": true }));
     for run in &refused {
-        preview.human.push_str(&format!(
-            "{}\n",
+        let _ = writeln!(
+            preview.human,
+            "{}",
             ctx.style
                 .red(&format!("{}: refused, not pushed", run.member.space_key))
-        ));
+        );
     }
     if !ctx.global.yes {
         if !ctx.is_interactive() {
@@ -241,6 +246,7 @@ pub async fn push(
     Ok(report(ctx, runs, json!({ "dry_run": false })))
 }
 
+#[expect(clippy::too_many_lines, reason = "one check after another")]
 pub async fn doctor(
     ctx: &mut Context,
     args: &InstanceDoctorArgs,
@@ -446,7 +452,7 @@ pub async fn doctor(
     }
     drop(spaces);
 
-    let root_report = doctor::report(ctx, checks);
+    let root_report = doctor::report(ctx, &checks);
     let failed = root_report.exit != ExitCode::Ok;
 
     let single = DoctorArgs {

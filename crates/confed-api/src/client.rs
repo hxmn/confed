@@ -8,14 +8,22 @@
 
 use crate::admin::AdminClient;
 use crate::error::ApiResult;
-use crate::types::*;
+use crate::types::{
+    Attachment, AttachmentId, BodyFormat, Capabilities, Comment, CommentActivity, CommentId,
+    CommentKind, ContentActivity, Flavor, InlineAnchor, MovePosition, NewPage, NewSpace, Page,
+    PageId, PageSummary, PageUpdate, PageVersion, Position, Probe, SearchResult, Space, SpaceId,
+    User, UserReference,
+};
 use async_trait::async_trait;
 use std::path::Path;
 
+/// A connection to one Confluence server, the same for Cloud and Data Center.
 #[async_trait]
 pub trait ConfluenceClient: Send + Sync {
+    /// What this server can do.
     fn capabilities(&self) -> &Capabilities;
 
+    /// Which kind of Confluence this is.
     fn flavor(&self) -> Flavor {
         self.capabilities().flavor
     }
@@ -26,6 +34,7 @@ pub trait ConfluenceClient: Send + Sync {
     /// Browser URL for a page (not an API URL).
     fn page_url(&self, page: &PageId, space_key: &str) -> String;
 
+    /// The user the credential belongs to.
     async fn whoami(&self) -> ApiResult<User>;
 
     /// Resolve somebody mentioned in page content.
@@ -37,7 +46,9 @@ pub trait ConfluenceClient: Send + Sync {
     /// Browser URL for a person's profile page, in whatever form this site uses.
     fn user_profile_url(&self, user: &User) -> String;
 
+    /// The space with this key.
     async fn get_space(&self, key: &str) -> ApiResult<Space>;
+    /// The spaces the credential can see, at most `limit` of them.
     async fn list_spaces(&self, limit: Option<usize>) -> ApiResult<Vec<Space>>;
 
     /// The archived spaces, which [`Self::list_spaces`] leaves out.
@@ -76,6 +87,7 @@ pub trait ConfluenceClient: Send + Sync {
     /// Every page in the space, bodies excluded.
     async fn list_pages(&self, space: &SpaceId) -> ApiResult<Vec<PageSummary>>;
 
+    /// One page, with its body unless `body` says otherwise.
     async fn get_page(&self, id: &PageId, body: BodyFormat) -> ApiResult<Page>;
 
     /// A page's place and version without its body: for what polls a page,
@@ -91,14 +103,18 @@ pub trait ConfluenceClient: Send + Sync {
         Ok(None)
     }
 
+    /// Everything about a page but its content.
     async fn get_page_summary(&self, id: &PageId) -> ApiResult<PageSummary> {
         Ok(self.get_page(id, BodyFormat::Storage).await?.summary)
     }
+    /// Create a page, as its first version.
     async fn create_page(&self, new: &NewPage) -> ApiResult<Page>;
     /// `update.version` must be `base + 1`; a stale value must surface as
     /// [`crate::error::ApiError::Conflict`].
     async fn update_page(&self, id: &PageId, update: &PageUpdate) -> ApiResult<Page>;
+    /// Move a page to the trash.
     async fn delete_page(&self, id: &PageId) -> ApiResult<()>;
+    /// Place a page under `new_parent`, at `position` among its children.
     async fn move_page(
         &self,
         id: &PageId,
@@ -160,18 +176,25 @@ pub trait ConfluenceClient: Send + Sync {
         Ok(None)
     }
 
+    /// The labels on a page, by name.
     async fn get_labels(&self, id: &PageId) -> ApiResult<Vec<String>>;
+    /// Put a label on a page.
     async fn add_label(&self, id: &PageId, label: &str) -> ApiResult<()>;
+    /// Take a label off a page.
     async fn remove_label(&self, id: &PageId, label: &str) -> ApiResult<()>;
 
+    /// The files attached to a page.
     async fn list_attachments(&self, id: &PageId) -> ApiResult<Vec<Attachment>>;
+    /// Write an attachment's content to `dest`; returns how many bytes that was.
     async fn download_attachment(&self, attachment: &Attachment, dest: &Path) -> ApiResult<u64>;
+    /// Attach a file to a page, as a new version of `existing` when that is given.
     async fn upload_attachment(
         &self,
         page: &PageId,
         file: &Path,
         existing: Option<&AttachmentId>,
     ) -> ApiResult<Attachment>;
+    /// Delete an attachment, with all its versions.
     async fn delete_attachment(&self, id: &AttachmentId) -> ApiResult<()>;
     /// Where in `space` an attachment was added, or given a new version, in
     /// the last `minutes` minutes.
@@ -193,6 +216,7 @@ pub trait ConfluenceClient: Send + Sync {
         ))
     }
 
+    /// Every comment on a page: footer and inline, open and resolved.
     async fn list_comments(&self, page: &PageId) -> ApiResult<Vec<Comment>>;
     /// Where in `space` a comment was added or edited in the last `minutes`
     /// minutes.
@@ -213,6 +237,7 @@ pub trait ConfluenceClient: Send + Sync {
             "find recently changed comments",
         ))
     }
+    /// Post a page comment, or a reply when `reply_to` names a comment.
     async fn add_footer_comment(
         &self,
         page: &PageId,
@@ -238,6 +263,7 @@ pub trait ConfluenceClient: Send + Sync {
         self.add_footer_comment(page, body_storage, Some(parent))
             .await
     }
+    /// Mark a comment thread as resolved.
     async fn resolve_comment(&self, id: &CommentId) -> ApiResult<()>;
     /// Replace a comment's body.
     async fn update_comment(
@@ -258,9 +284,12 @@ pub trait ConfluenceClient: Send + Sync {
         Ok(None)
     }
 
+    /// Run a CQL query and return at most `limit` hits.
     async fn search_cql(&self, cql: &str, limit: usize) -> ApiResult<Vec<SearchResult>>;
 
+    /// The history of a page, newest first, at most `limit` versions.
     async fn get_page_versions(&self, id: &PageId, limit: usize) -> ApiResult<Vec<PageVersion>>;
+    /// A page as it was at `version`.
     async fn get_page_at_version(&self, id: &PageId, version: u32) -> ApiResult<Page>;
 
     /// The administration half of the API, where this client has one: users,

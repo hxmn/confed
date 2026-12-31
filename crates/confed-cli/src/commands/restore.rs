@@ -13,6 +13,12 @@ use confed_core::error::{ConfedError, Result};
 use confed_core::sync::{write_atomic, PushOptions};
 use serde_json::json;
 
+/// Run `confed restore`.
+///
+/// # Errors
+///
+/// Returns an error when the page is not known, the server has no such version, or a
+/// push fails.
 pub async fn run(ctx: &mut Context, args: &RestoreArgs) -> Result<Output> {
     let page_id = ctx.resolve_page(&args.page)?;
     let record = ctx

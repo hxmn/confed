@@ -1,7 +1,12 @@
 //! Refreshing `.state.db` from the server: the listing, page bodies, and the
 //! attachments and comments read with them.
 
-use super::*;
+use super::{
+    attachments, hash_str, now, worktree, AttachmentRecord, BTreeMap, BTreeSet, BodyFormat,
+    Comment, CommentKind, CommentRecord, ConfedError, FuturesUnordered, HashMap, Page, PageId,
+    RemotePage, Result, Serialize, SyncEngine, Workspace,
+};
+use futures::StreamExt;
 
 /// Workspace setting holding when the stored comments were last known to be
 /// current: the start of the last fetch that asked the server which comments
@@ -15,7 +20,7 @@ pub const ATTACHMENTS_CHECKED_AT_KEY: &str = "attachments_checked_at";
 /// How far past the last check a search for changes reaches back. It covers
 /// the server's search index catching up with an edit, and costs only
 /// re-reading the pages touched in that window.
-pub(super) const CHECK_OVERLAP_MINUTES: u64 = 15;
+pub(super) const CHECK_OVERLAP_MINUTES: u32 = 15;
 
 /// What a page carries beside its body. Each has versions of its own, so the
 /// page's version says nothing about either: a file attached to a page, or a
@@ -49,6 +54,10 @@ pub(super) const CONTAINED_PAGES_KEY: &str = "contained_pages";
 
 /// Pages the last listing found in a container rather than at the top of the
 /// space, though they show no parent page.
+///
+/// # Errors
+///
+/// Returns an error when the state database cannot be read.
 pub fn contained_pages(ws: &Workspace) -> Result<std::collections::HashSet<String>> {
     Ok(ws
         .state()
@@ -59,6 +68,7 @@ pub fn contained_pages(ws: &Workspace) -> Result<std::collections::HashSet<Strin
         .collect())
 }
 
+/// What a fetch should read.
 #[derive(Clone, Debug, Default)]
 pub struct FetchOptions {
     /// Restrict to these page ids; empty means the whole space.
@@ -73,17 +83,22 @@ pub struct FetchOptions {
 /// A fetch that would mark at least this many pages deleted…
 const MASS_DELETE_MIN: usize = 5;
 
+/// What a fetch did.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct FetchOutcome {
     /// Stopped by Ctrl-C: what is listed was done, and the rest is left for
     /// the next run. Only in the JSON when true.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub interrupted: bool,
+    /// How many pages were downloaded.
     pub fetched: usize,
+    /// How many pages had not changed.
     pub unchanged: usize,
     /// Pages whose content came from `.pages.db` instead of the network.
     pub from_cache: usize,
+    /// The ids of the pages that are gone from the server.
     pub deleted_on_remote: Vec<String>,
+    /// The pages that could not be read.
     pub failed: Vec<FailedPage>,
     /// True when an interrupted fetch was continued rather than restarted.
     pub resumed: bool,
@@ -115,6 +130,7 @@ pub struct FetchOutcome {
 
 impl FetchOutcome {
     /// What to tell the user when the comment check failed.
+    #[must_use]
     pub fn comment_check_warning(&self) -> Option<String> {
         let reason = self.comment_check_failed.as_deref()?;
         Some(format!(
@@ -125,6 +141,7 @@ impl FetchOutcome {
     }
 
     /// What to tell the user when the attachment check failed.
+    #[must_use]
     pub fn attachment_check_warning(&self) -> Option<String> {
         let reason = self.attachment_check_failed.as_deref()?;
         Some(format!(
@@ -137,6 +154,7 @@ impl FetchOutcome {
     /// What a command that fetches first — `status --fetch`, `diff --remote`
     /// — must say for what it then shows not to pass for current: pages that
     /// could not be read, a fetch cut short, and the checks above.
+    #[must_use]
     pub fn staleness_warnings(&self) -> Vec<String> {
         let mut out = Vec::new();
         if self.interrupted {
@@ -161,6 +179,7 @@ impl FetchOutcome {
 
     /// Both of the above, for whoever reports a fetch — and the pages that sit
     /// under something confed does not sync.
+    #[must_use]
     pub fn check_warnings(&self) -> Vec<String> {
         let containers = (!self.under_containers.is_empty()).then(|| {
             let mut kinds: Vec<&str> = self
@@ -206,10 +225,14 @@ impl FetchOutcome {
     }
 }
 
+/// A page the server would not give or take.
 #[derive(Clone, Debug, Serialize)]
 pub struct FailedPage {
+    /// The page's id.
     pub page_id: String,
+    /// The page's title.
     pub title: String,
+    /// Why it failed.
     pub error: String,
     /// The page's file, where the failure is a push's and the file is known.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -468,14 +491,14 @@ pub(super) fn trusted_mark(value: &str) -> Option<chrono::DateTime<chrono::Utc>>
     let mark = chrono::DateTime::parse_from_rfc3339(value)
         .ok()?
         .with_timezone(&chrono::Utc);
-    let drift = chrono::Duration::minutes(CHECK_OVERLAP_MINUTES as i64);
+    let drift = chrono::Duration::minutes(i64::from(CHECK_OVERLAP_MINUTES));
     (mark <= chrono::Utc::now() + drift).then_some(mark)
 }
 
 /// Whole minutes from `mark` to now, rounded up; none for a mark slightly
 /// ahead of the clock.
 pub(super) fn minutes_since(mark: chrono::DateTime<chrono::Utc>) -> u64 {
-    let seconds = (chrono::Utc::now() - mark).num_seconds().max(0) as u64;
+    let seconds = u64::try_from((chrono::Utc::now() - mark).num_seconds()).unwrap_or(0);
     seconds.div_ceil(60)
 }
 
@@ -513,6 +536,11 @@ pub(super) fn restore_extras(
 
 impl SyncEngine {
     /// Refresh `.state.db`'s view of the server. Working files are untouched.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the space cannot be listed, or the state database cannot
+    /// be written. A page that cannot be read is in the outcome instead.
     pub async fn fetch(&self, ws: &mut Workspace, opts: &FetchOptions) -> Result<FetchOutcome> {
         Ok(self.fetch_tracking(ws, opts).await?.0)
     }
@@ -597,6 +625,10 @@ impl SyncEngine {
 
     /// [`Self::fetch`], also naming the pages whose attachments and comments
     /// this run read, so a pull that must re-read some does not ask twice.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one step after another, sharing the listing"
+    )]
     pub(super) async fn fetch_tracking(
         &self,
         ws: &mut Workspace,
@@ -838,7 +870,7 @@ impl SyncEngine {
             {
                 self.progress
                     .stage(&format!("Checking {}", extra.name()), None);
-                let minutes = minutes_since(mark) + CHECK_OVERLAP_MINUTES;
+                let minutes = minutes_since(mark) + u64::from(CHECK_OVERLAP_MINUTES);
                 let activity = match extra {
                     Extra::Attachments => {
                         self.client
@@ -955,6 +987,7 @@ impl SyncEngine {
     ///
     /// Fetch concurrently, write serially: the SQLite connection is not shared
     /// across tasks, and one writer keeps every page's write atomic.
+    #[expect(clippy::too_many_lines, reason = "one arm per answer")]
     pub(super) async fn run_fetches(
         &self,
         ws: &mut Workspace,
@@ -982,7 +1015,7 @@ impl SyncEngine {
                 Ok((id, Fetched::Page(fetched))) => {
                     let title = &fetched.page.summary.title;
                     self.progress.item(title);
-                    self.store_fetched(ws, &id, &fetched)?;
+                    Self::store_fetched(ws, &id, &fetched)?;
                     tally.fetched += 1;
                     match &fetched.attachments {
                         Ok(_) => tally.read.attachments.push(id.clone()),
@@ -1031,7 +1064,7 @@ impl SyncEngine {
                         };
                         match attachments {
                             Some(Ok(listed)) => {
-                                if self.refresh_attachments(ws, &id, &listed)? {
+                                if Self::refresh_attachments(ws, &id, &listed)? {
                                     tally.attachments_changed.push(id.clone());
                                 }
                                 tally.attachments_refreshed += 1;
@@ -1045,7 +1078,7 @@ impl SyncEngine {
                         }
                         match comments {
                             Some(Ok(comments)) => {
-                                if self.store_comments(ws, &id, &comments, true)? {
+                                if Self::store_comments(ws, &id, &comments, true)? {
                                     tally.comments_changed.push(id.clone());
                                 }
                                 tally.comments_refreshed += 1;
@@ -1226,17 +1259,11 @@ impl SyncEngine {
 
     /// Everything read for one page goes into the state as one transaction:
     /// a body never lands without the attachments and comments read with it.
-    pub(super) fn store_fetched(
-        &self,
-        ws: &mut Workspace,
-        id: &str,
-        fetched: &FetchedPage,
-    ) -> Result<()> {
-        ws.atomically(|ws| self.store_fetched_now(ws, id, fetched))
+    pub(super) fn store_fetched(ws: &mut Workspace, id: &str, fetched: &FetchedPage) -> Result<()> {
+        ws.atomically(|ws| Self::store_fetched_now(ws, id, fetched))
     }
 
     pub(super) fn store_fetched_now(
-        &self,
         ws: &mut Workspace,
         id: &str,
         fetched: &FetchedPage,
@@ -1270,13 +1297,13 @@ impl SyncEngine {
         let mut owed: Vec<&str> = Vec::new();
         match &fetched.attachments {
             Ok(attachments) => {
-                self.store_attachments(ws, id, attachments)?;
+                Self::store_attachments(ws, id, attachments)?;
             }
             Err(_) => owed.push(Extra::Attachments.name()),
         }
         match &fetched.comments {
             Ok(comments) => {
-                self.store_comments(ws, id, comments, false)?;
+                Self::store_comments(ws, id, comments, false)?;
             }
             Err(_) => owed.push(Extra::Comments.name()),
         }
@@ -1318,7 +1345,6 @@ impl SyncEngine {
     /// take the local copy away — and for a push in between not to upload it
     /// back.
     pub(super) fn store_attachments(
-        &self,
         ws: &mut Workspace,
         id: &str,
         listed: &[confed_api::Attachment],
@@ -1396,12 +1422,11 @@ impl SyncEngine {
     /// [`Self::store_attachments`] for a list read without its page: the
     /// snapshot the cache took at the page's version follows.
     pub(super) fn refresh_attachments(
-        &self,
         ws: &mut Workspace,
         id: &str,
         listed: &[confed_api::Attachment],
     ) -> Result<bool> {
-        let changed = self.store_attachments(ws, id, listed)?;
+        let changed = Self::store_attachments(ws, id, listed)?;
         if let (Ok(cache), Some(remote)) = (ws.page_store(), ws.state().get_remote(id)?) {
             cache.refresh_attachments(id, remote.version, &serde_json::to_string(listed)?)?;
         }
@@ -1415,7 +1440,6 @@ impl SyncEngine {
     /// moved, so where confed last placed each anchor in it still holds, and is
     /// kept rather than recomputed from the server's bare selection.
     pub(super) fn store_comments(
-        &self,
         ws: &mut Workspace,
         id: &str,
         comments: &[Comment],
@@ -1474,14 +1498,19 @@ impl SyncEngine {
     /// files — the sidecar and the marks in the page body — in line with them.
     /// Unsent drafts and resolve requests are kept. Returns whether the
     /// comments had changed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the server cannot be read, or the workspace cannot be
+    /// written.
     pub async fn refresh_comments(&self, ws: &mut Workspace, page_id: &str) -> Result<bool> {
         let record = ws
             .state()
             .get_page(page_id)?
             .ok_or_else(|| ConfedError::NotFound(format!("no page {page_id} in this workspace")))?;
         let comments = self.client.list_comments(&PageId::new(page_id)).await?;
-        self.store_comments(ws, page_id, &comments, true)?;
-        self.write_comments_sidecar(ws, page_id, &record.title, &record.local_path, true)
+        Self::store_comments(ws, page_id, &comments, true)?;
+        Self::write_comments_sidecar(ws, page_id, &record.title, &record.local_path, true)
     }
 
     /// Look up everyone mentioned in the fetched bodies who is not cached yet.

@@ -7,6 +7,7 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{Read, Seek, Write};
 use std::path::Path;
 
+/// The name of the lock file in a workspace.
 pub const LOCK_FILENAME: &str = ".confed.lock";
 
 /// Held for the duration of a mutating command; released on drop.
@@ -24,6 +25,11 @@ pub struct WorkspaceLock {
 
 impl WorkspaceLock {
     /// Take the lock, or explain who holds it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when another confed holds the lock, or the lock file cannot be
+    /// written.
     pub fn acquire(dir: &Path) -> Result<Self> {
         let path = dir.join(LOCK_FILENAME);
         let opened = OpenOptions::new()
@@ -90,7 +96,9 @@ mod tests {
 
     #[test]
     fn the_lock_is_exclusive_and_released_on_drop() {
-        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let _serial = SERIAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();
         let lock = WorkspaceLock::acquire(dir.path()).unwrap();
 
@@ -107,7 +115,9 @@ mod tests {
     /// a pid — locks nothing: only a live holder does.
     #[test]
     fn a_leftover_lock_file_does_not_wedge_the_workspace() {
-        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let _serial = SERIAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();
         for leftover in ["0\n", "999999\n", "garbage", ""] {
             std::fs::write(dir.path().join(LOCK_FILENAME), leftover).unwrap();
@@ -122,7 +132,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_lock_held_by_another_process_is_refused_until_it_exits() {
-        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let _serial = SERIAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(LOCK_FILENAME);
         std::fs::write(&path, "").unwrap();

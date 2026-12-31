@@ -36,11 +36,7 @@ pub async fn run(
     let rel = instance::default_dir(&key);
 
     let dir = instance.root().join(&rel);
-    let folder_taken = !args.no_clone
-        && dir
-            .read_dir()
-            .map(|mut d| d.next().is_some())
-            .unwrap_or(false);
+    let folder_taken = !args.no_clone && dir.read_dir().is_ok_and(|mut d| d.next().is_some());
     let folder_error = || {
         ConfedError::refused(
             "dir_not_empty",
@@ -70,7 +66,7 @@ pub async fn run(
         if let Some(plan) = &permissions {
             steps.extend(plan.steps());
         }
-        let mut output = space::plan(ctx, &new, &checks, steps);
+        let mut output = space::plan(ctx, &new, &checks, &steps);
         if let Some(plan) = &permissions {
             output.result["permissions"] = plan.preview();
         }
@@ -169,10 +165,10 @@ async fn clone(
             let entry = out.result["spaces"][0].clone();
             let failure =
                 (out.exit != ExitCode::Ok || entry["status"] != json!("cloned")).then(|| {
-                    out.errors
-                        .first()
-                        .map(|e| e.message.clone())
-                        .unwrap_or_else(|| format!("it ended with exit code {}", out.exit.as_i32()))
+                    out.errors.first().map_or_else(
+                        || format!("it ended with exit code {}", out.exit.as_i32()),
+                        |e| e.message.clone(),
+                    )
                 });
             (entry, failure, out.warnings)
         }
@@ -207,7 +203,11 @@ async fn clone(
         human,
         "{} into {dir}/ ({})",
         ctx.style.green("Cloned"),
-        crate::output::plural(pages as usize, "page", "pages")
+        crate::output::plural(
+            usize::try_from(pages).unwrap_or(usize::MAX),
+            "page",
+            "pages"
+        )
     );
     Output::new(
         json!({

@@ -21,10 +21,15 @@ use confed_dc::DcClient;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+/// What every command works with: the global options, the settings and the workspace.
 pub struct Context {
+    /// The options every command takes.
     pub global: GlobalArgs,
+    /// The directory the command runs in.
     pub cwd: PathBuf,
+    /// Where the value of a setting comes from.
     pub resolver: ConfigResolver,
+    /// How output is colored.
     pub style: Style,
     workspace: Option<Workspace>,
     /// Why the workspace found here could not be opened — a database from a
@@ -43,6 +48,11 @@ pub struct Context {
 
 impl Context {
     /// Build without requiring an initialized workspace.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the current directory is gone, or the stored configuration
+    /// cannot be read.
     pub fn build(global: GlobalArgs) -> Result<Self> {
         let cwd = match &global.directory {
             Some(dir) => dir.clone(),
@@ -92,6 +102,10 @@ impl Context {
 
     /// A context for one member workspace of an instance command: it never
     /// prompts, prints nothing of its own, and uses the instance's client.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the workspace of the space cannot be opened.
     pub fn for_member(
         parent: &Context,
         ws: Workspace,
@@ -117,11 +131,16 @@ impl Context {
     }
 
     /// The instance root this directory is in, opened.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the directory is not in an instance.
     pub fn instance(&self) -> Result<Instance> {
         let root = self.instance_root.as_ref().ok_or_else(not_an_instance)?;
         Instance::open(root)
     }
 
+    /// The instance root above this directory, when there is one.
     pub fn instance_root(&self) -> Option<&std::path::Path> {
         self.instance_root.as_deref()
     }
@@ -141,6 +160,11 @@ impl Context {
 
     /// The workspace, or the "run confed init" error — which, at an instance
     /// root, points at the commands that work there.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the directory is not in a workspace, or the workspace
+    /// cannot be opened.
     pub fn workspace(&self) -> Result<&Workspace> {
         self.workspace.as_ref().ok_or_else(|| self.no_workspace())
     }
@@ -173,47 +197,85 @@ impl Context {
         }
     }
 
+    /// The workspace, to change it; an error when this directory has none.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the directory is not in a workspace, or the workspace
+    /// cannot be opened.
+    #[expect(
+        clippy::missing_panics_doc,
+        reason = "the workspace has just been opened"
+    )]
     pub fn workspace_mut(&mut self) -> Result<&mut Workspace> {
         if self.workspace.is_none() {
             return Err(self.no_workspace());
         }
-        Ok(self.workspace.as_mut().expect("checked above"))
+        Ok(self
+            .workspace
+            .as_mut()
+            .expect("workspace() has just opened it"))
     }
 
     /// Move the workspace out of the context.
     ///
     /// The TUI needs to own it: long operations run on the tokio runtime, and
     /// the workspace (a SQLite connection) travels with them.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the directory is not in a workspace, or the workspace
+    /// cannot be opened.
+    #[expect(
+        clippy::missing_panics_doc,
+        reason = "the workspace has just been opened"
+    )]
     pub fn take_workspace(&mut self) -> Result<Workspace> {
         if self.workspace.is_none() {
             return Err(self.no_workspace());
         }
-        Ok(self.workspace.take().expect("checked above"))
+        Ok(self
+            .workspace
+            .take()
+            .expect("workspace() has just opened it"))
     }
 
+    /// Whether this directory is in a workspace.
     pub fn has_workspace(&self) -> bool {
         self.workspace.is_some()
     }
 
+    /// Use this workspace from now on.
     pub fn set_workspace(&mut self, ws: Workspace) {
         self.workspace = Some(ws);
     }
 
+    /// Whether the user can be asked a question.
     pub fn is_interactive(&self) -> bool {
         self.resolver.is_interactive()
     }
 
     /// Resolve the base URL through the full precedence chain.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when no value is set and there is nobody to ask.
     pub fn base_url(&self) -> Result<Resolved<String>> {
         self.resolver
             .require(&config::BASE_URL, self.global.base_url.as_deref())
     }
 
+    /// The space key, and where it came from.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when no value is set and there is nobody to ask.
     pub fn space_key(&self) -> Result<Resolved<String>> {
         self.resolver
             .require(&config::SPACE, self.global.space_flag())
     }
 
+    /// How many requests may run at a time.
     pub fn concurrency(&self) -> usize {
         self.global
             .concurrency
@@ -242,12 +304,20 @@ impl Context {
 
     /// The stored session: the workspace's own, or else — for a member of an
     /// instance root — the one the root keeps for all its spaces.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a session is there and cannot be read.
     pub fn session(&self) -> Result<Option<Session>> {
         Ok(self.session_store()?.and_then(|(_, session)| session))
     }
 
     /// The store the session comes from, without creating one where there is
     /// none: a workspace's `.session.db`, else the instance root's shared one.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a session is there and cannot be read.
     pub fn session_store(&self) -> Result<Option<(SessionStore, Option<Session>)>> {
         if let Some(ws) = &self.workspace {
             if SessionStore::exists(ws.root()) {
@@ -269,21 +339,24 @@ impl Context {
     /// Read credentials into memory. Call this from `main` before entering the
     /// runtime, and only for commands that actually talk to the server — an
     /// offline `status` should never wake the OS keyring.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the secret cannot be read from where it is kept.
     pub fn preload_credentials(&mut self) -> Result<()> {
         let session = self.session()?;
         self.secret = Some(self.resolve_secret(session.as_ref())?);
         Ok(())
     }
 
-    /// Provide the secret directly, for `init` (which prompts for it itself).
-    #[allow(dead_code)]
-    pub fn set_secret(&mut self, secret: Secret) {
-        self.secret = Some(secret);
-    }
-
     /// Work out flavor, credentials and base URL, then build the right client.
     ///
     /// [`preload_credentials`](Self::preload_credentials) must have run first.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the address or the credential is missing, or the client
+    /// cannot be built.
     pub fn build_client(&self) -> Result<Arc<dyn ConfluenceClient>> {
         if let Some(client) = &self.client {
             return Ok(client.clone());
@@ -329,8 +402,7 @@ impl Context {
         let flavor = self.resolve_flavor(&base_url, session.as_ref())?;
         let auth_method = session
             .as_ref()
-            .map(|s| s.auth_method)
-            .unwrap_or_else(|| AuthMethod::default_for(flavor));
+            .map_or_else(|| AuthMethod::default_for(flavor), |s| s.auth_method);
 
         let username = self
             .resolver
@@ -361,6 +433,11 @@ impl Context {
     }
 
     /// Build a client from explicit values, used by `init` before a session exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the address or the credential is missing, or the client
+    /// cannot be built.
     pub fn client_for(
         &self,
         flavor: Flavor,
@@ -388,6 +465,11 @@ impl Context {
 
     /// [`Self::client_for`], drawing on a request ceiling shared with other
     /// clients: one per credential, one limit for all of them.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the address or the credential is missing, or the client
+    /// cannot be built.
     pub fn client_with_limit(
         &self,
         flavor: Flavor,
@@ -438,6 +520,10 @@ impl Context {
 
     /// What the server can do, as far as its flavor says — with no client
     /// built and no credential read, for a command that only writes files.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the kind of server is not known.
     pub fn capabilities(&self) -> Result<(Flavor, confed_api::Capabilities)> {
         let flavor = match (&self.global.flavor, self.workspace.as_ref()) {
             (None, Some(ws)) => match ws.flavor()? {
@@ -491,6 +577,10 @@ impl Context {
     }
 
     /// A sync engine bound to this workspace's space.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the client cannot be built, or the space is not known.
     pub fn engine(&self, client: Arc<dyn ConfluenceClient>) -> Result<SyncEngine> {
         let ws = self.workspace()?;
         let space = SpaceId {
@@ -595,6 +685,11 @@ impl Context {
     /// A page reference for a command the server (or the history) can answer
     /// without the page being in the workspace: a known page as usual, or any
     /// numeric id as is — a page deleted with `confed rm`, or never pulled.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the reference names no page, or a page of another server
+    /// or space.
     pub fn page_id_arg(&self, reference: &str) -> Result<String> {
         match self.resolve_page(reference) {
             Ok(id) => Ok(id),
@@ -612,11 +707,17 @@ impl Context {
         }
     }
 
+    /// The id of the page that a path, an id or a URL names.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the reference names no page, or a page of another server
+    /// or space.
     pub fn resolve_page(&self, reference: &str) -> Result<String> {
         let ws = self.workspace()?;
         let own = ws.space_key().unwrap_or_default();
         if crate::pageref::is_url(reference) {
-            return self.resolve_url(ws, &own, reference);
+            return Self::resolve_url(ws, &own, reference);
         }
         let is_key = |key: &str| key.eq_ignore_ascii_case(&own) || self.is_member(key);
         let reference = match split_space_ref_with(reference, is_key) {
@@ -661,13 +762,11 @@ impl Context {
         } else {
             format!("`{normalized}` (from `{prefix}/`) and `{reference}` from the workspace root")
         };
-        let hint = closest_page(ws, reference)
-            .map(|p| format!("did you mean `{p}`? Paths are relative to the current directory, then the workspace root"))
-            .unwrap_or_else(|| {
+        let hint = closest_page(ws, reference).map_or_else(|| {
                 "paths are relative to the current directory, then the workspace root; \
                  `confed status` lists every page"
                     .to_string()
-            });
+            }, |p| format!("did you mean `{p}`? Paths are relative to the current directory, then the workspace root"));
         Err(ConfedError::NotFound(format!(
             "no page matching `{reference}`: looked for {looked}; {hint}"
         )))
@@ -676,7 +775,7 @@ impl Context {
 
 impl Context {
     /// A Confluence URL, as a page of this workspace's space.
-    fn resolve_url(&self, ws: &Workspace, own: &str, reference: &str) -> Result<String> {
+    fn resolve_url(ws: &Workspace, own: &str, reference: &str) -> Result<String> {
         use crate::pageref::UrlRef;
         let parsed = crate::pageref::parse(reference).ok_or_else(|| {
             ConfedError::usage_with_hint(
@@ -743,6 +842,7 @@ impl Context {
 /// A space key is capital letters and digits (or `~user` for a personal
 /// space), so a Windows drive (`C:\…`), a URL or a file name with a colon in
 /// it (`Plan: draft.md`) is never taken for one.
+#[must_use]
 pub fn split_space_ref(reference: &str) -> Option<(&str, &str)> {
     let (key, path) = reference.split_once(':')?;
     let personal = key

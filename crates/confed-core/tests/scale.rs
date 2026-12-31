@@ -46,7 +46,7 @@ fn status_on_five_thousand_pages() {
                             author: None,
                             attachments: vec![],
                         }),
-                        extra: Default::default(),
+                        extra: serde_norway::Mapping::default(),
                     },
                     format!("Paragraph {i}.\n"),
                 );

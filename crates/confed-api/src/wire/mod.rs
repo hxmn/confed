@@ -16,11 +16,15 @@ use url::Url;
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(untagged)]
 pub enum Id {
+    /// An id sent as a string, as Cloud does.
     Str(String),
+    /// An id sent as a number, as Data Center does.
     Num(i64),
 }
 
 impl Id {
+    /// The id as text, however it was sent.
+    #[must_use]
     pub fn as_string(&self) -> String {
         match self {
             Id::Str(s) => s.clone(),
@@ -48,6 +52,10 @@ impl fmt::Display for Id {
 /// * rooted at the site but *missing* the context path
 ///   (`/download/attachments/1/f.png`) — re-anchored under the base path, which is
 ///   what Cloud attachment `downloadLink`s and v1 search `url`s need.
+///
+/// # Errors
+///
+/// Returns an error when the link is not a valid URL.
 pub fn resolve_under_base(base: &Url, link: &str) -> ApiResult<Url> {
     if link.starts_with("http://") || link.starts_with("https://") {
         return Ok(Url::parse(link)?);
@@ -63,12 +71,14 @@ pub fn resolve_under_base(base: &Url, link: &str) -> ApiResult<Url> {
 
 /// CQL search wraps matched terms in `@@@hl@@@…@@@endhl@@@`. Strip the markers so
 /// titles and excerpts are readable.
+#[must_use]
 pub fn strip_highlight_markers(s: &str) -> String {
     s.replace("@@@hl@@@", "").replace("@@@endhl@@@", "")
 }
 
 /// Pull a space key out of a search result's container URL: `/spaces/DOCS` on Cloud,
 /// `/display/DOCS` on Data Center.
+#[must_use]
 pub fn display_url_space(url: &str) -> Option<String> {
     let mut segments = url.split('/').filter(|s| !s.is_empty());
     let first = segments.next()?;
@@ -78,7 +88,7 @@ pub fn display_url_space(url: &str) -> Option<String> {
     segments
         .next()
         .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
+        .map(ToString::to_string)
 }
 
 #[cfg(test)]
@@ -205,14 +215,14 @@ pub fn server_message(body: &str) -> String {
     }
     value["message"]
         .as_str()
-        .map(str::to_string)
-        .unwrap_or_else(|| body.trim().chars().take(400).collect())
+        .map_or_else(|| body.trim().chars().take(400).collect(), str::to_string)
 }
 
 /// Why a server refused to create a space, when its answer says: 403 is a
 /// missing permission on both flavors, 409 a taken key, and a 400 says which
 /// in its message. `None` for a refusal of another kind (a name too long, a
 /// server problem), which the caller reports as the server put it.
+#[must_use]
 pub fn space_refusal(status: u16, body: &str) -> Option<crate::types::SpaceRefusal> {
     use crate::types::SpaceRefusal as R;
     let said = server_message(body).to_ascii_lowercase();

@@ -1,26 +1,38 @@
 //! Confluence Cloud REST v2 DTOs and their mapping onto [`confed_api::types`].
 
 use confed_api::paginate::CursorPage;
-use confed_api::types::*;
+use confed_api::types::{
+    AttachmentId, CommentId, CommentKind, InlineAnchor, PageId, PageStatus, PageSummary, SpaceId,
+    User,
+};
 use confed_api::wire::Id;
 use serde::Deserialize;
 
+/// A space, as the v2 API sends one.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Space {
+    /// The numeric id.
     pub id: Id,
+    /// The space key.
     pub key: String,
+    /// The display name.
     #[serde(default)]
     pub name: Option<String>,
+    /// `global`, `personal` or another type the server names.
     #[serde(rename = "type", default)]
     pub kind: Option<String>,
+    /// The page the space opens on.
     #[serde(default)]
     pub homepage_id: Option<Id>,
+    /// `current` or `archived`.
     #[serde(default)]
     pub status: Option<String>,
 }
 
 impl Space {
+    /// Convert to the type both flavors share.
+    #[must_use]
     pub fn into_domain(self) -> confed_api::types::Space {
         confed_api::types::Space {
             id: SpaceId {
@@ -35,28 +47,37 @@ impl Space {
     }
 }
 
+/// A version, as the v2 API sends one.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Version {
+    /// The version number.
     #[serde(default)]
     pub number: Option<u32>,
+    /// The version comment.
     #[serde(default)]
     pub message: Option<String>,
+    /// When it was saved.
     #[serde(default)]
     pub created_at: Option<String>,
+    /// The account id of who saved it.
     #[serde(default)]
     pub author_id: Option<String>,
 }
 
+/// One representation of a body.
 #[derive(Debug, Deserialize)]
 pub struct BodyValue {
+    /// The content itself.
     #[serde(default)]
     pub value: Option<String>,
 }
 
+/// The body of a page or a comment.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Body {
+    /// The storage format, when it was asked for.
     #[serde(default)]
     pub storage: Option<BodyValue>,
     /// Present when a caller asked for `body-format=atlas_doc_format`; confed never
@@ -66,6 +87,8 @@ pub struct Body {
 }
 
 impl Body {
+    /// The storage format, or an empty string when the answer has none.
+    #[must_use]
     pub fn storage_value(&self) -> String {
         self.storage
             .as_ref()
@@ -74,45 +97,62 @@ impl Body {
     }
 }
 
+/// A label, as the v2 API sends one.
 #[derive(Debug, Deserialize)]
 pub struct Label {
+    /// The label's name.
     pub name: String,
 }
 
+/// A page, as the v2 API sends one.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Page {
+    /// The page's id.
     pub id: Id,
+    /// `current`, `trashed`, `archived` or `draft`.
     #[serde(default)]
     pub status: Option<String>,
+    /// The page's title.
     #[serde(default)]
     pub title: Option<String>,
+    /// The numeric id of its space.
     #[serde(default)]
     pub space_id: Option<Id>,
+    /// The page above it.
     #[serde(default)]
     pub parent_id: Option<Id>,
     /// `page`, or what else holds it: `folder`, `whiteboard`, `database`.
     #[serde(default)]
     pub parent_type: Option<String>,
+    /// The account id of who created it.
     #[serde(default)]
     pub author_id: Option<String>,
+    /// When it was created.
     #[serde(default)]
     pub created_at: Option<String>,
+    /// Its place among its siblings.
     #[serde(default)]
     pub position: Option<i64>,
+    /// The current version.
     #[serde(default)]
     pub version: Option<Version>,
+    /// The content, when it was asked for.
     #[serde(default)]
     pub body: Option<Body>,
+    /// Its labels, when they were asked for.
     #[serde(default)]
     pub labels: Option<CursorPage<Label>>,
 }
 
 impl Page {
+    /// The numeric id of its space, as text.
+    #[must_use]
     pub fn space_numeric(&self) -> Option<String> {
-        self.space_id.as_ref().map(|s| s.as_string())
+        self.space_id.as_ref().map(confed_api::wire::Id::as_string)
     }
 
+    /// The page without its body.
     pub fn summary(&self, space_key: &str) -> PageSummary {
         let version = self.version.as_ref();
         PageSummary {
@@ -136,8 +176,7 @@ impl Page {
             status: self
                 .status
                 .as_deref()
-                .map(PageStatus::parse)
-                .unwrap_or(PageStatus::Current),
+                .map_or(PageStatus::Current, PageStatus::parse),
             labels: self
                 .labels
                 .as_ref()
@@ -151,12 +190,14 @@ impl Page {
         }
     }
 
+    /// Convert to the type both flavors share.
+    #[must_use]
     pub fn into_domain(self, space_key: &str) -> confed_api::types::Page {
         let summary = self.summary(space_key);
         let body_storage = self
             .body
             .as_ref()
-            .map(|b| b.storage_value())
+            .map(Body::storage_value)
             .unwrap_or_default();
         confed_api::types::Page {
             summary,
@@ -165,30 +206,40 @@ impl Page {
     }
 }
 
+/// An attachment, as the v2 API sends one.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Attachment {
+    /// The attachment's id.
     pub id: Id,
+    /// The file name.
     #[serde(default)]
     pub title: Option<String>,
+    /// The page it is attached to.
     #[serde(default)]
     pub page_id: Option<Id>,
+    /// The size in bytes.
     #[serde(default)]
     pub file_size: Option<u64>,
+    /// The MIME type.
     #[serde(default)]
     pub media_type: Option<String>,
+    /// The current version.
     #[serde(default)]
     pub version: Option<Version>,
+    /// Where the file is, relative to the server.
     #[serde(default)]
     pub download_link: Option<String>,
 }
 
 impl Attachment {
+    /// Convert to the type both flavors share; `fallback_page` is used when the answer
+    /// names no page.
+    #[must_use]
     pub fn into_domain(self, fallback_page: &PageId) -> confed_api::types::Attachment {
         let page_id = self
             .page_id
-            .map(|p| PageId::new(p.as_string()))
-            .unwrap_or_else(|| fallback_page.clone());
+            .map_or_else(|| fallback_page.clone(), |p| PageId::new(p.as_string()));
         confed_api::types::Attachment {
             id: AttachmentId::new(self.id.as_string()),
             page_id,
@@ -201,35 +252,48 @@ impl Attachment {
     }
 }
 
+/// The properties of an inline comment.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InlineProperties {
+    /// The marker that wraps the text in the page.
     #[serde(default)]
     pub inline_marker_ref: Option<String>,
+    /// The highlighted text.
     #[serde(default)]
     pub inline_original_selection: Option<String>,
 }
 
+/// A comment, as the v2 API sends one.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Comment {
+    /// The comment's id.
     pub id: Id,
+    /// The page it is on.
     #[serde(default)]
     pub page_id: Option<Id>,
+    /// The comment it replies to.
     #[serde(default)]
     pub parent_comment_id: Option<Id>,
+    /// The current version, which says who wrote it and when.
     #[serde(default)]
     pub version: Option<Version>,
+    /// The text, when it was asked for.
     #[serde(default)]
     pub body: Option<Body>,
     /// `open`, `resolved` or `dangling` on inline comments.
     #[serde(default)]
     pub resolution_status: Option<String>,
+    /// Where it is anchored, for an inline comment.
     #[serde(default)]
     pub properties: Option<InlineProperties>,
 }
 
 impl Comment {
+    /// Convert to the type both flavors share; `fallback_page` is used when the answer
+    /// names no page.
+    #[must_use]
     pub fn into_domain(
         self,
         kind: CommentKind,
@@ -252,8 +316,7 @@ impl Comment {
             id: CommentId::new(self.id.as_string()),
             page_id: self
                 .page_id
-                .map(|p| PageId::new(p.as_string()))
-                .unwrap_or_else(|| fallback_page.clone()),
+                .map_or_else(|| fallback_page.clone(), |p| PageId::new(p.as_string())),
             parent_comment_id: self
                 .parent_comment_id
                 .map(|p| CommentId::new(p.as_string())),
@@ -263,7 +326,7 @@ impl Comment {
             body_storage: self
                 .body
                 .as_ref()
-                .map(|b| b.storage_value())
+                .map(Body::storage_value)
                 .unwrap_or_default(),
             resolved: status.eq_ignore_ascii_case("resolved"),
             anchor,
@@ -271,20 +334,27 @@ impl Comment {
     }
 }
 
+/// One version in a page's history, as the v2 API sends one.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PageVersion {
+    /// The version number.
     #[serde(default)]
     pub number: Option<u32>,
+    /// The version comment.
     #[serde(default)]
     pub message: Option<String>,
+    /// When it was saved.
     #[serde(default)]
     pub created_at: Option<String>,
+    /// The account id of who saved it.
     #[serde(default)]
     pub author_id: Option<String>,
 }
 
 impl PageVersion {
+    /// Convert to the type both flavors share.
+    #[must_use]
     pub fn into_domain(self) -> confed_api::PageVersion {
         confed_api::PageVersion {
             number: self.number.unwrap_or(1),
@@ -300,19 +370,26 @@ impl PageVersion {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CurrentUser {
+    /// The account id.
     #[serde(default)]
     pub account_id: Option<String>,
+    /// The username, on servers that still have them.
     #[serde(default)]
     pub username: Option<String>,
+    /// The name shown to people.
     #[serde(default)]
     pub display_name: Option<String>,
+    /// The name shown to people outside the organisation.
     #[serde(default)]
     pub public_name: Option<String>,
+    /// The email address, when the user shares it.
     #[serde(default)]
     pub email: Option<String>,
 }
 
 impl CurrentUser {
+    /// Convert to the type both flavors share.
+    #[must_use]
     pub fn into_domain(self) -> User {
         let display_name = self
             .display_name

@@ -15,12 +15,17 @@ use sha2::{Digest, Sha256};
 /// Bumped when the frontmatter contract changes in a way tools must notice.
 pub const SCHEMA_VERSION: u32 = 1;
 
+/// An attachment, as the frontmatter lists it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AttachmentRef {
+    /// The attachment's id.
     pub id: String,
+    /// The name of the file in the sidecar directory.
     pub file: String,
+    /// The size in bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<u64>,
+    /// The SHA-256 of the content, in hexadecimal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
 }
@@ -28,25 +33,35 @@ pub struct AttachmentRef {
 /// The `confed:` block. Written by confed, read-only for everyone else.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Managed {
+    /// The version of the block's format.
     pub schema: u32,
+    /// The page's id.
     pub page_id: String,
+    /// The key of the space it is in.
     pub space_key: String,
     /// Base version: the server version this file was last synced with.
     pub version: u32,
+    /// The page's state on the server, such as `current`.
     pub status: String,
+    /// Its place among its siblings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<i64>,
+    /// When the page was created.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created: Option<String>,
+    /// When this version was saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated: Option<String>,
+    /// Who wrote this version.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
+    /// The files attached to the page.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<AttachmentRef>,
 }
 
 impl Managed {
+    /// The block for a page at `version`, with nothing else known.
     pub fn new(page_id: impl Into<String>, space_key: impl Into<String>, version: u32) -> Self {
         Self {
             schema: SCHEMA_VERSION,
@@ -63,10 +78,14 @@ impl Managed {
     }
 }
 
+/// The frontmatter of a page's file.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Frontmatter {
+    /// The page's title.
     pub title: String,
+    /// The page's labels.
     pub labels: Vec<String>,
+    /// The page above it, or `None` for a top-level page.
     pub parent_id: Option<String>,
     /// Absent for a page that does not exist on the server yet.
     pub managed: Option<Managed>,
@@ -75,6 +94,7 @@ pub struct Frontmatter {
 }
 
 impl Frontmatter {
+    /// The frontmatter of a page that is not on the server yet.
     pub fn new_local(title: impl Into<String>) -> Self {
         Self {
             title: title.into(),
@@ -82,15 +102,20 @@ impl Frontmatter {
         }
     }
 
+    /// The page's id, or `None` for one that is not on the server yet.
+    #[must_use]
     pub fn page_id(&self) -> Option<&str> {
         self.managed.as_ref().map(|m| m.page_id.as_str())
     }
 
+    /// The version the file is based on, or `None` for a page not on the server yet.
+    #[must_use]
     pub fn version(&self) -> Option<u32> {
         self.managed.as_ref().map(|m| m.version)
     }
 
     /// A page confed has never seen on the server.
+    #[must_use]
     pub fn is_new(&self) -> bool {
         self.managed.is_none()
     }
@@ -106,7 +131,9 @@ impl Frontmatter {
 /// [`render`]: MarkdownFile::render
 #[derive(Clone, Debug, PartialEq)]
 pub struct MarkdownFile {
+    /// The title, the labels and what confed keeps.
     pub frontmatter: Frontmatter,
+    /// The page, as Markdown.
     pub body: String,
     /// Inline comment marks that were in the body, with offsets into `body`.
     pub marks: Vec<Mark>,
@@ -116,6 +143,7 @@ pub struct MarkdownFile {
 }
 
 impl MarkdownFile {
+    /// A file with this frontmatter and body.
     pub fn new(frontmatter: Frontmatter, body: impl Into<String>) -> Self {
         let stripped = marks::strip(&body.into());
         Self {
@@ -152,6 +180,7 @@ impl MarkdownFile {
     /// is unchanged, otherwise at the unique occurrence of their text. A mark
     /// whose text is gone or ambiguous is left out — the database still knows
     /// the comment, and the next pull re-places it.
+    #[must_use]
     pub fn placed_marks(&self) -> Vec<PlacedMark> {
         let body = &self.body;
         let mut out = Vec::new();
@@ -181,6 +210,7 @@ impl MarkdownFile {
     }
 
     /// The body as it is written to disk: content plus the mark layer.
+    #[must_use]
     pub fn marked_body(&self) -> String {
         if self.marks.is_empty() {
             return self.body.clone();
@@ -196,6 +226,7 @@ impl MarkdownFile {
     ///
     /// A table's column padding is layout, not content, and is taken out
     /// first: re-padding a table is not an edit.
+    #[must_use]
     pub fn content_hash(&self) -> String {
         self.hash_with(&confed_converter::normalize_table_padding(
             &self.body.replace("\r\n", "\n"),
@@ -205,17 +236,19 @@ impl MarkdownFile {
     /// Whether this file's body is the one `base` was taken of, whatever its
     /// title, labels or parent now say: what tells a metadata-only change
     /// from an edit of the body.
+    #[must_use]
     pub fn body_matches(&self, base: &crate::state::PageRecord) -> bool {
         let mut as_base = self.clone();
-        as_base.frontmatter.title = base.title.clone();
-        as_base.frontmatter.labels = base.labels.clone();
-        as_base.frontmatter.parent_id = base.parent_id.clone();
+        as_base.frontmatter.title.clone_from(&base.title);
+        as_base.frontmatter.labels.clone_from(&base.labels);
+        as_base.frontmatter.parent_id.clone_from(&base.parent_id);
         as_base.matches_hash(&base.markdown_hash)
     }
 
     /// Is this file's content the one `stored` was taken of? Bases recorded
     /// before table padding was normalized hold the hash of the body as it
     /// was, which still counts.
+    #[must_use]
     pub fn matches_hash(&self, stored: &str) -> bool {
         self.content_hash() == stored || self.hash_with(&self.body) == stored
     }
@@ -251,6 +284,10 @@ impl MarkdownFile {
     }
 
     /// Serialize to the on-disk form, with a stable key order.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the frontmatter cannot be written as YAML.
     pub fn render(&self) -> Result<String> {
         let head = self.render_frontmatter()?;
         let marked = self.marked_body();
@@ -268,6 +305,10 @@ impl MarkdownFile {
     /// The frontmatter block on its own, fences included, as [`Self::render`]
     /// writes it — for replacing a file's frontmatter without touching a byte
     /// of its body.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the frontmatter cannot be written as YAML.
     pub fn render_frontmatter(&self) -> Result<String> {
         let fm = &self.frontmatter;
         let mut map = Mapping::new();
@@ -302,6 +343,7 @@ impl MarkdownFile {
 ///
 /// Returns `Ok(None)` when the file has no frontmatter at all — such files are
 /// not confed pages and are skipped by the scanner rather than treated as errors.
+#[must_use]
 pub fn split(content: &str) -> Option<(&str, &str)> {
     let content = content.strip_prefix('\u{feff}').unwrap_or(content);
     let rest = content
@@ -325,6 +367,10 @@ pub fn split(content: &str) -> Option<(&str, &str)> {
 }
 
 /// Parse a `.md` file. `path` is only used for error messages.
+///
+/// # Errors
+///
+/// Returns an error when the file has no frontmatter, or it is not valid.
 pub fn parse(content: &str, path: &str) -> Result<MarkdownFile> {
     let (yaml, body) = split(content).ok_or_else(|| {
         ConfedError::state_with_hint(
@@ -429,12 +475,16 @@ pub fn parse(content: &str, path: &str) -> Result<MarkdownFile> {
 /// last sync. Any of these means somebody hand-edited tool-managed state.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tampering {
+    /// The name of the field.
     pub field: &'static str,
+    /// The value confed recorded.
     pub expected: String,
+    /// The value in the file.
     pub found: String,
 }
 
 /// Detect hand edits to the managed block. `expected` comes from `.state.db`.
+#[must_use]
 pub fn detect_tampering(file: &Managed, expected: &Managed) -> Vec<Tampering> {
     let mut out = Vec::new();
     let mut check = |field: &'static str, expected: String, found: String| {
@@ -606,7 +656,11 @@ mod tests {
         let fields: Vec<_> = found.iter().map(|t| t.field).collect();
         assert!(fields.contains(&"page_id"));
         assert!(fields.contains(&"version"));
-        assert!(detect_tampering(&expected, &expected).is_empty());
+        assert!(
+            detect_tampering(&expected, &expected).is_empty(),
+            "{:?}",
+            detect_tampering(&expected, &expected)
+        );
     }
 
     #[test]

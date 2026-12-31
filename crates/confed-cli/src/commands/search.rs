@@ -7,6 +7,11 @@ use confed_core::error::{ConfedError, Result};
 use serde_json::json;
 use std::fmt::Write;
 
+/// Run `confed search`.
+///
+/// # Errors
+///
+/// Returns an error when the server cannot be reached, or it refuses the query.
 pub async fn run(ctx: &mut Context, args: &SearchArgs) -> Result<Output> {
     if args.query.is_empty() {
         return Err(ConfedError::usage("give a search term or a CQL query"));

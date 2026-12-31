@@ -50,7 +50,7 @@ pub fn split_blocks(markdown: &str) -> Vec<(usize, usize)> {
 }
 
 /// The top-level blocks of `root`, grouped: a `<details>` that a blank line
-/// cut short — CommonMark ends an HTML block there, so its body parses as
+/// cut short — `CommonMark` ends an HTML block there, so its body parses as
 /// blocks of their own — takes every block up to the one that closes it.
 /// That is one block of the page, an `expand`, and both directions treat it
 /// as one.
@@ -67,9 +67,9 @@ pub fn groups<'a>(root: &'a AstNode<'a>, markdown: &str) -> Vec<Vec<&'a AstNode<
             .map(|l| l.join("\n"))
             .unwrap_or_default()
     };
-    let balance = |text: &str| -> isize {
-        text.matches("<details").count() as isize - text.matches("</details>").count() as isize
-    };
+    let count =
+        |text: &str, tag: &str| isize::try_from(text.matches(tag).count()).unwrap_or(isize::MAX);
+    let balance = |text: &str| count(text, "<details") - count(text, "</details>");
     let mut out: Vec<Vec<&'a AstNode<'a>>> = Vec::new();
     let mut open = 0isize;
     for child in root.children() {
@@ -155,7 +155,7 @@ mod tests {
 
     #[test]
     fn empty_input_has_no_blocks() {
-        assert!(split_blocks("").is_empty());
+        assert!(split_blocks("").is_empty(), "{:?}", split_blocks(""));
     }
 
     #[test]

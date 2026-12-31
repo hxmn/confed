@@ -8,6 +8,7 @@
 //! Those two agreeing is what makes an untouched block recognisable later.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 
 use crate::blockmap::{hash_text, BlockEntry, BlockKind, BlockMap};
 use crate::dom::{self, Element, Node};
@@ -123,7 +124,7 @@ struct Renderer<'a> {
     previewed: HashSet<String>,
     /// The bullet character used by the previous top-level list, if any.
     ///
-    /// Two lists separated by a blank line merge into a *single* CommonMark list
+    /// Two lists separated by a blank line merge into a *single* `CommonMark` list
     /// when they share a bullet character, which would fuse two storage blocks
     /// into one Markdown block and break the block map. Alternating the marker
     /// keeps them distinct.
@@ -354,8 +355,7 @@ impl Renderer<'_> {
         for task in el.child_elements().filter(|c| c.local() == "task") {
             let done = task
                 .child_local("task-status")
-                .map(|s| s.text().trim().eq_ignore_ascii_case("complete"))
-                .unwrap_or(false);
+                .is_some_and(|s| s.text().trim().eq_ignore_ascii_case("complete"));
             let body = task
                 .child_local("task-body")
                 .map(|b| self.render_item_content(&b.children))
@@ -438,7 +438,7 @@ impl Renderer<'_> {
 
     fn render_table(&mut self, el: &Element) -> String {
         let rows = collect_rows(el);
-        let width = rows.iter().map(|r| r.len()).max().unwrap_or(0);
+        let width = rows.iter().map(std::vec::Vec::len).max().unwrap_or(0);
         if rows.is_empty() || width == 0 {
             return String::new();
         }
@@ -512,10 +512,7 @@ impl Renderer<'_> {
                 }
                 // Adjacent backtick runs would join, so this one is HTML (ADR-0013#d109)
                 if out.ends_with('`') {
-                    out.push_str(&format!(
-                        "<code>{}</code>",
-                        escape_md(&dom::escape_text(&text))
-                    ));
+                    let _ = write!(out, "<code>{}</code>", escape_md(&dom::escape_text(&text)));
                 } else {
                     let ticks = "`".repeat(longest_run(&text, '`') + 1);
                     let pad = if text.starts_with('`') || text.ends_with('`') {
@@ -523,7 +520,7 @@ impl Renderer<'_> {
                     } else {
                         ""
                     };
-                    out.push_str(&format!("{ticks}{pad}{text}{pad}{ticks}"));
+                    let _ = write!(out, "{ticks}{pad}{text}{pad}{ticks}");
                 }
                 for mark in wrapping.iter().rev() {
                     self.push_sentinel(mark, false, out);
@@ -537,17 +534,14 @@ impl Renderer<'_> {
                 } else {
                     None
                 };
-                match known {
-                    Some(mark) => {
-                        self.push_sentinel(&mark, true, out);
-                        let inner = self.inline(&el.children);
-                        out.push_str(&inner);
-                        self.push_sentinel(&mark, false, out);
-                    }
-                    None => {
-                        let inner = self.inline(&el.children);
-                        out.push_str(&inner);
-                    }
+                if let Some(mark) = known {
+                    self.push_sentinel(&mark, true, out);
+                    let inner = self.inline(&el.children);
+                    out.push_str(&inner);
+                    self.push_sentinel(&mark, false, out);
+                } else {
+                    let inner = self.inline(&el.children);
+                    out.push_str(&inner);
                 }
             }
             "br" => out.push_str("\\\n"),
@@ -609,10 +603,6 @@ impl Renderer<'_> {
 
     /// Known inline comments whose marker is somewhere inside `el`.
     fn marks_within(&self, el: &Element) -> Vec<InlineMark> {
-        if !self.mark_mode {
-            return Vec::new();
-        }
-        let mut refs = Vec::new();
         fn collect(nodes: &[Node], refs: &mut Vec<String>) {
             for n in nodes {
                 if let Node::Element(e) = n {
@@ -625,6 +615,11 @@ impl Renderer<'_> {
                 }
             }
         }
+
+        if !self.mark_mode {
+            return Vec::new();
+        }
+        let mut refs = Vec::new();
         collect(&el.children, &mut refs);
         refs.iter()
             .filter_map(|r| self.opts.inline_marks.get(r))
@@ -773,17 +768,14 @@ impl Renderer<'_> {
                     .or_else(|| t.attr_local("username"))
                     .unwrap_or("")
                     .to_string();
-                match self.opts.users.get(&id) {
-                    Some(user) => {
-                        if !label_from_body {
-                            label = format!("@{}", escape_md(&user.display_name));
-                        }
-                        user.profile_url.clone()
+                if let Some(user) = self.opts.users.get(&id) {
+                    if !label_from_body {
+                        label = format!("@{}", escape_md(&user.display_name));
                     }
-                    None => {
-                        self.keep_verbatim = true;
-                        String::new()
-                    }
+                    user.profile_url.clone()
+                } else {
+                    self.keep_verbatim = true;
+                    String::new()
                 }
             }
             Some(t) if t.local() == "attachment" => {
@@ -1006,8 +998,7 @@ fn escape_line_starts(text: &str) -> String {
                     format!("\\{c}{}", &trimmed[c.len_utf8()..])
                 }
                 Some(c) if c.is_ascii_digit() => {
-                    let digits: String =
-                        trimmed.chars().take_while(|c| c.is_ascii_digit()).collect();
+                    let digits: String = trimmed.chars().take_while(char::is_ascii_digit).collect();
                     let rest = &trimmed[digits.len()..];
                     if rest.starts_with('.') || rest.starts_with(')') {
                         format!("{digits}\\{rest}")
@@ -1073,7 +1064,7 @@ fn emphasis_kind(node: &Node) -> Option<&'static str> {
 /// `nodes` with each run of adjacent same-kind emphasis made one element, or
 /// `None` when there is none. Confluence's editor writes
 /// `<strong>a</strong><strong>b</strong>`; rendered apart that is
-/// `**a****b**`, which CommonMark reads back as one bold `a****b`. Merged,
+/// `**a****b**`, which `CommonMark` reads back as one bold `a****b`. Merged,
 /// it is `**ab**`, which looks the same and comes back the same.
 fn merge_adjacent_emphasis(nodes: &[Node]) -> Option<Vec<Node>> {
     let adjacent = nodes.windows(2).any(|pair| {
@@ -2082,7 +2073,7 @@ fn format_table(cells: &[Vec<String>], width: usize) -> String {
     write_row(&mut out, &cells[0], &widths);
     out.push('|');
     for target in &widths {
-        out.push_str(&format!(" {} |", "-".repeat(*target)));
+        let _ = write!(out, " {} |", "-".repeat(*target));
     }
     out.push('\n');
     for row in &cells[1..] {
@@ -2094,13 +2085,9 @@ fn format_table(cells: &[Vec<String>], width: usize) -> String {
 fn write_row(out: &mut String, row: &[String], widths: &[usize]) {
     out.push('|');
     for (column, target) in widths.iter().enumerate() {
-        let cell = row
-            .get(column)
-            .map(String::as_str)
-            .unwrap_or(" ")
-            .trim_end();
+        let cell = row.get(column).map_or(" ", String::as_str).trim_end();
         let padding = target.saturating_sub(display_width(cell));
-        out.push_str(&format!(" {cell}{} |", " ".repeat(padding)));
+        let _ = write!(out, " {cell}{} |", " ".repeat(padding));
     }
     out.push('\n');
 }

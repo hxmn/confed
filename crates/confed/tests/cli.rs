@@ -884,7 +884,7 @@ async fn attaching_a_file_from_its_own_sidecar_keeps_its_bytes() {
             "results": [{
                 "id": "att-9", "type": "attachment", "title": "a.png",
                 "version": { "number": 1 },
-                "extensions": { "fileSize": 150000, "mediaType": "image/png" }
+                "extensions": { "fileSize": 150_000, "mediaType": "image/png" }
             }],
             "size": 1
         })))
@@ -1001,6 +1001,7 @@ async fn push_shortcuts_fail_when_the_server_refuses() {
 /// `attach --rm` must never report a removal it did not make. With `--push` it
 /// deletes on the server; without it, it says the deletion is only staged.
 #[tokio::test]
+#[expect(clippy::too_many_lines, reason = "one scenario, told in order")]
 async fn attach_rm_deletes_on_the_server_or_says_it_did_not() {
     let server = dc_server().await;
     Mock::given(method("POST"))
@@ -1108,10 +1109,14 @@ async fn attach_rm_deletes_on_the_server_or_says_it_did_not() {
     );
 
     let value = envelope(&run(confed_authed(dir.path(), &["push", "--json"])), "push");
-    assert!(value["result"]["attachments_deleted"]
-        .as_array()
-        .unwrap()
-        .is_empty());
+    assert!(
+        value["result"]["attachments_deleted"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "{:?}",
+        value["result"]["attachments_deleted"].as_array().unwrap()
+    );
     let blocked = value["result"]["skipped"]
         .as_array()
         .unwrap()
@@ -2202,6 +2207,7 @@ async fn an_inline_anchor_must_name_one_place_before_anything_is_sent() {
 /// the comment is created through the inline-comment API, the version it
 /// saved is adopted, and the tree is clean afterwards.
 #[tokio::test]
+#[expect(clippy::too_many_lines, reason = "one scenario, told in order")]
 async fn an_inline_comment_on_data_center_leaves_the_tree_clean() {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
@@ -2495,7 +2501,11 @@ async fn rm_previews_and_deletes_only_what_it_names() {
         dir.path().join(CHILD_FILE).exists(),
         "a dry run removes nothing"
     );
-    assert!(mutations(&server).await.is_empty());
+    assert!(
+        mutations(&server).await.is_empty(),
+        "{:?}",
+        mutations(&server).await
+    );
 
     let output = run(confed_authed(
         dir.path(),
@@ -3381,6 +3391,7 @@ async fn attachment_reads(server: &MockServer) -> usize {
 /// `pull --force --page` all answered `updated: []` with nothing downloaded,
 /// and never asked for the page's attachments at all.
 #[tokio::test]
+#[expect(clippy::too_many_lines, reason = "one scenario, told in order")]
 async fn a_file_attached_on_the_server_is_pulled_though_its_page_did_not_change() {
     use std::sync::atomic::Ordering;
 
@@ -4390,7 +4401,11 @@ async fn paths_outside_the_workspace_and_ids_that_climb_are_refused() {
         "{}",
         stderr(&output)
     );
-    assert!(mutations(&server).await.is_empty());
+    assert!(
+        mutations(&server).await.is_empty(),
+        "{:?}",
+        mutations(&server).await
+    );
 }
 
 /// A command line confed cannot read is still answered in JSON when JSON

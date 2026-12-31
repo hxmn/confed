@@ -8,23 +8,34 @@ use thiserror::Error;
 pub const SPACE_KEY_RULE: &str =
     "a space key is 1 to 255 characters, uppercase letters A-Z and digits 0-9 only (DOCS, ENG2)";
 
+/// The result of an operation in confed.
 pub type Result<T> = std::result::Result<T, ConfedError>;
 
 const NOT_INITIALIZED: &str = "this directory is not a confed workspace (.state.db not found)";
 
 /// Process exit codes. Documented in docs/commands.md ("Exit codes").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(i32)]
+#[repr(u8)]
 pub enum ExitCode {
+    /// It worked.
     Ok = 0,
+    /// A failure none of the other codes describes.
     Error = 1,
+    /// The arguments are wrong, or a required value is missing.
     Usage = 2,
+    /// The server did not accept the credential.
     Auth = 3,
+    /// Both sides changed, or a merge conflict is unresolved.
     Conflict = 4,
+    /// The server could not be reached.
     Network = 5,
+    /// There is no such page, space or file.
     NotFound = 6,
+    /// The workspace is not in a state that allows it.
     State = 7,
+    /// Some of the work was done and some failed.
     Partial = 8,
+    /// This kind of Confluence cannot do it.
     Unsupported = 9,
     /// `--exit-code` and differences exist. Deliberately outside the error range.
     Differences = 10,
@@ -34,10 +45,20 @@ pub enum ExitCode {
 }
 
 impl ExitCode {
+    /// The number, as `std::process::exit` takes it.
+    #[must_use]
     pub fn as_i32(self) -> i32 {
-        self as i32
+        i32::from(self.as_u8())
     }
 
+    /// The number as a process reports it.
+    #[must_use]
+    pub fn as_u8(self) -> u8 {
+        self as u8
+    }
+
+    /// The name used in the JSON output, such as `NOT_FOUND`.
+    #[must_use]
     pub fn name(self) -> &'static str {
         match self {
             ExitCode::Ok => "OK",
@@ -56,16 +77,20 @@ impl ExitCode {
     }
 }
 
+/// Why an operation failed. The variant decides the exit code.
 #[derive(Debug, Error)]
 pub enum ConfedError {
     /// Bad or missing arguments, including a required value that could not be
     /// resolved in non-interactive mode.
     #[error("{message}")]
     Usage {
+        /// What is wrong with the arguments.
         message: String,
+        /// What to do about it.
         hint: Option<String>,
     },
 
+    /// The server did not accept the credential.
     #[error("authentication failed: {0}")]
     Auth(String),
 
@@ -73,9 +98,11 @@ pub enum ConfedError {
     #[error("{0}")]
     Conflict(String),
 
+    /// The server could not be reached.
     #[error("network error: {0}")]
     Network(String),
 
+    /// There is no such page, space or file.
     #[error("not found: {0}")]
     NotFound(String),
 
@@ -83,7 +110,9 @@ pub enum ConfedError {
     /// tampered frontmatter, lock held, corrupt preserved block.
     #[error("{message}")]
     State {
+        /// What is in the way.
         message: String,
+        /// What to do about it.
         hint: Option<String>,
     },
 
@@ -91,6 +120,7 @@ pub enum ConfedError {
     #[error("{0}")]
     Partial(String),
 
+    /// This kind of Confluence cannot do it.
     #[error("{0}")]
     Unsupported(String),
 
@@ -103,36 +133,50 @@ pub enum ConfedError {
     /// that is taken, a missing permission. Its exit code is one of the above.
     #[error("{message}")]
     Refused {
+        /// The name of the refusal, such as `key_taken`.
         kind: &'static str,
+        /// The exit code it ends the process with.
         exit: ExitCode,
+        /// What was refused, for a person.
         message: String,
+        /// What to do about it.
         hint: Option<String>,
     },
 
+    /// A failure none of the other variants describes.
     #[error("{0}")]
     Other(String),
 
+    /// A state database could not be read or written.
     #[error("database error: {0}")]
     Sqlite(#[from] rusqlite::Error),
 
+    /// A file could not be read or written.
     #[error("{context}: {source}")]
     Io {
+        /// What was being done.
         context: String,
+        /// The error from the operating system.
         #[source]
         source: std::io::Error,
     },
 
+    /// A page could not be converted.
     #[error("conversion failed: {0}")]
     Convert(#[from] confed_converter::ConvertError),
 
+    /// The frontmatter of a page is not valid YAML.
     #[error("could not parse YAML frontmatter: {0}")]
     Yaml(#[from] serde_norway::Error),
 
+    /// A value could not be read or written as JSON.
     #[error("{0}")]
     Json(#[from] serde_json::Error),
 }
 
 impl ConfedError {
+    /// The exit code this error ends the process with.
+    #[must_use]
     pub fn exit_code(&self) -> ExitCode {
         match self {
             ConfedError::Usage { .. } => ExitCode::Usage,
@@ -155,11 +199,13 @@ impl ConfedError {
     }
 
     /// Stable machine-readable code for `--json` output.
+    #[must_use]
     pub fn code(&self) -> &'static str {
         self.exit_code().name()
     }
 
     /// The actionable next step, when there is one.
+    #[must_use]
     pub fn hint(&self) -> Option<&str> {
         match self {
             ConfedError::Usage { hint, .. }
@@ -179,6 +225,7 @@ impl ConfedError {
     }
 
     /// The name of this refusal, when it has one (`key_taken`).
+    #[must_use]
     pub fn kind(&self) -> Option<&'static str> {
         match self {
             ConfedError::Refused { kind, .. } => Some(kind),
@@ -186,6 +233,7 @@ impl ConfedError {
         }
     }
 
+    /// A [`ConfedError::Refused`] with its name and exit code.
     pub fn refused(
         kind: &'static str,
         exit: ExitCode,
@@ -200,6 +248,7 @@ impl ConfedError {
         }
     }
 
+    /// A [`ConfedError::Usage`] without a hint.
     pub fn usage(message: impl Into<String>) -> Self {
         ConfedError::Usage {
             message: message.into(),
@@ -207,6 +256,7 @@ impl ConfedError {
         }
     }
 
+    /// A [`ConfedError::Usage`] that says what to do.
     pub fn usage_with_hint(message: impl Into<String>, hint: impl Into<String>) -> Self {
         ConfedError::Usage {
             message: message.into(),
@@ -214,6 +264,7 @@ impl ConfedError {
         }
     }
 
+    /// A [`ConfedError::State`] without a hint.
     pub fn state(message: impl Into<String>) -> Self {
         ConfedError::State {
             message: message.into(),
@@ -221,6 +272,7 @@ impl ConfedError {
         }
     }
 
+    /// A [`ConfedError::State`] that says what to do.
     pub fn state_with_hint(message: impl Into<String>, hint: impl Into<String>) -> Self {
         ConfedError::State {
             message: message.into(),
@@ -228,6 +280,7 @@ impl ConfedError {
         }
     }
 
+    /// A [`ConfedError::Io`] that says what was being done.
     pub fn io(context: impl Into<String>, source: std::io::Error) -> Self {
         ConfedError::Io {
             context: context.into(),
@@ -236,6 +289,7 @@ impl ConfedError {
     }
 
     /// A value that could not be resolved from flag, environment, or stored config.
+    #[must_use]
     pub fn missing_value(what: &str, flag: &str, env: &str) -> Self {
         ConfedError::Usage {
             message: format!("missing {what}"),
@@ -246,6 +300,8 @@ impl ConfedError {
         }
     }
 
+    /// The error for a directory that is not in a workspace.
+    #[must_use]
     pub fn not_initialized() -> Self {
         ConfedError::State {
             message: NOT_INITIALIZED.into(),
@@ -255,6 +311,7 @@ impl ConfedError {
 
     /// Whether this is [`Self::not_initialized`]: no workspace here at all,
     /// as opposed to one that is there and could not be opened.
+    #[must_use]
     pub fn is_not_initialized(&self) -> bool {
         matches!(self, ConfedError::State { message, .. } if message == NOT_INITIALIZED)
     }

@@ -12,6 +12,7 @@ use confed_converter::{
     markdown_to_storage, markdown_to_storage_patched, storage_to_markdown, ConvertOptions,
 };
 use proptest::prelude::*;
+use std::fmt::Write as _;
 
 fn opts() -> ConvertOptions {
     ConvertOptions {
@@ -110,7 +111,7 @@ fn storage_doc() -> impl Strategy<Value = String> {
     prop::collection::vec(block(), 1..6).prop_map(|b| b.concat())
 }
 
-/// A line of prose with everything CommonMark might read as syntax.
+/// A line of prose with everything `CommonMark` might read as syntax.
 fn md_line() -> impl Strategy<Value = String> {
     prop::collection::vec(
         prop_oneof![
@@ -350,7 +351,7 @@ fn shape(storage: &str) -> String {
         out.push('<');
         out.push_str(&name);
         if let Some(n) = named {
-            out.push_str(&format!(" {n}"));
+            let _ = write!(out, " {n}");
         }
         if closing {
             out.push('/');
@@ -395,7 +396,7 @@ proptest! {
         let mut edited = String::new();
         for (i, line) in lines.iter().enumerate() {
             if i == start && start < end && !line.trim().is_empty() && !line.starts_with("```") {
-                edited.push_str(&format!("{} zz\n", line.trim_end_matches('\n')));
+                let _ = writeln!(edited, "{} zz", line.trim_end_matches('\n'));
             } else {
                 edited.push_str(line);
             }

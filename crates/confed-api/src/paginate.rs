@@ -13,10 +13,13 @@ use serde::Deserialize;
 /// A server that keeps handing out a `next` link must not spin us forever.
 const MAX_REQUESTS: usize = 10_000;
 
+/// The links of a paginated answer.
 #[derive(Debug, Default, Deserialize)]
 pub struct Links {
+    /// The next page of results; absent on the last one.
     #[serde(default)]
     pub next: Option<String>,
+    /// The address the other links are relative to.
     #[serde(default)]
     pub base: Option<String>,
 }
@@ -24,8 +27,10 @@ pub struct Links {
 /// `{ "results": [...], "_links": { "next": "…" } }`
 #[derive(Debug, Deserialize)]
 pub struct CursorPage<T> {
+    /// The results on this page.
     #[serde(default = "Vec::new")]
     pub results: Vec<T>,
+    /// Where the next page is.
     #[serde(rename = "_links", default)]
     pub links: Links,
 }
@@ -42,8 +47,10 @@ impl<T> Default for CursorPage<T> {
 /// `{ "results": [...], "start": 0, "limit": 25, "size": 25, "_links": {...} }`
 #[derive(Debug, Deserialize)]
 pub struct OffsetPage<T> {
+    /// The results on this page.
     #[serde(default = "Vec::new")]
     pub results: Vec<T>,
+    /// Where the next page is.
     #[serde(rename = "_links", default)]
     pub links: Links,
 }
@@ -52,6 +59,10 @@ pub struct OffsetPage<T> {
 ///
 /// `query` applies to the first request only — every `next` URL already repeats it.
 /// `limit` caps the number of items returned (not requested).
+///
+/// # Errors
+///
+/// Returns an error when a page of results cannot be read, or the listing never ends.
 pub async fn collect_cursor<T: DeserializeOwned>(
     http: &Http,
     path: &str,
@@ -116,6 +127,10 @@ fn cut_short(path: &str, max_requests: usize) -> ApiError {
 
 /// Walk `start`/`limit` until the server returns a short page (or stops offering
 /// `_links.next`), concatenating `results`.
+///
+/// # Errors
+///
+/// Returns an error when a page of results cannot be read, or the listing never ends.
 pub async fn collect_offset<T: DeserializeOwned>(
     http: &Http,
     path: &str,
@@ -139,9 +154,7 @@ async fn collect_offset_within<T: DeserializeOwned>(
     let mut start = 0usize;
     let mut complete = false;
     for _ in 0..max_requests {
-        let want = limit
-            .map(|l| (l - out.len()).min(page_size))
-            .unwrap_or(page_size);
+        let want = limit.map_or(page_size, |l| (l - out.len()).min(page_size));
         let mut q: Vec<(&str, String)> = query.to_vec();
         q.push(("start", start.to_string()));
         q.push(("limit", want.to_string()));
@@ -238,11 +251,11 @@ mod tests {
     #[test]
     fn a_missing_results_array_decodes_as_empty() {
         let p: CursorPage<String> = serde_json::from_str("{}").unwrap();
-        assert!(p.results.is_empty());
+        assert!(p.results.is_empty(), "{:?}", p.results);
         assert!(p.links.next.is_none());
 
         let p: OffsetPage<String> = serde_json::from_str("{\"size\":0}").unwrap();
-        assert!(p.results.is_empty());
+        assert!(p.results.is_empty(), "{:?}", p.results);
     }
 
     #[test]

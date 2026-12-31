@@ -15,16 +15,25 @@ use std::fmt::Write;
 /// One page of the tree.
 #[derive(Clone, Debug)]
 pub struct Node {
+    /// The page's id.
     pub page_id: String,
+    /// The page's title.
     pub title: String,
+    /// The page above it, or `None` for a top-level page.
     pub parent_id: Option<String>,
+    /// Its place among its siblings, when known.
     pub position: Option<i64>,
+    /// The version last seen.
     pub version: u32,
     /// Its file, when the workspace has it.
     pub path: Option<String>,
 }
 
 /// The tree as the workspace's last fetch listed it.
+///
+/// # Errors
+///
+/// Returns an error when the state database cannot be read.
 pub fn from_state(ws: &Workspace) -> Result<Vec<Node>> {
     let paths: HashMap<String, String> = ws
         .state()
@@ -49,6 +58,10 @@ pub fn from_state(ws: &Workspace) -> Result<Vec<Node>> {
 }
 
 /// The tree as the server lists it now, with the workspace's files beside it.
+///
+/// # Errors
+///
+/// Returns an error when the state database cannot be read.
 pub fn from_listing(ws: &Workspace, listed: &[PageSummary]) -> Result<Vec<Node>> {
     let paths: HashMap<String, String> = ws
         .state()
@@ -71,6 +84,7 @@ pub fn from_listing(ws: &Workspace, listed: &[PageSummary]) -> Result<Vec<Node>>
 
 /// The pages under `root` (the space's top-level pages when `None`), in
 /// sibling order, parent first, with their depth: 0 for `root`'s children.
+#[must_use]
 pub fn walk<'a>(
     nodes: &'a [Node],
     root: Option<&str>,
@@ -108,6 +122,10 @@ pub fn walk<'a>(
 }
 
 /// The tree under `root`, as a result and as text.
+///
+/// # Errors
+///
+/// Returns an error when `root` names no page in the listing.
 pub fn render(
     ctx: &Context,
     nodes: &[Node],
@@ -160,6 +178,11 @@ pub fn render(
     ))
 }
 
+/// Run `confed tree` from the local state.
+///
+/// # Errors
+///
+/// Returns an error when the state database cannot be read.
 pub fn run(ctx: &mut Context, args: &TreeArgs) -> Result<Output> {
     let root = args
         .page
@@ -171,6 +194,11 @@ pub fn run(ctx: &mut Context, args: &TreeArgs) -> Result<Output> {
     render(ctx, &nodes, root.as_deref(), args.depth, &ws.space_key()?)
 }
 
+/// Run `confed tree --remote`, reading the pages from the server.
+///
+/// # Errors
+///
+/// Returns an error when the server cannot be reached, or it cannot list the pages.
 pub async fn run_remote(ctx: &mut Context, args: &TreeArgs) -> Result<Output> {
     let root = args
         .page

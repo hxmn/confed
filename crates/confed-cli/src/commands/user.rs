@@ -7,6 +7,11 @@ use confed_core::error::Result;
 use serde_json::json;
 use std::fmt::Write;
 
+/// Run `confed user`.
+///
+/// # Errors
+///
+/// Returns an error when the server cannot be reached, or it refuses the credential.
 pub async fn run(ctx: &mut Context, command: &UserCommand) -> Result<Output> {
     let UserCommand::Search { query, limit } = command;
     let client = ctx.build_client()?;

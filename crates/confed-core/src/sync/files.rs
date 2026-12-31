@@ -1,15 +1,13 @@
 //! Writing files: atomically, tidily, and only where a scope says.
 
-use super::*;
+use super::{ConfedError, Path, Result};
 
 /// Remove `dir` and each parent above it while they are empty, stopping at the
 /// workspace root: a page's children folder goes with its last child.
 pub fn prune_empty_dirs(root: &Path, dir: &Path) {
     let mut current = dir.to_path_buf();
     while current.starts_with(root) && current != root {
-        let empty = std::fs::read_dir(&current)
-            .map(|mut d| d.next().is_none())
-            .unwrap_or(false);
+        let empty = std::fs::read_dir(&current).is_ok_and(|mut d| d.next().is_none());
         if !empty || std::fs::remove_dir(&current).is_err() {
             break;
         }
@@ -27,6 +25,7 @@ pub fn prune_empty_dirs(root: &Path, dir: &Path) {
 /// everything beneath: `Handbook`, `Handbook/` and `Handbook.md` all select
 /// `Handbook.md` and `Handbook/…`. `.` (or an empty argument, which is what
 /// `.` becomes at the workspace root) selects every page.
+#[must_use]
 pub fn path_matches(pattern: &str, path: &str) -> bool {
     if pattern == path {
         return true;
@@ -47,7 +46,7 @@ pub fn path_matches(pattern: &str, path: &str) -> bool {
 /// refuses them rather than doing nothing without a word.
 pub fn unmatched_scope<'a, 'p>(
     scope: &'a [String],
-    pages: impl IntoIterator<Item = (&'p str, &'p str)> + Clone,
+    pages: &(impl IntoIterator<Item = (&'p str, &'p str)> + Clone),
 ) -> Vec<&'a str> {
     scope
         .iter()
@@ -61,6 +60,7 @@ pub fn unmatched_scope<'a, 'p>(
 }
 
 /// The error for scope arguments that matched nothing: exit 6, naming them.
+#[must_use]
 pub fn no_page_matches(unmatched: &[&str]) -> ConfedError {
     let names: Vec<String> = unmatched.iter().map(|s| format!("\"{s}\"")).collect();
     ConfedError::refused(
@@ -90,6 +90,10 @@ pub(super) fn storage_file_text(storage: &str) -> String {
 }
 
 /// Write via a temp file + rename so an interrupted write never truncates a page.
+///
+/// # Errors
+///
+/// Returns an error when the file cannot be written; the one that was there is kept.
 pub fn write_atomic(path: &Path, content: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)

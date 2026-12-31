@@ -15,10 +15,13 @@ pub const JSON_SCHEMA_VERSION: u32 = 2;
 /// What a command produced.
 #[derive(Debug)]
 pub struct Output {
+    /// The JSON payload.
     pub result: Value,
     /// Human-readable rendering, already formatted.
     pub human: String,
+    /// The exit code of the process.
     pub exit: ExitCode,
+    /// What the user should know although the command went on.
     pub warnings: Vec<String>,
     /// Failures that did not stop the command: the spaces an instance
     /// command could not do, each one entry, alongside what it did do.
@@ -26,6 +29,7 @@ pub struct Output {
 }
 
 impl Output {
+    /// A successful result, with its JSON and its text for a person.
     pub fn new(result: Value, human: impl Into<String>) -> Self {
         Self {
             result,
@@ -36,6 +40,8 @@ impl Output {
         }
     }
 
+    /// The same output with these errors.
+    #[must_use]
     pub fn with_errors(mut self, errors: Vec<ErrorEntry>) -> Self {
         self.errors = errors;
         self
@@ -45,6 +51,7 @@ impl Output {
     /// it: each failure an error and exit 8, each page or file held back an
     /// error and exit 4. A shortcut that exits 0 over a refused request reads
     /// as done.
+    #[must_use]
     pub fn with_push_outcome(mut self, outcome: &confed_core::sync::PushOutcome) -> Self {
         for failed in &outcome.failed {
             let what = if failed.title.is_empty() {
@@ -75,22 +82,22 @@ impl Output {
         self
     }
 
-    #[allow(dead_code)]
-    pub fn empty() -> Self {
-        Self::new(json!({}), String::new())
-    }
-
-    #[allow(dead_code)]
+    /// The same output with another exit code.
+    #[must_use]
     pub fn with_exit(mut self, exit: ExitCode) -> Self {
         self.exit = exit;
         self
     }
 
+    /// The same output with one more warning.
+    #[must_use]
     pub fn warn(mut self, warning: impl Into<String>) -> Self {
         self.warnings.push(warning.into());
         self
     }
 
+    /// The same output with more warnings.
+    #[must_use]
     pub fn warn_all(mut self, warnings: impl IntoIterator<Item = String>) -> Self {
         self.warnings.extend(warnings);
         self
@@ -105,18 +112,23 @@ impl Output {
     }
 }
 
+/// One entry of `errors` in the JSON output.
 #[derive(Clone, Debug, Serialize)]
 pub struct ErrorEntry {
+    /// The name of the exit code, such as `NOT_FOUND`.
     pub code: &'static str,
     /// What was refused, when confed names it (`key_taken`, `no_permission`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<&'static str>,
+    /// What went wrong, for a person.
     pub message: String,
+    /// What to do about it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
 }
 
 impl ErrorEntry {
+    /// The entry for an error.
     pub fn from_error(error: &ConfedError) -> Self {
         Self {
             code: error.code(),
@@ -127,6 +139,7 @@ impl ErrorEntry {
     }
 
     /// The same failure, said of one space.
+    #[must_use]
     pub fn in_space(mut self, space: &str) -> Self {
         self.message = format!("{space}: {}", self.message);
         self
@@ -137,7 +150,7 @@ impl ErrorEntry {
 /// pipe (`confed … | head`) ends the output, not the process with a panic.
 fn print(text: &str) {
     let mut out = std::io::stdout().lock();
-    let _ = writeln!(out, "{text}").and_then(|_| out.flush());
+    let _ = writeln!(out, "{text}").and_then(|()| out.flush());
 }
 
 /// Print a successful command's output in the requested format; with
@@ -236,6 +249,7 @@ pub fn emit_error_selected(
 /// bidirectional override that reverses what follows — and they are shown
 /// escaped (`\u{1b}`), not obeyed. The colours confed itself writes (SGR
 /// sequences, `ESC [ … m`), newlines and tabs pass. `--json` is not touched.
+#[must_use]
 pub fn terminal_safe(text: &str) -> std::borrow::Cow<'_, str> {
     let unsafe_char = |c: char| {
         (c.is_control() && c != '\n' && c != '\t')
@@ -254,7 +268,7 @@ pub fn terminal_safe(text: &str) -> std::borrow::Cow<'_, str> {
                     .find(|c: char| !(c.is_ascii_digit() || c == ';'))
                     .unwrap_or(params.len());
                 if params[len..].starts_with('m') {
-                    out.push_str(&text[i..i + 2 + len + 1]);
+                    out.push_str(&text[i..=(i + 2 + len)]);
                     for _ in 0..len + 2 {
                         chars.next();
                     }
@@ -281,6 +295,7 @@ pub fn terminal_safe(text: &str) -> std::borrow::Cow<'_, str> {
 /// `*`, or alone) does the same for the elements that match only:
 /// `permissions[subject.name=writers].operation`. Several paths separated by
 /// commas give an object keyed by path. What is not there is `null`.
+#[must_use]
 pub fn select(envelope: &Value, path: &str) -> Value {
     let one = |path: &str| {
         let Ok(segments) = parse_path(path) else {
@@ -309,6 +324,10 @@ pub fn select(envelope: &Value, path: &str) -> Value {
 /// Whether `--select` can read `path`, said before the command runs: a
 /// filter that is never closed or compares nothing is a mistake to report,
 /// not a `null` to print after the work is done.
+///
+/// # Errors
+///
+/// Returns an error when the path does not parse.
 pub fn check_select(path: &str) -> Result<(), String> {
     for part in split_top(path, ',') {
         parse_path(part)?;
@@ -360,7 +379,6 @@ fn split_top(text: &str, separator: char) -> Vec<&str> {
     for (at, c) in text.char_indices() {
         match (quote, c) {
             (Some(q), _) if c == q => quote = None,
-            (Some(_), _) => {}
             (None, '"' | '\'') if depth > 0 => quote = Some(c),
             (None, '[') => depth += 1,
             (None, ']') => depth = depth.saturating_sub(1),
@@ -385,12 +403,13 @@ fn parse_path(path: &str) -> Result<Vec<Segment<'_>>, String> {
 
 fn parse_segment(text: &str) -> Result<Segment<'_>, String> {
     let Some(open) = text.find('[') else {
-        return match text.contains(']') {
-            true => Err(format!("`{text}`: a `]` with no `[` before it")),
-            false => Ok(Segment {
+        return if text.contains(']') {
+            Err(format!("`{text}`: a `]` with no `[` before it"))
+        } else {
+            Ok(Segment {
                 key: text,
                 filters: Vec::new(),
-            }),
+            })
         };
     };
     let (key, mut rest) = text.split_at(open);
@@ -478,12 +497,15 @@ fn walk(value: &Value, segments: &[Segment<'_>]) -> Value {
     }
 }
 
-/// ANSI colors, suppressed when not writing to a terminal or when NO_COLOR is set.
+/// ANSI colors, suppressed when not writing to a terminal or when `NO_COLOR` is set.
 pub struct Style {
     enabled: bool,
 }
 
 impl Style {
+    /// Color only when stdout is a terminal, the user wants it, and the output is not
+    /// JSON.
+    #[must_use]
     pub fn detect(json_mode: bool) -> Self {
         use std::io::IsTerminal;
         Self {
@@ -493,7 +515,8 @@ impl Style {
         }
     }
 
-    #[allow(dead_code)]
+    /// No color.
+    #[must_use]
     pub fn plain() -> Self {
         Self { enabled: false }
     }
@@ -506,27 +529,40 @@ impl Style {
         }
     }
 
+    /// The text in green.
+    #[must_use]
     pub fn green(&self, text: &str) -> String {
         self.paint("32", text)
     }
+    /// The text in red.
+    #[must_use]
     pub fn red(&self, text: &str) -> String {
         self.paint("31", text)
     }
+    /// The text in yellow.
+    #[must_use]
     pub fn yellow(&self, text: &str) -> String {
         self.paint("33", text)
     }
+    /// The text in blue.
+    #[must_use]
     pub fn blue(&self, text: &str) -> String {
         self.paint("34", text)
     }
+    /// The text dimmed.
+    #[must_use]
     pub fn dim(&self, text: &str) -> String {
         self.paint("2", text)
     }
+    /// The text in bold.
+    #[must_use]
     pub fn bold(&self, text: &str) -> String {
         self.paint("1", text)
     }
 }
 
 /// "1 page", "3 pages" — small thing, but error messages read badly without it.
+#[must_use]
 pub fn plural(count: usize, singular: &str, plural: &str) -> String {
     if count == 1 {
         format!("{count} {singular}")

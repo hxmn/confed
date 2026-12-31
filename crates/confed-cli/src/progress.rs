@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 /// writing escape codes.
 const REDRAW_INTERVAL: Duration = Duration::from_millis(80);
 
+/// Progress as a line on the terminal that is redrawn in place.
 pub struct TerminalProgress {
     stage: Mutex<String>,
     /// What the most recent item was, shown after the counter.
@@ -28,6 +29,8 @@ pub struct TerminalProgress {
 }
 
 impl TerminalProgress {
+    /// A progress line that has not been drawn yet.
+    #[must_use]
     pub fn new() -> Self {
         Self {
             stage: Mutex::new(String::new()),
@@ -35,19 +38,27 @@ impl TerminalProgress {
             total: AtomicUsize::new(0),
             done: AtomicUsize::new(0),
             has_total: AtomicUsize::new(0),
-            last_draw: Mutex::new(Instant::now() - REDRAW_INTERVAL),
+            last_draw: Mutex::new(
+                Instant::now()
+                    .checked_sub(REDRAW_INTERVAL)
+                    .unwrap_or_else(Instant::now),
+            ),
             width: terminal_width(),
         }
     }
 
     /// Whether a progress display makes sense for this run.
+    #[must_use]
     pub fn should_show(silent: bool, quiet: bool, json: bool) -> bool {
         !silent && !quiet && !json && std::io::stderr().is_terminal()
     }
 
     fn draw(&self, force: bool) {
         {
-            let mut last = self.last_draw.lock().expect("progress poisoned");
+            let mut last = self
+                .last_draw
+                .lock()
+                .expect("nothing panics while holding the progress");
             if !force && last.elapsed() < REDRAW_INTERVAL {
                 return;
             }
@@ -55,11 +66,19 @@ impl TerminalProgress {
         }
 
         write_line(&render_line(
-            &self.stage.lock().expect("progress poisoned").clone(),
+            &self
+                .stage
+                .lock()
+                .expect("nothing panics while holding the progress")
+                .clone(),
             self.done.load(Ordering::Relaxed),
             (self.has_total.load(Ordering::Relaxed) == 1)
                 .then(|| self.total.load(Ordering::Relaxed)),
-            &self.last_detail.lock().expect("progress poisoned").clone(),
+            &self
+                .last_detail
+                .lock()
+                .expect("nothing panics while holding the progress")
+                .clone(),
             self.width,
         ));
     }
@@ -107,15 +126,19 @@ fn truncate(line: &str, width: usize) -> String {
 }
 
 fn terminal_width() -> usize {
-    crossterm::terminal::size()
-        .map(|(cols, _)| cols as usize)
-        .unwrap_or(80)
+    crossterm::terminal::size().map_or(80, |(cols, _)| cols as usize)
 }
 
 impl Progress for TerminalProgress {
     fn stage(&self, name: &str, total: Option<usize>) {
-        *self.stage.lock().expect("progress poisoned") = name.to_string();
-        self.last_detail.lock().expect("progress poisoned").clear();
+        *self
+            .stage
+            .lock()
+            .expect("nothing panics while holding the progress") = name.to_string();
+        self.last_detail
+            .lock()
+            .expect("nothing panics while holding the progress")
+            .clear();
         self.done.store(0, Ordering::Relaxed);
         self.total.store(total.unwrap_or(0), Ordering::Relaxed);
         self.has_total
@@ -125,7 +148,10 @@ impl Progress for TerminalProgress {
 
     fn item(&self, detail: &str) {
         self.done.fetch_add(1, Ordering::Relaxed);
-        *self.last_detail.lock().expect("progress poisoned") = detail.to_string();
+        *self
+            .last_detail
+            .lock()
+            .expect("nothing panics while holding the progress") = detail.to_string();
         self.draw(false);
     }
 
@@ -158,6 +184,8 @@ struct StageClock {
 const JSONL_INTERVAL: Duration = Duration::from_secs(1);
 
 impl JsonlProgress {
+    /// Progress lines for `space`, or for the only space when `None`.
+    #[must_use]
     pub fn new(space: Option<String>) -> Self {
         Self {
             space,
@@ -168,7 +196,7 @@ impl JsonlProgress {
 
     fn line(&self, mut event: serde_json::Value) {
         event["space"] = serde_json::json!(self.space);
-        event["elapsed_ms"] = serde_json::json!(self.started.elapsed().as_millis() as u64);
+        event["elapsed_ms"] = serde_json::json!(millis(self.started.elapsed()));
         let mut stderr = std::io::stderr().lock();
         let _ = writeln!(stderr, "{event}");
     }
@@ -179,14 +207,17 @@ impl JsonlProgress {
             "stage": stage.name,
             "done": stage.done,
             "total": stage.total,
-            "stage_ms": stage.started.elapsed().as_millis() as u64,
+            "stage_ms": millis(stage.started.elapsed()),
         }));
     }
 }
 
 impl Progress for JsonlProgress {
     fn stage(&self, name: &str, total: Option<usize>) {
-        let mut current = self.current.lock().expect("progress poisoned");
+        let mut current = self
+            .current
+            .lock()
+            .expect("nothing panics while holding the progress");
         if let Some(previous) = current.take() {
             self.close(&previous);
         }
@@ -202,7 +233,10 @@ impl Progress for JsonlProgress {
     }
 
     fn item(&self, detail: &str) {
-        let mut current = self.current.lock().expect("progress poisoned");
+        let mut current = self
+            .current
+            .lock()
+            .expect("nothing panics while holding the progress");
         let Some(stage) = current.as_mut() else {
             return;
         };
@@ -221,7 +255,12 @@ impl Progress for JsonlProgress {
     }
 
     fn finish(&self) {
-        if let Some(stage) = self.current.lock().expect("progress poisoned").take() {
+        if let Some(stage) = self
+            .current
+            .lock()
+            .expect("nothing panics while holding the progress")
+            .take()
+        {
             self.close(&stage);
         }
     }
@@ -231,6 +270,10 @@ impl Default for TerminalProgress {
     fn default() -> Self {
         Self::new()
     }
+}
+
+fn millis(elapsed: std::time::Duration) -> u64 {
+    u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]

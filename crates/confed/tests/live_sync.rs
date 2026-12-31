@@ -12,6 +12,7 @@ mod live;
 
 use live::*;
 use serde_json::{json, Value};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -20,8 +21,10 @@ fn page_id(file: &Path) -> String {
     let text = std::fs::read_to_string(file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
     text.lines()
         .find_map(|l| l.trim().strip_prefix("page_id:"))
-        .map(|v| v.trim().trim_matches(|c| c == '\'' || c == '"').to_string())
-        .unwrap_or_else(|| panic!("{} has no page_id:\n{text}", file.display()))
+        .map_or_else(
+            || panic!("{} has no page_id:\n{text}", file.display()),
+            |v| v.trim().trim_matches(|c| c == '\'' || c == '"').to_string(),
+        )
 }
 
 /// The Markdown file of a page in the workspace, wherever it is.
@@ -117,7 +120,7 @@ fn set_labels(file: &Path, labels: &[&str]) {
 
 fn append(file: &Path, text: &str) {
     let mut body = std::fs::read_to_string(file).unwrap();
-    body.push_str(&format!("\n{text}\n"));
+    let _ = write!(body, "\n{text}\n");
     std::fs::write(file, body).unwrap();
 }
 
@@ -178,6 +181,7 @@ fn clean(site: &Site, ws: &Path) {
 /// move under another parent, and `rm` with and without `--allow-delete`.
 #[tokio::test]
 #[ignore = "live: needs CONFED_LIVE_CLOUD_*; run with `make test-live-cloud`"]
+#[expect(clippy::too_many_lines, reason = "one scenario, told in order")]
 async fn pages_are_created_renamed_moved_and_deleted() {
     let Some(site) = site() else { return };
     let dir = tempfile::tempdir().unwrap();
@@ -414,6 +418,7 @@ fn sidecar(dir: &Path) -> Vec<(String, Vec<u8>)> {
 /// and a second clone that gets the same bytes.
 #[tokio::test]
 #[ignore = "live: needs CONFED_LIVE_CLOUD_*; run with `make test-live-cloud`"]
+#[expect(clippy::too_many_lines, reason = "one scenario, told in order")]
 async fn attachments_round_trip() {
     let Some(site) = site() else { return };
     let dir = tempfile::tempdir().unwrap();
@@ -456,9 +461,9 @@ async fn attachments_round_trip() {
         .iter()
         .filter_map(|a| a["title"].as_str())
         .collect();
-    titles.sort();
+    titles.sort_unstable();
     let mut want = names.clone();
-    want.sort();
+    want.sort_unstable();
     assert_eq!(titles, want, "every file uploaded under its own name");
     let size = |name: &str| {
         on_server
@@ -788,6 +793,7 @@ async fn ensure_scale_space(site: &Site, raw: &Raw, dir: &Path) {
 /// `CONFED_LIVE_CLOUD_SCALE=1`; the space it makes is kept for the next run.
 #[tokio::test]
 #[ignore = "live: needs CONFED_LIVE_CLOUD_* and CONFED_LIVE_CLOUD_SCALE=1"]
+#[expect(clippy::too_many_lines, reason = "one scenario, told in order")]
 async fn a_large_space_clones_through_the_rate_limit() {
     let Some(site) = site() else { return };
     if std::env::var("CONFED_LIVE_CLOUD_SCALE").ok().as_deref() != Some("1") {
@@ -821,7 +827,8 @@ async fn a_large_space_clones_through_the_rate_limit() {
         .filter(|l| l.contains(" response status="))
         .collect();
     let requests = responses.len();
-    let mut routes: std::collections::BTreeMap<String, usize> = Default::default();
+    let mut routes: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::default();
     for line in &responses {
         let route = line
             .split("context=\"")

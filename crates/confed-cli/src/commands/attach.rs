@@ -10,6 +10,12 @@ use confed_core::sync::PushOptions;
 use serde_json::json;
 use std::fmt::Write;
 
+/// Run `confed attach`.
+///
+/// # Errors
+///
+/// Returns an error when the page is not in the workspace, a file cannot be read, or a
+/// push fails.
 pub async fn run(ctx: &mut Context, args: &AttachArgs) -> Result<Output> {
     let page_id = ctx.resolve_page(&args.page)?;
     let ws = ctx.workspace()?;

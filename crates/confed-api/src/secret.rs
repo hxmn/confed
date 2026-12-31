@@ -17,15 +17,19 @@ impl Drop for Secret {
 }
 
 impl Secret {
+    /// Wrap a secret value.
     pub fn new(value: impl Into<String>) -> Self {
         Self(value.into())
     }
 
     /// Explicit, greppable accessor: the only way to see the plaintext.
+    #[must_use]
     pub fn expose(&self) -> &str {
         &self.0
     }
 
+    /// Whether the value is the empty string.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }

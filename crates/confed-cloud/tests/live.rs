@@ -24,23 +24,22 @@ struct Site {
 
 fn site() -> Option<Site> {
     let var = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
-    match (
+    if let (Some(url), Some(user), Some(token)) = (
         var("CONFED_LIVE_CLOUD_URL"),
         var("CONFED_LIVE_CLOUD_USER"),
         var("CONFED_LIVE_CLOUD_TOKEN"),
     ) {
-        (Some(url), Some(user), Some(token)) => Some(Site {
+        Some(Site {
             base_url: url.trim_end_matches('/').to_string(),
             user,
             token,
-        }),
-        _ => {
-            eprintln!(
-                "skipped: set CONFED_LIVE_CLOUD_URL, CONFED_LIVE_CLOUD_USER and \
-                 CONFED_LIVE_CLOUD_TOKEN to run the live Cloud tests (docs/scenarios/SCENARIO-0001-live-cloud.md)"
-            );
-            None
-        }
+        })
+    } else {
+        eprintln!(
+            "skipped: set CONFED_LIVE_CLOUD_URL, CONFED_LIVE_CLOUD_USER and \
+             CONFED_LIVE_CLOUD_TOKEN to run the live Cloud tests (docs/scenarios/SCENARIO-0001-live-cloud.md)"
+        );
+        None
     }
 }
 
@@ -134,6 +133,7 @@ fn page(space: &SpaceId, title: &str, parent: Option<&PageId>, body: &str) -> Ne
 /// labels, moves, attachments, comments, search, people, groups and roles.
 #[tokio::test]
 #[ignore = "live: needs CONFED_LIVE_CLOUD_*; run with `make test-live-cloud`"]
+#[expect(clippy::too_many_lines, reason = "one scenario, told in order")]
 async fn every_endpoint_answers_and_parses() {
     let Some(site) = site() else { return };
     let c = client(&site);

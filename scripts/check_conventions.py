@@ -27,7 +27,7 @@ VAGUE = {"util", "utils", "helper", "helpers", "common", "misc", "data", "info",
 VAGUE_TERMS = ("data center", "c data")
 WORD_LIMIT = 4
 # Doc comments on private functions and items. Lower it as they go; never raise it.
-PRIVATE_DOCS = 923
+PRIVATE_DOCS = 881
 TARGETS = (
     (
         "setup build format lint test test-all e2e e2e-all pre-commit pre-push pre-release run "
@@ -172,7 +172,7 @@ def check_rust(files: list[str]) -> Iterator[str]:
             re.findall(
                 r"^[ \t]*///[^\n]*\n(?:[ \t]*#\[[^\n]*\]\n)*"
                 r"[ \t]*(?:async |const |unsafe )*(?:fn|struct|enum|const|static|type|trait|mod) ",
-                text, re.M,
+                re.sub(r"^pub trait .*?^\}", "", text, flags=re.M | re.S), re.M,
             )
         )
     if private_docs > PRIVATE_DOCS:

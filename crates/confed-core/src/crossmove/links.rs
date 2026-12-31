@@ -41,6 +41,7 @@ pub struct LinkTarget {
 }
 
 /// Every link by title in `storage`, resolved as [`rewrite_links`] sees it.
+#[must_use]
 pub fn link_targets(storage: &str, ctx: &LinkContext<'_>) -> Vec<LinkTarget> {
     let mut out = Vec::new();
     let mut rest = storage;
@@ -102,6 +103,7 @@ pub(super) fn resolve_tag(
 /// id (`ri:content-id`, which Cloud does not keep) survives a move as it is. The
 /// rest of the storage — macros, their `ac:macro-id`, and every byte between
 /// the links — comes out exactly as it went in.
+#[must_use]
 pub fn rewrite_links(storage: &str, ctx: &LinkContext<'_>) -> (String, usize) {
     let mut out = String::with_capacity(storage.len());
     let mut changed = 0;
@@ -164,10 +166,9 @@ pub(super) fn tag_end(text: &str) -> Option<usize> {
     for (i, c) in text.char_indices() {
         match quote {
             Some(q) if c == q => quote = None,
-            Some(_) => {}
             None if c == '"' || c == '\'' => quote = Some(c),
             None if c == '>' => return Some(i + 1),
-            None => {}
+            _ => {}
         }
     }
     None
@@ -356,7 +357,7 @@ mod properties {
                 3 => "[a-zA-Z .]{0,8}",
                 2 => Just(r#"<ac:link><ri:page ri:content-title="Onboarding" /></ac:link>"#.to_string()),
                 1 => Just(r#"<ri:page ri:space-key="DOCS" ri:content-title="Onboarding"/>"#.to_string()),
-                1 => Just(r#"<ri:page ri:content-title='Team &amp; Handbook'>"#.to_string()),
+                1 => Just(r"<ri:page ri:content-title='Team &amp; Handbook'>".to_string()),
                 1 => Just("<![CDATA[<ri:page ri:content-title=\"Onboarding\" />]]>".to_string()),
                 1 => Just("<!-- <ri:page ri:content-title=\"Onboarding\" /> -->".to_string()),
                 1 => Just("<ri:page".to_string()),

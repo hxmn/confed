@@ -23,6 +23,7 @@ use confed_core::instance::{Instance, Member};
 use confed_core::session::{AuthMethod, Session, SessionStore};
 use futures::StreamExt;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::sync::Arc;
 
@@ -41,10 +42,15 @@ pub enum Prepared {
 /// The instance's base URL, flavor and credential, read once.
 #[derive(Clone)]
 pub struct Connection {
+    /// The Confluence address.
     pub base_url: String,
+    /// The kind of Confluence it is.
     pub flavor: Flavor,
+    /// How the credential is sent.
     pub auth_method: AuthMethod,
+    /// The account to sign in as, when the server needs one.
     pub username: Option<String>,
+    /// The token or password.
     pub secret: Secret,
     /// Where the credential came from, for messages.
     pub source: String,
@@ -59,6 +65,7 @@ pub struct Connection {
 /// The clients a fan-out uses: the instance's, and one per member with a
 /// credential of its own, all drawing on one request ceiling.
 pub struct Clients {
+    /// The client every space uses.
     pub shared: Arc<dyn ConfluenceClient>,
     own: std::collections::BTreeMap<String, std::result::Result<Arc<dyn ConfluenceClient>, String>>,
 }
@@ -76,6 +83,8 @@ impl Clients {
 }
 
 impl Connection {
+    /// The credential, as the HTTP client takes it.
+    #[must_use]
     pub fn auth(&self) -> Auth {
         match self.auth_method {
             AuthMethod::Pat => Auth::Bearer(self.secret.clone()),
@@ -86,11 +95,20 @@ impl Connection {
         }
     }
 
+    /// A client for this connection.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the client cannot be built.
     pub fn client(&self, ctx: &Context) -> Result<Arc<dyn ConfluenceClient>> {
         ctx.client_for(self.flavor, &self.base_url, self.auth())
     }
 
     /// Every client a fan-out needs, sharing one request ceiling.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a client cannot be built.
     pub fn clients(&self, ctx: &Context) -> Result<Clients> {
         let shared = self.client(ctx)?;
         let limit = Arc::new(tokio::sync::Semaphore::new(
@@ -117,6 +135,11 @@ impl Connection {
 }
 
 /// The synchronous half: prompts, keyring reads.
+///
+/// # Errors
+///
+/// Returns an error when a value is missing and there is nobody to ask, or a value is
+/// not valid.
 pub fn prepare(ctx: &mut Context, command: &InstanceCommand) -> Result<Prepared> {
     use InstanceCommand as I;
     Ok(match command {
@@ -132,6 +155,12 @@ pub fn prepare(ctx: &mut Context, command: &InstanceCommand) -> Result<Prepared>
     })
 }
 
+/// Run `confed instance`.
+///
+/// # Errors
+///
+/// Returns an error when the directory is not in an instance, or the command cannot
+/// start. What goes wrong in one space is in the output instead.
 pub async fn run(
     ctx: &mut Context,
     command: InstanceCommand,
@@ -144,13 +173,13 @@ pub async fn run(
             let I::Init(args) = &command else {
                 unreachable!("prepared for init")
             };
-            return tag(setup::init(ctx, args, input).await?, action);
+            return Ok(tag(setup::init(ctx, args, input).await?, action));
         }
         Prepared::Adopt(connection) => {
             let I::Adopt(args) = &command else {
                 unreachable!("prepared for adopt")
             };
-            return tag(setup::adopt(ctx, args, connection).await?, action);
+            return Ok(tag(setup::adopt(ctx, args, connection).await?, action));
         }
         Prepared::Connection(connection) => Some(connection),
         Prepared::Offline => None,
@@ -175,7 +204,7 @@ pub async fn run(
         I::Abort(args) => mv::abort(ctx, args, need(connection)?).await?,
         I::Journal(args) => mv::journal(ctx, args)?,
     };
-    tag(output, action)
+    Ok(tag(output, action))
 }
 
 fn need(connection: Option<Connection>) -> Result<Connection> {
@@ -183,16 +212,24 @@ fn need(connection: Option<Connection>) -> Result<Connection> {
 }
 
 /// Name the subcommand in the result, beside the envelope's `instance`.
-fn tag(mut output: Output, action: &str) -> Result<Output> {
+fn tag(mut output: Output, action: &str) -> Output {
     if let Value::Object(map) = &mut output.result {
         map.insert("action".into(), json!(action));
     }
-    Ok(output)
+    output
 }
 
 /// Read the instance's credential: a flag or `CONFED_TOKEN` first, then the
 /// root's shared session, then — for a root whose workspaces still keep their
 /// own — the first of those, then a prompt.
+///
+/// # Errors
+///
+/// Returns an error when the instance has no session, or its secret cannot be read.
+#[expect(
+    clippy::too_many_lines,
+    reason = "each source of a credential is tried in turn"
+)]
 pub fn connection(ctx: &Context, instance: &Instance) -> Result<Connection> {
     let base_url = instance.base_url()?.ok_or_else(|| {
         ConfedError::state("this instance root records no base URL; run `confed instance init`")
@@ -276,7 +313,7 @@ pub fn connection(ctx: &Context, instance: &Instance) -> Result<Connection> {
                     secret,
                     source: format!("{}/.session.db", member.dir),
                     session: Some(session),
-                    members: Default::default(),
+                    members: BTreeMap::default(),
                 }))
             })();
             match own {
@@ -318,6 +355,10 @@ fn prompt_secret(ctx: &Context) -> Result<Secret> {
 
 /// The registered, enabled spaces a command visits: all of them, or those
 /// named with `--space`.
+///
+/// # Errors
+///
+/// Returns an error when `--space` names a space the instance does not have.
 pub fn selected(ctx: &Context, instance: &Instance) -> Result<Vec<Member>> {
     let members = instance.enabled_members()?;
     if ctx.global.space.is_empty() {
@@ -351,7 +392,9 @@ pub fn selected(ctx: &Context, instance: &Instance) -> Result<Vec<Member>> {
 
 /// What one space's run of a command came to.
 pub struct SpaceRun {
+    /// The space it ran for.
     pub member: Member,
+    /// What came of it.
     pub outcome: Result<Output>,
 }
 
@@ -394,9 +437,7 @@ where
 /// requests in flight across all of them, so this only bounds the local work.
 fn parallelism(ctx: &Context, client: Option<&dyn ConfluenceClient>, spaces: usize) -> usize {
     let cap = match ctx.concurrency() {
-        0 => client
-            .map(|c| c.capabilities().max_request_concurrency)
-            .unwrap_or(4),
+        0 => client.map_or(4, |c| c.capabilities().max_request_concurrency),
         n => n,
     };
     cap.clamp(1, spaces.max(1))
@@ -404,6 +445,7 @@ fn parallelism(ctx: &Context, client: Option<&dyn ConfluenceClient>, spaces: usi
 
 /// Exit code of a fan-out: 0 when every space succeeded, the shared code
 /// when every one failed the same way, 8 otherwise.
+#[must_use]
 pub fn overall_exit(codes: &[ExitCode]) -> ExitCode {
     let Some(first) = codes.first() else {
         return ExitCode::Ok;

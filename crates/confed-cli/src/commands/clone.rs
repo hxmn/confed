@@ -23,6 +23,11 @@ use std::path::{Path, PathBuf};
 
 /// Gather the credential: from flags and the environment, from `--from`'s
 /// workspace, or, at a terminal, from a lone workspace beside the target.
+///
+/// # Errors
+///
+/// Returns an error when the source is not a space confed can clone, or a value `init`
+/// needs is missing.
 pub fn prepare(ctx: &mut Context, args: &CloneArgs) -> Result<InitInput> {
     let mut known = Known::default();
     if !args.all {
@@ -35,19 +40,18 @@ pub fn prepare(ctx: &mut Context, args: &CloneArgs) -> Result<InitInput> {
             None => known.space = Some(source),
         }
     }
-    known.from = match &args.from {
-        Some(path) => Some(Borrowed::load(&ctx.cwd.join(path))?),
-        None => {
-            let parent = match &known.space {
-                Some(key) => single_target(ctx, args, key)
-                    .parent()
-                    .map(Path::to_path_buf),
-                None => Some(all_root(ctx, args)),
-            };
-            match parent {
-                Some(parent) => offer_neighbour(ctx, &parent, known.base_url.as_deref())?,
-                None => None,
-            }
+    known.from = if let Some(path) = &args.from {
+        Some(Borrowed::load(&ctx.cwd.join(path))?)
+    } else {
+        let parent = match &known.space {
+            Some(key) => single_target(ctx, args, key)
+                .parent()
+                .map(Path::to_path_buf),
+            None => Some(all_root(ctx, args)),
+        };
+        match parent {
+            Some(parent) => offer_neighbour(ctx, &parent, known.base_url.as_deref())?,
+            None => None,
         }
     };
     init::prepare_with(ctx, &args.init, known)
@@ -121,6 +125,11 @@ fn all_root(ctx: &Context, args: &CloneArgs) -> PathBuf {
     }
 }
 
+/// Run `confed clone`.
+///
+/// # Errors
+///
+/// Returns an error when the credential is refused, or the space cannot be downloaded.
 pub async fn run(ctx: &mut Context, args: &CloneArgs, input: InitInput) -> Result<Output> {
     if args.all {
         return run_all(ctx, args, input).await;
@@ -228,6 +237,10 @@ impl Status {
 /// `clone --all`: every space, one after another. A space that fails is
 /// recorded and the rest still run; one that is already cloned is left as it
 /// is, or pulled with `--pull`, so an interrupted run can be resumed.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one step after another, each undone by the next failure"
+)]
 async fn run_all(ctx: &mut Context, args: &CloneArgs, mut input: InitInput) -> Result<Output> {
     let root = all_root(ctx, args);
 
@@ -351,9 +364,12 @@ fn choose(spaces: Vec<Space>, args: &CloneArgs) -> (Vec<Space>, Vec<String>) {
     let want_personal = args.space_type.as_deref() == Some("personal");
     let mut chosen: Vec<Space> = spaces
         .into_iter()
-        .filter(|s| match args.include.is_empty() {
-            true => is_personal(s) == want_personal,
-            false => named(&args.include, &s.id.key),
+        .filter(|s| {
+            if args.include.is_empty() {
+                is_personal(s) == want_personal
+            } else {
+                named(&args.include, &s.id.key)
+            }
         })
         .filter(|s| !named(&args.exclude, &s.id.key))
         .collect();
@@ -445,9 +461,7 @@ async fn clone_one(
 }
 
 fn is_occupied(dir: &Path) -> bool {
-    dir.read_dir()
-        .map(|mut d| d.next().is_some())
-        .unwrap_or(false)
+    dir.read_dir().is_ok_and(|mut d| d.next().is_some())
 }
 
 /// A failure as one line: the message, and what to do about it.
@@ -549,7 +563,7 @@ mod tests {
             ["DOCS", "ENG", "OPS"],
             "anything not personal, by key"
         );
-        assert!(unknown.is_empty());
+        assert!(unknown.is_empty(), "{unknown:?}");
 
         let (chosen, _) = choose(listed(), &args(&["--type", "personal"]));
         assert_eq!(keys(&chosen), ["~alice"]);
@@ -588,8 +602,8 @@ mod tests {
                 "DOCS",
             ]),
         );
-        assert!(chosen.is_empty());
-        assert!(unknown.is_empty());
+        assert!(chosen.is_empty(), "{chosen:?}");
+        assert!(unknown.is_empty(), "{unknown:?}");
 
         let (chosen, _) = choose(listed(), &args(&["--exclude", "OPS"]));
         assert_eq!(keys(&chosen), ["DOCS", "ENG"]);

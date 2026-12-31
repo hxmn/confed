@@ -2,8 +2,10 @@
 
 use thiserror::Error;
 
+/// The result of a call to Confluence.
 pub type ApiResult<T> = std::result::Result<T, ApiError>;
 
+/// Why a call to Confluence failed.
 #[derive(Debug, Error)]
 pub enum ApiError {
     /// 401: the credential itself was refused.
@@ -20,7 +22,9 @@ pub enum ApiError {
     /// `source` keeps the error itself, for whoever walks the chain.
     #[error("network error: {message}")]
     Network {
+        /// What went wrong, for a person.
         message: String,
+        /// The error from the HTTP client, when there is one.
         #[source]
         source: Option<Box<dyn std::error::Error + Send + Sync>>,
     },
@@ -36,7 +40,9 @@ pub enum ApiError {
     /// The connected flavor has no API for this operation.
     #[error("unsupported on {flavor}: {operation}")]
     Unsupported {
+        /// The kind of Confluence that lacks it.
         flavor: &'static str,
+        /// What was asked for.
         operation: String,
     },
 
@@ -52,61 +58,73 @@ pub enum ApiError {
     /// The server refused to create a space, for a reason confed names.
     #[error("{message}")]
     SpaceRefused {
+        /// Which refusal it was.
         reason: crate::types::SpaceRefusal,
+        /// What the server said.
         message: String,
     },
 
     /// Any other non-success status.
     #[error("server returned {status}: {body}")]
-    Server { status: u16, body: String },
+    Server {
+        /// The HTTP status.
+        status: u16,
+        /// The start of the response body.
+        body: String,
+    },
 
     /// The response did not look like what the endpoint promised.
     #[error("could not parse response from {context}: {source}")]
     Decode {
+        /// What was being read.
         context: String,
+        /// The error from the JSON parser.
         #[source]
         source: serde_json::Error,
     },
 
+    /// The base URL, or one built from it, is not a valid URL.
     #[error("invalid URL: {0}")]
     Url(String),
 
+    /// A local file could not be read or written.
     #[error("{0}")]
     Io(#[from] std::io::Error),
 }
 
 impl ApiError {
     /// Classify a non-success HTTP response.
-    pub fn from_status(status: u16, body: String, context: &str) -> Self {
+    #[must_use]
+    pub fn from_status(status: u16, body: &str, context: &str) -> Self {
         match status {
-            401 => ApiError::Auth(format!("{context}: HTTP {status}: {}", truncate(&body))),
+            401 => ApiError::Auth(format!("{context}: HTTP {status}: {}", truncate(body))),
             // Cloud's 403 for a bad token means the credential, not a permission (SPEC-0001#s1)
             403 if body.contains("caller cannot access Confluence")
                 || body.contains("not permitted to use Confluence") =>
             {
-                ApiError::Auth(format!("{context}: HTTP {status}: {}", truncate(&body)))
+                ApiError::Auth(format!("{context}: HTTP {status}: {}", truncate(body)))
             }
-            403 => ApiError::Forbidden(format!("{context}: HTTP {status}: {}", truncate(&body))),
-            404 => ApiError::NotFound(format!("{context}: {}", truncate(&body))),
+            403 => ApiError::Forbidden(format!("{context}: HTTP {status}: {}", truncate(body))),
+            404 => ApiError::NotFound(format!("{context}: {}", truncate(body))),
             // Confluence answers some writes to deleted content with a 400 (SPEC-0001#s2)
             400 if body.contains("content.doesnt.exist") => {
-                ApiError::NotFound(format!("{context}: {}", truncate(&body)))
+                ApiError::NotFound(format!("{context}: {}", truncate(body)))
             }
             // Cloud answers an unknown account id with a 400 (SPEC-0001#s3)
             400 if body.contains("User not found") || body.contains("No user found") => {
-                ApiError::NotFound(format!("{context}: {}", truncate(&body)))
+                ApiError::NotFound(format!("{context}: {}", truncate(body)))
             }
-            409 | 400 if is_stale_version(status, &body) => {
-                ApiError::Conflict(format!("{context}: {}", truncate(&body)))
+            409 | 400 if is_stale_version(status, body) => {
+                ApiError::Conflict(format!("{context}: {}", truncate(body)))
             }
             // A gateway that still fails after retries is a network error (ADR-0013#d1)
             502..=504 => ApiError::network(format!(
                 "{context}: HTTP {status} from a gateway in front of Confluence"
             )),
-            429 => ApiError::RateLimited(format!("{context}: {}", truncate(&body))),
+            429 => ApiError::RateLimited(format!("{context}: {}", truncate(body))),
             _ => ApiError::Server {
                 status,
-                body: format!("{context}: {}", truncate(&body)),
+                body: format!("{context}: {}", truncate(body)),
             },
         }
     }
@@ -119,6 +137,7 @@ impl ApiError {
         }
     }
 
+    /// An [`ApiError::Unsupported`] for `operation` on `flavor`.
     pub fn unsupported(flavor: crate::types::Flavor, operation: impl Into<String>) -> Self {
         ApiError::Unsupported {
             flavor: flavor.as_str(),
@@ -127,6 +146,7 @@ impl ApiError {
     }
 
     /// True when the failure is worth surfacing as "try again later".
+    #[must_use]
     pub fn is_transient(&self) -> bool {
         matches!(self, ApiError::Network { .. } | ApiError::RateLimited(_))
     }
@@ -156,6 +176,7 @@ impl From<reqwest::Error> for ApiError {
 /// JSON error body, that say so: a 400 that merely mentions a version (a
 /// macro's, the API's) is some other refusal, and calling it a conflict
 /// would send the user to pull for nothing.
+#[must_use]
 pub fn is_stale_version(status: u16, body: &str) -> bool {
     match status {
         409 => true,
@@ -218,6 +239,7 @@ pub fn with_causes(e: &(dyn std::error::Error + 'static)) -> String {
 }
 
 /// Whether a network failure was the server's certificate being refused.
+#[must_use]
 pub fn is_certificate_error(message: &str) -> bool {
     let m = message.to_ascii_lowercase();
     m.contains("certificate") || m.contains("unknownissuer") || m.contains("unknown issuer")
@@ -282,7 +304,7 @@ mod tests {
     fn a_web_page_is_named_by_its_title() {
         let page = "<!DOCTYPE html><html><head><title>Page not\n found | Atlassian</title>\
                     <script>var x = 1;</script></head><body>…</body></html>";
-        let err = ApiError::from_status(404, page.into(), "GET rest/api/user/current");
+        let err = ApiError::from_status(404, page, "GET rest/api/user/current");
         let said = err.to_string();
         assert!(said.contains("\"Page not found | Atlassian\""), "{said}");
         assert!(
@@ -298,10 +320,10 @@ mod tests {
             r#"{"statusCode":400,"message":"User not found in Confluence database"}"#,
             r#"{"errors":[{"title":"No user found with accountId(s): 557058:x"}]}"#,
         ] {
-            let err = ApiError::from_status(400, body.into(), "POST group member");
+            let err = ApiError::from_status(400, body, "POST group member");
             assert!(matches!(err, ApiError::NotFound(_)), "{err:?}");
         }
-        let err = ApiError::from_status(400, "Bad request".into(), "POST x");
+        let err = ApiError::from_status(400, "Bad request", "POST x");
         assert!(
             matches!(err, ApiError::Server { status: 400, .. }),
             "{err:?}"
@@ -311,23 +333,23 @@ mod tests {
     #[test]
     fn status_classification() {
         assert!(matches!(
-            ApiError::from_status(401, "no".into(), "whoami"),
+            ApiError::from_status(401, "no", "whoami"),
             ApiError::Auth(_)
         ));
         assert!(matches!(
-            ApiError::from_status(404, "no".into(), "page"),
+            ApiError::from_status(404, "no", "page"),
             ApiError::NotFound(_)
         ));
         assert!(matches!(
-            ApiError::from_status(409, "no".into(), "page"),
+            ApiError::from_status(409, "no", "page"),
             ApiError::Conflict(_)
         ));
         assert!(matches!(
-            ApiError::from_status(429, "slow".into(), "page"),
+            ApiError::from_status(429, "slow", "page"),
             ApiError::RateLimited(_)
         ));
         assert!(matches!(
-            ApiError::from_status(500, "boom".into(), "page"),
+            ApiError::from_status(500, "boom", "page"),
             ApiError::Server { status: 500, .. }
         ));
     }
@@ -375,21 +397,21 @@ mod tests {
     #[test]
     fn a_stale_version_400_is_classified_as_a_conflict() {
         let stale = r#"{"statusCode":400,"message":"Version must be incremented when updating a page. Current Version is: 5. Version in request: 5"}"#;
-        let err = ApiError::from_status(400, stale.into(), "PUT rest/api/content/1001");
+        let err = ApiError::from_status(400, stale, "PUT rest/api/content/1001");
         assert!(matches!(err, ApiError::Conflict(_)), "{err:?}");
         let long = format!(
             r#"{{"statusCode":400,"data":{{"padding":"{}"}},"message":"Version must be incremented"}}"#,
             "x".repeat(2000)
         );
-        let err = ApiError::from_status(400, long, "PUT rest/api/content/1001");
+        let err = ApiError::from_status(400, &long, "PUT rest/api/content/1001");
         assert!(matches!(err, ApiError::Conflict(_)), "{err:?}");
         let other = r#"{"statusCode":400,"message":"Unsupported macro version for macro 'code'"}"#;
-        let err = ApiError::from_status(400, other.into(), "PUT rest/api/content/1001");
+        let err = ApiError::from_status(400, other, "PUT rest/api/content/1001");
         assert!(
             matches!(err, ApiError::Server { status: 400, .. }),
             "{err:?}"
         );
-        let err = ApiError::from_status(409, "anything".into(), "PUT rest/api/content/1001");
+        let err = ApiError::from_status(409, "anything", "PUT rest/api/content/1001");
         assert!(matches!(err, ApiError::Conflict(_)), "{err:?}");
     }
 
@@ -421,7 +443,7 @@ mod tests {
     #[test]
     fn long_bodies_are_truncated_on_char_boundaries() {
         let body = "é".repeat(500);
-        let e = ApiError::from_status(500, body, "ctx");
+        let e = ApiError::from_status(500, &body, "ctx");
         assert!(e.to_string().len() < 600);
     }
 }

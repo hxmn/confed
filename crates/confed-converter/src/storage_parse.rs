@@ -141,7 +141,7 @@ mod tests {
         for b in &doc.blocks {
             assert!(b.span.0 >= prev_end, "overlapping spans in {src:?}");
             assert!(b.span.1 <= src.len());
-            assert!(!src[b.span.0..b.span.1].trim().is_empty());
+            assert!(!src[b.span.0..b.span.1].trim().is_empty(), "{:?}", b.span);
             prev_end = b.span.1;
         }
     }
@@ -232,7 +232,15 @@ mod tests {
 
     #[test]
     fn empty_document_has_no_blocks() {
-        assert!(parse("").unwrap().blocks.is_empty());
-        assert!(parse("   \n  ").unwrap().blocks.is_empty());
+        assert!(
+            parse("").unwrap().blocks.is_empty(),
+            "{:?}",
+            parse("").unwrap().blocks
+        );
+        assert!(
+            parse("   \n  ").unwrap().blocks.is_empty(),
+            "{:?}",
+            parse("   \n  ").unwrap().blocks
+        );
     }
 }

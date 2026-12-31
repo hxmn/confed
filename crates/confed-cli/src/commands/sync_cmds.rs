@@ -10,9 +10,16 @@ use confed_core::sync::{FetchOptions, PullOptions, PushOptions};
 use serde_json::json;
 use std::fmt::Write;
 
+/// `confed fetch`.
 pub mod fetch {
-    use super::*;
+    use super::{plural, Context, ExitCode, FetchArgs, FetchOptions, Output, Result, Write};
 
+    /// Run `confed fetch`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the server cannot be reached, or the state database cannot
+    /// be written.
     pub async fn run(ctx: &mut Context, args: &FetchArgs) -> Result<Output> {
         let client = ctx.build_client()?;
         let engine = ctx.engine(client)?;
@@ -111,9 +118,22 @@ pub mod fetch {
     }
 }
 
+/// `confed pull`.
 pub mod pull {
-    use super::*;
+    use super::{
+        agent_docs, plural, Context, ExitCode, Output, PullArgs, PullOptions, Result, Write,
+    };
 
+    /// Run `confed pull`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the server cannot be reached, a path names no page, or a
+    /// file cannot be written.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one step after another, sharing the report"
+    )]
     pub async fn run(ctx: &mut Context, args: &PullArgs) -> Result<Output> {
         let client = ctx.build_client()?;
         let engine = ctx.engine(client.clone())?;
@@ -290,9 +310,23 @@ pub mod pull {
     }
 }
 
+/// `confed push`.
 pub mod push {
-    use super::*;
+    use super::{
+        agent_docs, json, plural, ConfedError, Context, ExitCode, Output, PushArgs, PushOptions,
+        Result, Write,
+    };
 
+    /// Run `confed push`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the workspace cannot be read, a path names no page, or the
+    /// server cannot be reached.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one step after another, sharing the report"
+    )]
     pub async fn run(ctx: &mut Context, args: &PushArgs) -> Result<Output> {
         let client = ctx.build_client()?;
         let engine = ctx.engine(client)?;

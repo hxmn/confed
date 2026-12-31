@@ -10,8 +10,10 @@ use crate::error::Result;
 use crate::workspace::Workspace;
 use crate::{paths, sync};
 use confed_api::Flavor;
+use std::fmt::Write as _;
 use std::path::Path;
 
+/// The names the contract is written under, one for each family of agents.
 pub const FILENAMES: &[&str] = &["CLAUDE.md", "AGENTS.md"];
 
 /// The confed that generates these files, stamped into them so a later run can
@@ -28,13 +30,17 @@ const RULES_CLOSE: &str = "<!-- /confed:rules -->";
 /// A space's own rules for agents: the page named by `rules_page_id`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rules {
+    /// The id of the rules page.
     pub page_id: String,
+    /// Its title.
     pub title: String,
     /// The page's file, relative to the workspace root.
     pub path: String,
+    /// The version that was copied.
     pub version: u32,
     /// Who saved that version, and when, as the server says.
     pub author: Option<String>,
+    /// When that version was saved, as the server says.
     pub updated: Option<String>,
     /// The page as last synced with the server, as Markdown.
     pub markdown: String,
@@ -55,6 +61,10 @@ pub struct RulesSync {
 }
 
 /// Write both agent contract files. Returns the filenames written.
+///
+/// # Errors
+///
+/// Returns an error when a file cannot be written.
 pub fn write(
     dir: &Path,
     base_url: &str,
@@ -131,6 +141,10 @@ fn merge_contract(existing: &str, generated: &str) -> String {
 ///
 /// They are the page as last synced with the server, not the working file: an
 /// unpushed edit, or a merge left half done, never becomes an instruction.
+///
+/// # Errors
+///
+/// Returns an error when the state database cannot be read.
 pub fn current_rules(ws: &Workspace) -> Result<Option<Rules>> {
     let Some(page_id) = ws.rules_page_id()? else {
         return Ok(None);
@@ -164,6 +178,11 @@ pub fn current_rules(ws: &Workspace) -> Result<Option<Rules>> {
 ///
 /// A file that does not exist is written in full when there are rules to
 /// carry: naming a rules page asks for the files that carry it.
+///
+/// # Errors
+///
+/// Returns an error when the state database cannot be read, or a file cannot be
+/// written.
 pub fn sync_rules(ws: &Workspace) -> Result<RulesSync> {
     let rules = current_rules(ws)?;
     let mut written = Vec::new();
@@ -225,6 +244,7 @@ pub fn sync_rules_after(ws: &Workspace) -> Option<String> {
 
 /// The contract files whose rules are not the ones the workspace asks for.
 /// A missing file is [`audit`]'s to report.
+#[must_use]
 pub fn rules_drift(dir: &Path, rules: Option<&Rules>) -> Vec<&'static str> {
     FILENAMES
         .iter()
@@ -241,6 +261,7 @@ pub fn rules_drift(dir: &Path, rules: Option<&Rules>) -> Vec<&'static str> {
 /// The rules go straight after the version stamp, which has to stay the first
 /// line; a file with no stamp — one somebody wrote by hand — gets them at the
 /// very top.
+#[must_use]
 pub fn with_rules(content: &str, rules: Option<&Rules>) -> String {
     let (before, after) = split_rules(content);
     match rules {
@@ -303,10 +324,11 @@ fn rules_block(rules: &Rules) -> String {
             .map_or(body.len(), |(i, _)| i);
         let cut = body[..cut].rfind('\n').unwrap_or(cut);
         body.truncate(cut);
-        body.push_str(&format!(
+        let _ = write!(
+            body,
             "\n\n> The rules page is longer than {RULES_MAX_CHARS} characters; the rest is not \
              copied here. Read it in `{path}`."
-        ));
+        );
     }
     let by = match (author.as_deref(), updated.as_deref()) {
         (Some(a), Some(u)) => format!(", last changed by {a} on {u}"),
@@ -342,6 +364,7 @@ pub fn generated_version(content: &str) -> Option<&str> {
 
 /// Who wrote a contract, for a message: `confed 0.4.0`, or `an earlier confed`
 /// for a file from before versions were stamped.
+#[must_use]
 pub fn writer(stamped: &str) -> String {
     if stamped.starts_with(|c: char| c.is_ascii_digit()) {
         format!("confed {stamped}")
@@ -352,6 +375,7 @@ pub fn writer(stamped: &str) -> String {
 
 /// What is wrong with the contract files in `dir`: the ones that are missing,
 /// and the ones an older or newer confed wrote.
+#[must_use]
 pub fn audit(dir: &Path) -> (Vec<&'static str>, Vec<(&'static str, String)>) {
     let mut missing = Vec::new();
     let mut stale = Vec::new();
@@ -372,6 +396,7 @@ pub fn audit(dir: &Path) -> (Vec<&'static str>, Vec<(&'static str, String)>) {
 
 /// The way up from a registered member to its instance root (`..`), or
 /// `None` when `dir` is no member of one.
+#[must_use]
 pub fn instance_of(dir: &Path) -> Option<String> {
     let root = crate::instance::find_root(dir.parent()?)?;
     let instance = crate::instance::Instance::open(&root).ok()?;
@@ -386,6 +411,8 @@ pub fn instance_of(dir: &Path) -> Option<String> {
     )
 }
 
+/// The contract for a workspace of this space, as Markdown.
+#[must_use]
 pub fn render(base_url: &str, flavor: Flavor, space_key: &str) -> String {
     render_in(base_url, flavor, space_key, None)
 }
@@ -394,7 +421,7 @@ pub fn render(base_url: &str, flavor: Flavor, space_key: &str) -> String {
 /// that keeps pages from wandering between spaces.
 fn instance_section(space_key: &str, up: &str) -> String {
     format!(
-        r#"
+        r"
 ## Part of an instance
 
 This workspace is the space **{space_key}** of the instance root at `{up}`, which holds
@@ -406,11 +433,13 @@ directory has no `.session.db`, confed uses the root's shared credential.
   page (exit 7) and `confed mv` into another workspace exits 2. The only way is, from the
   root: `confed instance mv {space_key}:<path> <KEY>:<parent path>` (`--dry-run` first).
 - A page of another space is linked as `[Title](<base url>/display/KEY/Title)`.
-"#
+"
     )
 }
 
 /// The contract of an instance root.
+#[must_use]
+#[expect(clippy::too_many_lines, reason = "one template")]
 pub fn render_instance(
     base_url: &str,
     flavor: Flavor,
@@ -419,11 +448,11 @@ pub fn render_instance(
     let mut spaces = String::new();
     for member in members {
         let state = if member.enabled { "" } else { "  (disabled)" };
-        spaces.push_str(&format!(
-            "| `{}` | `{}/`{state} |
-",
+        let _ = writeln!(
+            spaces,
+            "| `{}` | `{}/`{state} |",
             member.space_key, member.dir
-        ));
+        );
     }
     if spaces.is_empty() {
         spaces.push_str(
@@ -702,6 +731,10 @@ the credential itself was rejected.
 }
 
 /// Write the instance root's contract files. Returns the filenames written.
+///
+/// # Errors
+///
+/// Returns an error when a file cannot be written.
 pub fn write_instance(
     root: &Path,
     base_url: &str,
@@ -719,6 +752,10 @@ pub fn write_instance(
 
 /// Regenerate a member's contract after it joined or left an instance,
 /// keeping its rules. Nothing is written where there was no contract.
+///
+/// # Errors
+///
+/// Returns an error when a file cannot be written.
 pub fn refresh_member(ws: &Workspace) -> Result<Vec<String>> {
     let dir = ws.root();
     if FILENAMES.iter().all(|name| !dir.join(name).exists()) {
@@ -1428,7 +1465,7 @@ mod tests {
         .unwrap();
         std::fs::write(dir.path().join("CLAUDE.md"), "# hand-written\n").unwrap();
         let (missing, stale) = audit(dir.path());
-        assert!(missing.is_empty());
+        assert!(missing.is_empty(), "{missing:?}");
         assert_eq!(
             stale,
             vec![
@@ -1631,7 +1668,11 @@ mod tests {
             "Claude and Codex are told the same thing"
         );
         assert!(claude.contains("Write in **plain** English."));
-        assert_eq!(rules_drift(ws.root(), Some(&found)), [] as [&str; 0]);
+        assert!(
+            rules_drift(ws.root(), Some(&found)).is_empty(),
+            "{:?}",
+            rules_drift(ws.root(), Some(&found))
+        );
         assert_eq!(rules_drift(ws.root(), None), ["CLAUDE.md", "AGENTS.md"]);
 
         std::fs::write(
@@ -1673,7 +1714,11 @@ mod tests {
     #[test]
     fn without_rules_missing_contract_files_stay_missing() {
         let (_dir, ws) = workspace_with_page("Team rules.md", "<p>Write in plain English.</p>");
-        assert!(sync_rules(&ws).unwrap().written.is_empty());
+        assert!(
+            sync_rules(&ws).unwrap().written.is_empty(),
+            "{:?}",
+            sync_rules(&ws).unwrap().written
+        );
         assert!(
             !ws.root().join("CLAUDE.md").exists(),
             "`init --no-agent-docs` is respected"

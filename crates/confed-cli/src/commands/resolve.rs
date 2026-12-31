@@ -9,6 +9,11 @@ use confed_core::worktree::{self, PageState};
 use serde_json::json;
 use std::fmt::Write;
 
+/// Run `confed resolve`.
+///
+/// # Errors
+///
+/// Returns an error when a path names no page, or a file still has conflict markers.
 pub fn run(ctx: &mut Context, args: &ResolveArgs) -> Result<Output> {
     let ws = ctx.workspace()?;
     let scan = worktree::scan(ws)?;

@@ -13,6 +13,7 @@ use std::path::Path;
 pub use confed_api::PARTIAL_SUFFIX;
 
 /// Is this one of confed's own scratch files rather than a page attachment?
+#[must_use]
 pub fn is_partial(name: &str) -> bool {
     name.ends_with(PARTIAL_SUFFIX)
 }
@@ -21,6 +22,7 @@ pub fn is_partial(name: &str) -> bool {
 ///
 /// The name is the server's, and it becomes a path: one that would leave the
 /// sidecar, or that is one of confed's own files in it, is not followed there.
+#[must_use]
 pub fn is_storable(name: &str) -> bool {
     !name.is_empty()
         && name != "."
@@ -35,6 +37,7 @@ pub fn is_storable(name: &str) -> bool {
 /// Can Windows keep a file of this name? Not with `<>:"|?*` or a control
 /// character in it, a trailing dot or space, or a device name (`CON`,
 /// `aux.txt`).
+#[must_use]
 pub fn windows_allows(name: &str) -> bool {
     if name
         .chars()
@@ -83,6 +86,10 @@ pub fn remove_stale_partials(sidecar_dir: &Path) -> usize {
 /// Content hash of a file on disk, used to decide whether to re-upload.
 /// Streamed in chunks: an attachment can be larger than the memory confed
 /// should take for it.
+///
+/// # Errors
+///
+/// Returns an error when the file cannot be read.
 pub fn file_sha256(path: &Path) -> Result<String> {
     use std::io::Read;
     let read_error = |e| ConfedError::io(format!("reading {}", path.display()), e);
@@ -99,6 +106,8 @@ pub fn file_sha256(path: &Path) -> Result<String> {
     Ok(crate::state::hex(&hasher.finalize()))
 }
 
+/// The size of a file in bytes, or `None` when it cannot be read.
+#[must_use]
 pub fn file_size(path: &Path) -> Option<u64> {
     std::fs::metadata(path).ok().map(|m| m.len())
 }
@@ -108,24 +117,33 @@ pub fn file_size(path: &Path) -> Option<u64> {
 pub enum AttachmentAction {
     /// New file in the sidecar directory.
     Upload {
+        /// The name of the file.
         filename: String,
     },
     /// Existing attachment whose bytes changed.
     Reupload {
+        /// The id of the attachment on the server.
         attachment_id: String,
+        /// The name of the file.
         filename: String,
     },
     /// Recorded on the server but gone locally.
     Delete {
+        /// The id of the attachment on the server.
         attachment_id: String,
+        /// The name of the file.
         filename: String,
     },
+    /// The file is the same on both sides.
     Unchanged {
+        /// The name of the file.
         filename: String,
     },
 }
 
 impl AttachmentAction {
+    /// The name of the file it concerns.
+    #[must_use]
     pub fn filename(&self) -> &str {
         match self {
             AttachmentAction::Upload { filename }
@@ -135,6 +153,8 @@ impl AttachmentAction {
         }
     }
 
+    /// Whether there is anything to send.
+    #[must_use]
     pub fn is_change(&self) -> bool {
         !matches!(self, AttachmentAction::Unchanged { .. })
     }
@@ -150,6 +170,10 @@ impl AttachmentAction {
 /// cannot read are skipped rather than fatal.
 /// What a push of the sidecar would send: [`diff_attachments`] less the
 /// files that are as they were pulled.
+///
+/// # Errors
+///
+/// Returns an error when the sidecar directory cannot be read.
 pub fn unpushed_attachments(
     sidecar_dir: &Path,
     recorded: &[AttachmentRecord],
@@ -160,6 +184,12 @@ pub fn unpushed_attachments(
         .collect())
 }
 
+/// Compare the files in a sidecar directory with the attachments recorded at the last
+/// sync.
+///
+/// # Errors
+///
+/// Returns an error when the sidecar directory cannot be read.
 pub fn diff_attachments(
     sidecar_dir: &Path,
     recorded: &[AttachmentRecord],
@@ -230,6 +260,7 @@ pub fn diff_attachments(
 /// The hash is given once the copy in the sidecar is the server's current
 /// version: until then the recorded one describes an older file than the size
 /// beside it.
+#[must_use]
 pub fn to_refs(records: &[AttachmentRecord]) -> Vec<AttachmentRef> {
     records
         .iter()
@@ -329,9 +360,13 @@ mod tests {
             1,
             "listed unchanged"
         );
-        assert!(unpushed_attachments(dir.path(), &recorded)
-            .unwrap()
-            .is_empty());
+        assert!(
+            unpushed_attachments(dir.path(), &recorded)
+                .unwrap()
+                .is_empty(),
+            "{:?}",
+            unpushed_attachments(dir.path(), &recorded).unwrap()
+        );
         std::fs::write(dir.path().join("b.txt"), b"new").unwrap();
         assert_eq!(
             unpushed_attachments(dir.path(), &recorded).unwrap().len(),
@@ -495,7 +530,11 @@ mod tests {
     fn a_page_with_no_sidecar_directory_has_no_attachments() {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("nope");
-        assert!(diff_attachments(&missing, &[]).unwrap().is_empty());
+        assert!(
+            diff_attachments(&missing, &[]).unwrap().is_empty(),
+            "{:?}",
+            diff_attachments(&missing, &[]).unwrap()
+        );
 
         let actions = diff_attachments(&missing, &[record("att1", "gone.png", "h")]).unwrap();
         assert_eq!(actions.len(), 1);

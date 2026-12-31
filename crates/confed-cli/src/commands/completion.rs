@@ -6,6 +6,11 @@ use clap::CommandFactory;
 use confed_core::error::{ConfedError, Result};
 use serde_json::json;
 
+/// Run `confed completion`.
+///
+/// # Errors
+///
+/// Returns an error when the shell is not known.
 pub fn run(args: &CompletionArgs) -> Result<Output> {
     let shell: clap_complete::Shell = args
         .shell

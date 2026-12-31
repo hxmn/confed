@@ -79,7 +79,7 @@ fn a_corrupted_fence_is_refused_with_the_offending_line() {
     match markdown_to_storage(md, &ConvertOptions::default()) {
         Err(ConvertError::InvalidPreservedBlock { line, detail }) => {
             assert_eq!(line, 5, "should point at the fence opener");
-            assert!(!detail.is_empty());
+            assert_ne!(detail, "");
         }
         other => panic!("expected InvalidPreservedBlock, got {other:?}"),
     }

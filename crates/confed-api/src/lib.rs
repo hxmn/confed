@@ -31,6 +31,7 @@ pub use types::*;
 
 /// Guess the flavor from the base URL. Callers should still confirm with a probe
 /// (see [`detect_flavor`]) unless the user passed `--flavor`.
+#[must_use]
 pub fn guess_flavor(base_url: &str) -> Option<Flavor> {
     let host = url::Url::parse(base_url)
         .ok()?
@@ -48,6 +49,11 @@ pub fn guess_flavor(base_url: &str) -> Option<Flavor> {
 /// Tries the URL heuristic first, then a cheap unauthenticated-ish probe of each
 /// API root. Auth failures still identify the flavor: a 401 from `/rest/api/space`
 /// means the endpoint exists.
+///
+/// # Errors
+///
+/// Returns an error when the server cannot be reached, or neither flavor's API answers
+/// there.
 pub async fn detect_flavor(base_url: &str, auth: Auth) -> ApiResult<Flavor> {
     if let Some(flavor) = guess_flavor(base_url) {
         return Ok(flavor);
@@ -60,9 +66,8 @@ pub async fn detect_flavor(base_url: &str, auth: Auth) -> ApiResult<Flavor> {
         ("rest/api/space?limit=1", Flavor::DataCenter),
     ] {
         match http.get_json::<serde_json::Value>(path, &[]).await {
-            Ok(_) => return Ok(flavor),
-            Err(ApiError::Auth(_) | ApiError::Forbidden(_)) => return Ok(flavor),
-            Err(_) => continue,
+            Ok(_) | Err(ApiError::Auth(_) | ApiError::Forbidden(_)) => return Ok(flavor),
+            Err(_) => {}
         }
     }
     Err(ApiError::network(format!(

@@ -1,12 +1,25 @@
 //! Bringing working files in line with what fetch saw: decide, place, write,
 //! merge, and keep each page's sidecar in step.
 
-use super::*;
+use super::{
+    attachments, comment_convert_options, comments, hash_str, inline_marks_for, listed_attachments,
+    marks, merge, missing_comment_attachments, needs_download, no_page_matches, now,
+    page_convert_options, path_matches, paths, pending_comment_work, prune_empty_dirs, render_key,
+    same_refs, sidecar_is_current, storage_file_text, sync_marks, unmatched_scope, worktree,
+    would_download, write_atomic, write_attachment_refs, AttachmentSync, BlockMap, CommentRecord,
+    ConfedError, ConvertContext, Extra, ExtrasRead, FetchOptions, FetchWork, Frontmatter, HashMap,
+    LocalFile, Managed, MarkdownFile, PageId, PageRecord, PageState, PageStatus, Path, Placement,
+    RemoteLabel, RemotePage, Rendering, Result, ScalarMerge, Serialize, SyncEngine, SyncState,
+    Workspace,
+};
 
+/// What a pull should do.
 #[derive(Clone, Debug, Default)]
+#[expect(clippy::struct_excessive_bools, reason = "each is one flag of `pull`")]
 pub struct PullOptions {
     /// Path globs / page ids limiting what is materialized.
     pub scope: Vec<String>,
+    /// Work from the last fetch, without asking the server.
     pub no_fetch: bool,
     /// Overwrite local changes instead of stopping.
     pub force: bool,
@@ -18,8 +31,11 @@ pub struct PullOptions {
     pub reset: bool,
     /// Refuse to merge; treat every diverged page as a clobber.
     pub no_merge: bool,
+    /// Report what would change, and change nothing.
     pub dry_run: bool,
+    /// Download attachments too.
     pub with_attachments: bool,
+    /// Update comments too.
     pub with_comments: bool,
     /// See [`FetchOptions::allow_mass_delete`].
     pub allow_mass_delete: bool,
@@ -31,6 +47,8 @@ pub struct PullOptions {
 }
 
 impl PullOptions {
+    /// Pull attachments and comments along with the pages.
+    #[must_use]
     pub fn everything() -> Self {
         Self {
             with_attachments: true,
@@ -40,25 +58,34 @@ impl PullOptions {
     }
 }
 
+/// What a pull did, or in a dry run would do.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct PullOutcome {
     /// Stopped by Ctrl-C: what is listed was done, and the rest is left for
     /// the next run. Only in the JSON when true.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub interrupted: bool,
+    /// The pages that got a file.
     pub created: Vec<PageChange>,
+    /// The pages whose file was replaced by the server's version.
     pub updated: Vec<PageChange>,
+    /// The pages where both sides' changes were merged.
     pub merged: Vec<PageChange>,
+    /// The pages left with conflicts to resolve.
     pub conflicted: Vec<PageChange>,
+    /// The pages whose file was removed.
     pub deleted: Vec<PageChange>,
+    /// The pages whose file moved.
     pub moved: Vec<MovedPage>,
     /// Pages left untouched because writing would have destroyed local work.
     pub skipped_dirty: Vec<BlockedPage>,
     /// Pages whose local changes `--reset` or `--force` deliberately discarded.
     pub discarded: Vec<PageChange>,
+    /// How many attachments were downloaded.
     pub attachments_downloaded: usize,
     /// Local copies removed because the server no longer has the attachment.
     pub attachments_removed: usize,
+    /// Whether this is only what would be done.
     pub dry_run: bool,
     /// Files confed had no record of — a fresh clone of a workspace, a
     /// deleted `.state.db` — taken back on the version they name, so their
@@ -72,6 +99,8 @@ pub struct PullOutcome {
 }
 
 impl PullOutcome {
+    /// Whether nothing changed.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.created.is_empty()
             && self.updated.is_empty()
@@ -82,12 +111,18 @@ impl PullOutcome {
     }
 }
 
+/// A page that changed, and its versions before and after.
 #[derive(Clone, Debug, Serialize)]
 pub struct PageChange {
+    /// The page's id.
     pub page_id: String,
+    /// The file, relative to the workspace.
     pub path: String,
+    /// The page's title.
     pub title: String,
+    /// The version before, or `None` for a new page.
     pub from_version: Option<u32>,
+    /// The version after, or `None` when there is none yet.
     pub to_version: Option<u32>,
     /// Which aspects changed: any of `body`, `title`, `labels`, `parent`,
     /// `delete`. Empty for pull-side changes, which always rewrite the file —
@@ -105,19 +140,27 @@ pub struct PageChange {
 pub struct ParentRef {
     /// `None` for the top of the space.
     pub parent_id: Option<String>,
+    /// The title of that page, when known.
     pub parent_title: Option<String>,
 }
 
+/// A page whose file moved.
 #[derive(Clone, Debug, Serialize)]
 pub struct MovedPage {
+    /// The page's id.
     pub page_id: String,
+    /// The path it had.
     pub from: String,
+    /// The path it has now.
     pub to: String,
 }
 
+/// A page that was left alone, and why.
 #[derive(Clone, Debug, Serialize)]
 pub struct BlockedPage {
+    /// The page's id.
     pub page_id: String,
+    /// The file, relative to the workspace.
     pub path: String,
     /// Why, for a person.
     pub reason: String,
@@ -140,6 +183,7 @@ pub enum Blocked {
     NeedsAllowDelete,
     /// Its parent is in another space: `confed instance mv`'s work.
     CrossSpace,
+    /// Anything else.
     #[default]
     Other,
 }
@@ -147,6 +191,7 @@ pub enum Blocked {
 impl Blocked {
     /// Whether this is a version conflict: what `pull` and then `push` fix,
     /// and what exit 4 means.
+    #[must_use]
     pub fn is_conflict(self) -> bool {
         matches!(self, Blocked::Conflicted | Blocked::Stale)
     }
@@ -227,6 +272,7 @@ fn render_comment_bodies(
 
 /// A pull that left pages alone to keep their local work: each named, with
 /// why, and the ways out.
+#[must_use]
 pub fn blocked_error(blocked: &[BlockedPage]) -> ConfedError {
     let named: Vec<String> = blocked
         .iter()
@@ -244,6 +290,7 @@ pub fn blocked_error(blocked: &[BlockedPage]) -> ConfedError {
 }
 
 /// What to do about pages a pull left alone.
+#[must_use]
 pub fn blocked_hint(blocked: &[BlockedPage]) -> String {
     if blocked.iter().any(|b| b.reason.contains("on the server")) {
         "a page removed on the server has nothing to push to: `confed pull --force <path>` drops \
@@ -366,7 +413,6 @@ pub(super) fn decide_pull(
                 PullAction::Merge
             }
         }
-        PageState::Modified => PullAction::Nothing,
         PageState::LocalDeleted => {
             if opts.force || opts.reset {
                 PullAction::Create
@@ -415,6 +461,15 @@ pub(super) fn move_sidecar(old: &Path, new: &Path) {
 
 impl SyncEngine {
     /// Materialize the fetched state into working files.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the server cannot be reached, or the workspace cannot be
+    /// written. A page that cannot be merged is in the outcome instead.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one step after another, sharing the plan"
+    )]
     pub async fn pull(&self, ws: &mut Workspace, opts: &PullOptions) -> Result<PullOutcome> {
         let (warnings, read, interrupted) = self.fetch_before_pull(ws, opts).await?;
         let mut outcome = PullOutcome {
@@ -428,13 +483,13 @@ impl SyncEngine {
         }
 
         let (files, _) = worktree::read_working_files(ws)?;
-        self.reconcile_paths(ws, &files)?;
-        if !opts.dry_run && !(opts.force || opts.reset) {
+        Self::reconcile_paths(ws, &files)?;
+        if !(opts.dry_run || opts.force || opts.reset) {
             outcome.adopted = self.adopt_untracked(ws, &files).await?;
         }
         let base = ws.state().all_pages()?;
         let mut remote = ws.state().all_remote()?;
-        let placements = self.plan_placements(&remote, &base);
+        let placements = Self::plan_placements(&remote, &base);
         let followed;
         let opts = match by_current_paths(&opts.scope, &base, &placements) {
             Some(scope) => {
@@ -451,7 +506,7 @@ impl SyncEngine {
             let ids: Vec<String> = remote
                 .iter()
                 .filter(|r| !r.deleted && r.storage_body.is_some())
-                .filter(|r| self.in_scope(&opts.scope, &placements, &r.page_id))
+                .filter(|r| Self::in_scope(&opts.scope, &placements, &r.page_id))
                 .map(|r| r.page_id.clone())
                 .collect();
             outcome
@@ -468,7 +523,7 @@ impl SyncEngine {
             .collect();
         let unmatched = unmatched_scope(
             &paths,
-            placements
+            &placements
                 .iter()
                 .map(|(id, p)| (id.as_str(), p.path.as_str()))
                 .chain(
@@ -506,7 +561,7 @@ impl SyncEngine {
         };
 
         // One blocked page must not hold up the space (ADR-0013#d221)
-        let plan = self.plan_pull(ws, opts, &view, &mut outcome)?;
+        let plan = Self::plan_pull(ws, opts, &view, &mut outcome)?;
 
         if view.insist {
             self.reread_extras(ws, opts, &view, &read, &mut outcome)
@@ -537,7 +592,7 @@ impl SyncEngine {
                 .await?;
         }
         if !outcome.interrupted {
-            self.warn_missing_comment_attachments(ws, opts, &view, &mut outcome)?;
+            Self::warn_missing_comment_attachments(ws, opts, &view, &mut outcome)?;
         }
         if !opts.reset {
             for status in view
@@ -554,7 +609,7 @@ impl SyncEngine {
                         .iter()
                         .chain(&outcome.updated)
                         .any(|c| c.page_id == page_id);
-                if listed || !self.in_scope(&opts.scope, view.placements, page_id) {
+                if listed || !Self::in_scope(&opts.scope, view.placements, page_id) {
                     continue;
                 }
                 let still = ws
@@ -618,7 +673,6 @@ impl SyncEngine {
     /// Pass one: what to do with each page in scope. A page whose local work
     /// the plan would overwrite is listed in `skipped_dirty`.
     fn plan_pull(
-        &self,
         ws: &Workspace,
         opts: &PullOptions,
         view: &PullView<'_>,
@@ -635,7 +689,7 @@ impl SyncEngine {
             .collect();
         let mut plan: Vec<(RemotePage, PullAction)> = Vec::new();
         for remote_page in view.remote {
-            if !self.in_scope(&opts.scope, view.placements, &remote_page.page_id) {
+            if !Self::in_scope(&opts.scope, view.placements, &remote_page.page_id) {
                 continue;
             }
             if owed.contains(&remote_page.page_id) && !remote_page.deleted {
@@ -720,7 +774,7 @@ impl SyncEngine {
                 .remote
                 .iter()
                 .filter(|r| !r.deleted && r.storage_body.is_some())
-                .filter(|r| self.in_scope(&opts.scope, view.placements, &r.page_id))
+                .filter(|r| Self::in_scope(&opts.scope, view.placements, &r.page_id))
                 .map(|r| FetchWork {
                     page_id: r.page_id.clone(),
                     body: false,
@@ -752,6 +806,7 @@ impl SyncEngine {
     /// Pass two, for one page: delete it, or write or merge it at its
     /// placement — following a server-side rename, and bringing its sidecar
     /// along — and then its attachments and comments.
+    #[expect(clippy::too_many_lines, reason = "one arm per action")]
     async fn pull_one(
         &self,
         ws: &mut Workspace,
@@ -784,7 +839,7 @@ impl SyncEngine {
                 });
             }
             if !opts.dry_run {
-                let kept = self.delete_local(ws, base_record, opts.force || opts.reset)?;
+                let kept = Self::delete_local(ws, base_record, opts.force || opts.reset)?;
                 if !kept.is_empty() {
                     outcome.warnings.push(format!(
                         "{path}: deleted on the server; kept what confed did not put in its \
@@ -841,7 +896,7 @@ impl SyncEngine {
         }
 
         // A guard: no page lands on another page's file (ADR-0013#d225)
-        if !stays && !(opts.force || opts.reset || opts.dry_run) {
+        if !(stays || opts.force || opts.reset || opts.dry_run) {
             let path = placement.path.as_str();
             let other = std::fs::read_to_string(ws.absolute(path))
                 .ok()
@@ -899,7 +954,7 @@ impl SyncEngine {
             PullAction::Nothing | PullAction::Delete => return Ok(()),
             PullAction::Create | PullAction::Overwrite | PullAction::Blocked(_) => {
                 let change =
-                    self.write_page(ws, &remote_page, placement, local, view.render, opts, None)?;
+                    Self::write_page(ws, &remote_page, placement, local, view.render, opts, None)?;
                 if base_record.is_some() {
                     outcome.updated.push(change);
                 } else {
@@ -969,7 +1024,7 @@ impl SyncEngine {
             outcome.warnings.extend(synced.warnings);
         }
         if opts.with_comments && !opts.dry_run {
-            self.write_comments_sidecar(
+            Self::write_comments_sidecar(
                 ws,
                 &remote_page.page_id,
                 &remote_page.title,
@@ -1006,15 +1061,15 @@ impl SyncEngine {
                 break;
             }
             if handled.contains(&record.page_id)
-                || !self.in_scope(&opts.scope, view.placements, &record.page_id)
+                || !Self::in_scope(&opts.scope, view.placements, &record.page_id)
             {
                 continue;
             }
             let path = record.local_path.clone();
-            let mut ops: Vec<String> = Vec::new();
+            let mut extras: Vec<String> = Vec::new();
             if opts.with_attachments && ws.absolute(&path).is_file() {
                 let changed = if opts.dry_run {
-                    self.attachments_differ(ws, &record.page_id, &path, opts)?
+                    Self::attachments_differ(ws, &record.page_id, &path, opts)?
                 } else {
                     let synced = self
                         .sync_attachments(ws, &record.page_id, &path, opts, false)
@@ -1025,15 +1080,15 @@ impl SyncEngine {
                     synced.changed
                 };
                 if changed {
-                    ops.push(Extra::Attachments.name().to_string());
+                    extras.push(Extra::Attachments.name().to_string());
                 }
             }
             let comments_changed = if opts.dry_run {
                 opts.with_comments && !sidecar_is_current(ws, &record.page_id, &path)?
             } else {
-                self.ensure_storage_copy(ws, &path, &record.storage_body)?;
+                Self::ensure_storage_copy(ws, &path, &record.storage_body)?;
                 opts.with_comments
-                    && self.write_comments_sidecar(
+                    && Self::write_comments_sidecar(
                         ws,
                         &record.page_id,
                         &record.title,
@@ -1042,16 +1097,16 @@ impl SyncEngine {
                     )?
             };
             if comments_changed {
-                ops.push(Extra::Comments.name().to_string());
+                extras.push(Extra::Comments.name().to_string());
             }
-            if !ops.is_empty() {
+            if !extras.is_empty() {
                 outcome.updated.push(PageChange {
                     page_id: record.page_id.clone(),
                     path,
                     title: record.title.clone(),
                     from_version: Some(record.version),
                     to_version: Some(record.version),
-                    ops,
+                    ops: extras,
                     parent: None,
                 });
             }
@@ -1061,7 +1116,6 @@ impl SyncEngine {
 
     /// Warn about comments that show or link a file their page lacks.
     fn warn_missing_comment_attachments(
-        &self,
         ws: &Workspace,
         opts: &PullOptions,
         view: &PullView<'_>,
@@ -1077,7 +1131,7 @@ impl SyncEngine {
             for record in ws.state().all_pages()? {
                 let wanted = touched.contains(&record.page_id.as_str())
                     || (view.insist
-                        && self.in_scope(&opts.scope, view.placements, &record.page_id));
+                        && Self::in_scope(&opts.scope, view.placements, &record.page_id));
                 if wanted {
                     outcome
                         .warnings
@@ -1093,7 +1147,7 @@ impl SyncEngine {
     /// A page is identified by `page_id`, so a user is free to rename or move
     /// its file. Recording that choice here is what lets a later server-side
     /// rename leave their filename alone while still updating the title.
-    pub(super) fn reconcile_paths(&self, ws: &mut Workspace, files: &[LocalFile]) -> Result<()> {
+    pub(super) fn reconcile_paths(ws: &mut Workspace, files: &[LocalFile]) -> Result<()> {
         for local in files {
             let Some(page_id) = local.file.frontmatter.page_id() else {
                 continue;
@@ -1118,7 +1172,7 @@ impl SyncEngine {
                 "page file was moved locally"
             );
             let mut updated = record;
-            updated.local_path = local.path.clone();
+            updated.local_path.clone_from(&local.path);
             updated.slug = slug;
             ws.state().upsert_page(&updated)?;
         }
@@ -1126,7 +1180,6 @@ impl SyncEngine {
     }
 
     pub(super) fn plan_placements(
-        &self,
         remote: &[RemotePage],
         base: &[PageRecord],
     ) -> HashMap<String, Placement> {
@@ -1134,7 +1187,6 @@ impl SyncEngine {
     }
 
     pub(super) fn in_scope(
-        &self,
         scope: &[String],
         placements: &HashMap<String, Placement>,
         page_id: &str,
@@ -1154,9 +1206,7 @@ impl SyncEngine {
     }
 
     /// Write a page file from the remote body, replacing whatever is there.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn write_page(
-        &self,
         ws: &mut Workspace,
         remote: &RemotePage,
         placement: &Placement,
@@ -1173,13 +1223,13 @@ impl SyncEngine {
         let converted = confed_converter::storage_to_markdown(&storage, &convert_opts)?;
 
         let body = body_override.unwrap_or(converted.markdown);
-        let file = self.build_file(ws, remote, placement, local, body)?;
+        let file = Self::build_file(ws, remote, placement, local, body)?;
         let rendered = file.render()?;
         let from_version = ws.state().get_page(&remote.page_id)?.map(|p| p.version);
 
         if !opts.dry_run {
             write_atomic(&ws.absolute(&placement.path), &rendered)?;
-            self.record_base(
+            Self::record_base(
                 ws,
                 remote,
                 placement,
@@ -1284,8 +1334,8 @@ impl SyncEngine {
                 sidecar: paths::sidecar_for(&local.path),
             };
             let as_rendered =
-                self.build_file(ws, &at, &placement, Some(local), converted.markdown)?;
-            self.record_base(
+                Self::build_file(ws, &at, &placement, Some(local), converted.markdown)?;
+            Self::record_base(
                 ws,
                 &at,
                 &placement,
@@ -1301,7 +1351,6 @@ impl SyncEngine {
     }
 
     pub(super) fn build_file(
-        &self,
         ws: &Workspace,
         remote: &RemotePage,
         placement: &Placement,
@@ -1339,12 +1388,7 @@ impl SyncEngine {
     /// Keep the page's Confluence markup next to its Markdown. It is what the
     /// Markdown was rendered from and what a push patches, so it is the thing to
     /// read when a conversion looks wrong.
-    pub(super) fn write_storage_copy(
-        &self,
-        ws: &Workspace,
-        page_path: &str,
-        storage: &str,
-    ) -> Result<()> {
+    pub(super) fn write_storage_copy(ws: &Workspace, page_path: &str, storage: &str) -> Result<()> {
         write_atomic(
             &ws.absolute(&paths::storage_file_for(page_path)),
             &storage_file_text(storage),
@@ -1357,7 +1401,6 @@ impl SyncEngine {
     /// copy, and what restores one somebody deleted — without rewriting every
     /// page's file, and its mtime, on every pull.
     pub(super) fn ensure_storage_copy(
-        &self,
         ws: &Workspace,
         page_path: &str,
         storage: &str,
@@ -1370,9 +1413,11 @@ impl SyncEngine {
         write_atomic(&path, &text)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each is one input of the page in hand"
+    )]
     pub(super) fn record_base(
-        &self,
         ws: &mut Workspace,
         remote: &RemotePage,
         placement: &Placement,
@@ -1382,7 +1427,7 @@ impl SyncEngine {
         sync_state: SyncState,
         users: &HashMap<String, confed_converter::UserLink>,
     ) -> Result<()> {
-        self.write_storage_copy(ws, &placement.path, storage)?;
+        Self::write_storage_copy(ws, &placement.path, storage)?;
         ws.state().upsert_page(&PageRecord {
             page_id: remote.page_id.clone(),
             title: remote.title.clone(),
@@ -1406,7 +1451,11 @@ impl SyncEngine {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each is one input of the page in hand"
+    )]
+    #[expect(clippy::too_many_lines, reason = "one step after another")]
     pub(super) fn merge_page(
         &self,
         ws: &mut Workspace,
@@ -1418,7 +1467,7 @@ impl SyncEngine {
         opts: &PullOptions,
     ) -> Result<(PageChange, bool)> {
         let (Some(local), Some(base_record)) = (local, base_record) else {
-            let change = self.write_page(ws, remote, placement, local, render, opts, None)?;
+            let change = Self::write_page(ws, remote, placement, local, render, opts, None)?;
             return Ok((change, false));
         };
 
@@ -1466,7 +1515,7 @@ impl SyncEngine {
             }
         };
 
-        let mut file = self.build_file(
+        let mut file = Self::build_file(
             ws,
             remote,
             placement,
@@ -1504,7 +1553,7 @@ impl SyncEngine {
         let rendered = file.render()?;
 
         // The base is the remote's text, so the local half gets pushed (ADR-0013#d231)
-        let base_file = self.build_file(
+        let base_file = Self::build_file(
             ws,
             remote,
             placement,
@@ -1519,7 +1568,7 @@ impl SyncEngine {
             } else {
                 SyncState::Clean
             };
-            self.record_base(
+            Self::record_base(
                 ws,
                 remote,
                 placement,
@@ -1559,7 +1608,6 @@ impl SyncEngine {
     /// local work: it stays, and its workspace path is returned for a warning.
     /// `discard` (`--force`, `--reset`) removes the whole sidecar.
     pub(super) fn delete_local(
-        &self,
         ws: &mut Workspace,
         base: Option<&PageRecord>,
         discard: bool,
@@ -1607,7 +1655,9 @@ impl SyncEngine {
             kept.sort();
         }
         let children = ws.absolute(&paths::children_dir(&base.local_path));
-        if children.is_dir() && std::fs::read_dir(&children).map(|d| d.count()).unwrap_or(1) == 0 {
+        if children.is_dir()
+            && std::fs::read_dir(&children).map_or(1, std::iter::Iterator::count) == 0
+        {
             let _ = std::fs::remove_dir(&children);
         }
         if let Some(parent) = path.parent() {
@@ -1662,7 +1712,7 @@ impl SyncEngine {
         if wants(ws)? {
             match self.client.list_attachments(&PageId::new(page_id)).await {
                 Ok(now) => {
-                    self.refresh_attachments(ws, page_id, &now)?;
+                    Self::refresh_attachments(ws, page_id, &now)?;
                     listed = now;
                 }
                 Err(e) => sync.warnings.push(format!(
@@ -1744,7 +1794,6 @@ impl SyncEngine {
     /// Whether [`Self::sync_attachments`] would find something to do: what a
     /// dry run reports, without downloading or removing anything.
     pub(super) fn attachments_differ(
-        &self,
         ws: &Workspace,
         page_id: &str,
         page_path: &str,
@@ -1776,7 +1825,6 @@ impl SyncEngine {
     /// comments — which is how a pull learns that a page's comments changed
     /// while the page did not. The file is written only when its text differs.
     pub(super) fn write_comments_sidecar(
-        &self,
         ws: &mut Workspace,
         page_id: &str,
         title: &str,
@@ -1784,16 +1832,13 @@ impl SyncEngine {
         keep_drafts: bool,
     ) -> Result<bool> {
         sync_marks(ws, page_id, page_path)?;
-        self.reanchor_inline_comments(ws, page_id, page_path)?;
+        Self::reanchor_inline_comments(ws, page_id, page_path)?;
         let records = render_comment_bodies(ws, page_id, page_path)?;
         let path = ws
             .absolute(&paths::sidecar_for(page_path))
             .join(comments::COMMENTS_FILENAME);
         let on_disk = std::fs::read_to_string(&path).ok();
-        let existing = on_disk
-            .as_deref()
-            .and_then(|text| comments::parse(text).ok())
-            .unwrap_or_default();
+        let existing = on_disk.as_deref().map(comments::parse).unwrap_or_default();
         let changed = !comments::is_current(&existing, &records);
 
         // Unsent work survives a refresh, except under `--reset` (ADR-0013#d235)
@@ -1831,7 +1876,6 @@ impl SyncEngine {
     /// confidently is flagged `orphaned` instead of being attached to the wrong
     /// sentence — and never deleted, on either side.
     pub(super) fn reanchor_inline_comments(
-        &self,
         ws: &mut Workspace,
         page_id: &str,
         path: &str,
@@ -1843,9 +1887,7 @@ impl SyncEngine {
         let Ok(content) = std::fs::read_to_string(ws.absolute(path)) else {
             return Ok(0);
         };
-        let body = crate::frontmatter::split(&content)
-            .map(|(_, b)| b)
-            .unwrap_or(&content);
+        let body = crate::frontmatter::split(&content).map_or(content.as_str(), |(_, b)| b);
         let body = &marks::strip(body).body;
         let synced = ws.state().get_page(page_id)?.map(|p| p.storage_body);
 

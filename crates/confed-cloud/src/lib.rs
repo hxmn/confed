@@ -21,7 +21,13 @@ use confed_api::client::ConfluenceClient;
 use confed_api::error::{ApiError, ApiResult};
 use confed_api::http::{Auth, Http};
 use confed_api::paginate::{collect_cursor, collect_offset, CursorPage};
-use confed_api::types::*;
+use confed_api::types::{
+    Attachment, AttachmentId, BodyFormat, Capabilities, Comment, CommentActivity, CommentId,
+    CommentKind, ContentActivity, Group, InlineAnchor, MovePosition, NewPage, NewSpace, NewUser,
+    Page, PageId, PageStatus, PageSummary, PageUpdate, PageVersion, Position, Probe,
+    RoleAssignment, RoleMode, SearchResult, Space, SpaceId, SpaceOperation, SpacePermission,
+    SpaceRole, Subject, User, UserReference, UserUpdate,
+};
 use confed_api::wire::{resolve_under_base, v1};
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde_json::json;
@@ -40,6 +46,7 @@ struct SpaceCache {
     by_numeric: HashMap<String, String>,
 }
 
+/// The Confluence Cloud client.
 pub struct CloudClient {
     http: Http,
     base_url: String,
@@ -52,6 +59,10 @@ pub const DEFAULT_REQUEST_INTERVAL: std::time::Duration = std::time::Duration::f
 
 impl CloudClient {
     /// `base_url` is the site root, e.g. `https://acme.atlassian.net/wiki`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the client cannot be built, or `base_url` is not valid.
     pub fn new(base_url: &str, auth: Auth, concurrency: usize) -> ApiResult<Self> {
         let mut caps = Capabilities::cloud();
         if concurrency > 0 {
@@ -67,10 +78,13 @@ impl CloudClient {
         })
     }
 
+    /// The HTTP client requests go through.
     pub fn http(&self) -> &Http {
         &self.http
     }
 
+    /// The same client with another HTTP client.
+    #[must_use]
     pub fn with_http(mut self, http: Http) -> Self {
         self.http = http;
         self
@@ -80,7 +94,10 @@ impl CloudClient {
         if key.is_empty() || numeric.is_empty() {
             return;
         }
-        let mut cache = self.spaces.lock().expect("space cache poisoned");
+        let mut cache = self
+            .spaces
+            .lock()
+            .expect("nothing panics while holding the space cache");
         cache.by_key.insert(key.to_string(), numeric.to_string());
         cache
             .by_numeric
@@ -90,7 +107,7 @@ impl CloudClient {
     fn cached_numeric(&self, key: &str) -> Option<String> {
         self.spaces
             .lock()
-            .expect("space cache poisoned")
+            .expect("nothing panics while holding the space cache")
             .by_key
             .get(key)
             .cloned()
@@ -99,7 +116,7 @@ impl CloudClient {
     fn cached_key(&self, numeric: &str) -> Option<String> {
         self.spaces
             .lock()
-            .expect("space cache poisoned")
+            .expect("nothing panics while holding the space cache")
             .by_numeric
             .get(numeric)
             .cloned()
@@ -228,7 +245,7 @@ impl CloudClient {
                 let body = current
                     .body
                     .as_ref()
-                    .map(|b| b.storage_value())
+                    .map(v2::Body::storage_value)
                     .unwrap_or_default();
                 let payload = json!({
                     "version": { "number": version + 1, "message": "resolved by confed" },
@@ -346,7 +363,7 @@ impl ConfluenceClient for CloudClient {
             limit,
         )
         .await?;
-        let spaces: Vec<Space> = raw.into_iter().map(|s| s.into_domain()).collect();
+        let spaces: Vec<Space> = raw.into_iter().map(v2::Space::into_domain).collect();
         for space in &spaces {
             if let Some(numeric) = &space.id.numeric {
                 self.remember_space(&space.id.key, numeric);
@@ -366,7 +383,7 @@ impl ConfluenceClient for CloudClient {
             None,
         )
         .await?;
-        let mut spaces: Vec<Space> = raw.into_iter().map(|s| s.into_domain()).collect();
+        let mut spaces: Vec<Space> = raw.into_iter().map(v2::Space::into_domain).collect();
         for space in &mut spaces {
             space.status.get_or_insert_with(|| "archived".to_string());
         }
@@ -533,7 +550,7 @@ impl ConfluenceClient for CloudClient {
         let mut page = updated.into_domain(&key);
         if page.body_storage.is_empty() {
             if let Some(body) = &update.body_storage {
-                page.body_storage = body.clone();
+                page.body_storage.clone_from(body);
             }
         }
         Ok(page)
@@ -570,7 +587,7 @@ impl ConfluenceClient for CloudClient {
     }
 
     async fn probe_move(&self, _page: &PageId) -> ApiResult<Probe> {
-        v1::probe_move(&self.http).await
+        Ok(v1::probe_move(&self.http).await)
     }
 
     async fn find_page_by_title(
@@ -823,7 +840,7 @@ impl ConfluenceClient for CloudClient {
     async fn resolve_comment(&self, id: &CommentId) -> ApiResult<()> {
         // A comment id does not say which kind it is (SPEC-0001#s37)
         match self.resolve_in(CommentKind::Inline, id).await {
-            Err(ApiError::NotFound(_)) | Err(ApiError::Server { status: 400, .. }) => {
+            Err(ApiError::NotFound(_) | ApiError::Server { status: 400, .. }) => {
                 self.resolve_in(CommentKind::Footer, id).await
             }
             done => done,
@@ -897,9 +914,7 @@ impl ConfluenceClient for CloudClient {
             .into_iter()
             .filter_map(|r| {
                 r.into_domain(|u| {
-                    resolve_under_base(&base, u)
-                        .map(String::from)
-                        .unwrap_or_else(|_| u.to_string())
+                    resolve_under_base(&base, u).map_or_else(|_| u.to_string(), String::from)
                 })
             })
             .collect())
@@ -914,7 +929,7 @@ impl ConfluenceClient for CloudClient {
             Some(limit),
         )
         .await?;
-        Ok(raw.into_iter().map(|v| v.into_domain()).collect())
+        Ok(raw.into_iter().map(v2::PageVersion::into_domain).collect())
     }
 
     async fn get_page_at_version(&self, id: &PageId, version: u32) -> ApiResult<Page> {

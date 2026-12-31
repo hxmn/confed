@@ -5,27 +5,44 @@
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UrlRef {
     /// A page, by id: `/spaces/KEY/pages/ID/…`, `/pages/viewpage.action?pageId=ID`.
-    Page { id: String, space: Option<String> },
+    Page {
+        /// The page's id.
+        id: String,
+        /// The key of its space, when the URL names it.
+        space: Option<String>,
+    },
     /// A page, by space and title: `/display/KEY/Title`.
-    Titled { space: String, title: String },
+    Titled {
+        /// The key of its space.
+        space: String,
+        /// The page's title.
+        title: String,
+    },
     /// A space, which as a destination means its top, and as a page its home:
     /// `/spaces/KEY`, `/display/KEY`.
-    Space { space: String },
+    Space {
+        /// The space key.
+        space: String,
+    },
 }
 
 /// A parsed URL: where it points, and the server it is on (`host[:port]`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParsedUrl {
+    /// The address of the server, without the page's path.
     pub server: String,
+    /// What the URL names on that server.
     pub target: UrlRef,
 }
 
 /// Whether `reference` is a URL at all, whatever it names.
+#[must_use]
 pub fn is_url(reference: &str) -> bool {
     reference.starts_with("https://") || reference.starts_with("http://")
 }
 
 /// Read a Confluence page or space URL; `None` when it names neither.
+#[must_use]
 pub fn parse(reference: &str) -> Option<ParsedUrl> {
     if !is_url(reference) {
         return None;
@@ -79,6 +96,7 @@ pub fn parse(reference: &str) -> Option<ParsedUrl> {
 }
 
 /// `host[:port]` of a base URL or a page URL, for comparing the two.
+#[must_use]
 pub fn server(base_url: &str) -> Option<String> {
     server_of(&url::Url::parse(base_url).ok()?)
 }
@@ -98,7 +116,7 @@ fn is_id(text: &str) -> bool {
 /// A path segment as text: `%XX` decoded, and `+` a space, as Confluence
 /// writes titles in `/display/` links.
 fn decode(segment: &str) -> String {
-    let hex = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
+    let hex = |b: u8| (b as char).to_digit(16).and_then(|d| u8::try_from(d).ok());
     let bytes = segment.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

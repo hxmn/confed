@@ -145,7 +145,7 @@ fn draw_content(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
 fn draw_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let mut spans = Vec::new();
     if app.busy() {
-        let spinner = SPINNER[(app.frames as usize) % SPINNER.len()];
+        let spinner = SPINNER[usize::try_from(app.frames).unwrap_or(0) % SPINNER.len()];
         spans.push(Span::styled(
             format!(" {spinner} {:.0}s ", app.job_elapsed().as_secs_f32()),
             Style::default()
@@ -235,7 +235,7 @@ fn draw_plan(frame: &mut Frame<'_>, app: &App, area: Rect) {
         .split(inner);
     let visible = rows[0].height as usize;
     let overflow = lines.len() > visible;
-    let max_scroll = lines.len().saturating_sub(visible) as u16;
+    let max_scroll = u16::try_from(lines.len().saturating_sub(visible)).unwrap_or(u16::MAX);
     frame.render_widget(
         Paragraph::new(lines).scroll((app.plan_scroll.min(max_scroll), 0)),
         rows[0],

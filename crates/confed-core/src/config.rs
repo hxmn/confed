@@ -16,14 +16,21 @@ use std::collections::BTreeMap;
 /// Where a resolved value came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
+    /// A command-line flag.
     Flag,
+    /// An environment variable.
     Env,
+    /// The configuration stored in the workspace.
     Stored,
+    /// The user's answer to a question.
     Prompt,
+    /// The built-in default.
     Default,
 }
 
 impl Source {
+    /// The name used in the JSON output.
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Source::Flag => "flag",
@@ -35,13 +42,17 @@ impl Source {
     }
 }
 
+/// The value of a setting, and where it came from.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Resolved<T> {
+    /// The value.
     pub value: T,
+    /// Where it came from.
     pub source: Source,
 }
 
 impl<T> Resolved<T> {
+    /// A value and its source.
     pub fn new(value: T, source: Source) -> Self {
         Self { value, source }
     }
@@ -52,7 +63,9 @@ impl<T> Resolved<T> {
 pub struct ValueSpec {
     /// Human name used in messages, e.g. "space key".
     pub name: &'static str,
+    /// The command-line flag, such as `--space`.
     pub flag: &'static str,
+    /// The environment variable, such as `CONFED_SPACE`.
     pub env: &'static str,
     /// Key in the stored config.
     pub key: &'static str,
@@ -60,6 +73,7 @@ pub struct ValueSpec {
     pub secret: bool,
 }
 
+/// The address of the Confluence server.
 pub const BASE_URL: ValueSpec = ValueSpec {
     name: "Confluence base URL",
     flag: "--base-url",
@@ -67,6 +81,7 @@ pub const BASE_URL: ValueSpec = ValueSpec {
     key: "base_url",
     secret: false,
 };
+/// The credential.
 pub const TOKEN: ValueSpec = ValueSpec {
     name: "API token",
     flag: "--token",
@@ -74,6 +89,7 @@ pub const TOKEN: ValueSpec = ValueSpec {
     key: "token",
     secret: true,
 };
+/// The account to sign in as.
 pub const USERNAME: ValueSpec = ValueSpec {
     name: "username or email",
     flag: "--user",
@@ -81,6 +97,7 @@ pub const USERNAME: ValueSpec = ValueSpec {
     key: "username",
     secret: false,
 };
+/// The space the workspace is bound to.
 pub const SPACE: ValueSpec = ValueSpec {
     name: "space key",
     flag: "--space",
@@ -88,6 +105,7 @@ pub const SPACE: ValueSpec = ValueSpec {
     key: "space",
     secret: false,
 };
+/// The kind of Confluence.
 pub const FLAVOR: ValueSpec = ValueSpec {
     name: "Confluence flavor",
     flag: "--flavor",
@@ -95,6 +113,7 @@ pub const FLAVOR: ValueSpec = ValueSpec {
     key: "flavor",
     secret: false,
 };
+/// How many requests may run at a time.
 pub const CONCURRENCY: ValueSpec = ValueSpec {
     name: "request concurrency",
     flag: "--concurrency",
@@ -110,6 +129,7 @@ pub const RATE: ValueSpec = ValueSpec {
     key: "rate",
     secret: false,
 };
+/// The editor to open text in.
 pub const EDITOR: ValueSpec = ValueSpec {
     name: "editor",
     flag: "--editor",
@@ -118,6 +138,7 @@ pub const EDITOR: ValueSpec = ValueSpec {
     secret: false,
 };
 
+/// Whether inline comments are written into pages as marks.
 pub const COMMENT_MARKS: ValueSpec = ValueSpec {
     name: "inline comment marks in page bodies (full, ids, off)",
     flag: "--comment-marks",
@@ -178,6 +199,10 @@ pub const SETTABLE: &[ValueSpec] = &[
 /// non-interactive runs supply [`NoPrompt`].
 pub trait Prompter: Send + Sync {
     /// Return `Ok(None)` when prompting is not possible.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when there is nobody to ask, or the terminal cannot be read.
     fn prompt(&self, spec: &ValueSpec) -> Result<Option<String>>;
 }
 
@@ -199,6 +224,8 @@ impl Prompter for ScriptedPrompt {
     }
 }
 
+/// Finds the value of a setting: flag, environment, stored configuration, then a
+/// question.
 pub struct ConfigResolver {
     env: BTreeMap<String, String>,
     stored: BTreeMap<String, String>,
@@ -208,6 +235,7 @@ pub struct ConfigResolver {
 
 impl ConfigResolver {
     /// Read the environment from the process.
+    #[must_use]
     pub fn from_env(interactive: bool, prompter: Box<dyn Prompter>) -> Self {
         let env = std::env::vars()
             .filter(|(k, _)| k.starts_with("CONFED_"))
@@ -221,6 +249,7 @@ impl ConfigResolver {
     }
 
     /// Explicit environment, for tests.
+    #[must_use]
     pub fn with_env(
         env: BTreeMap<String, String>,
         interactive: bool,
@@ -234,20 +263,26 @@ impl ConfigResolver {
         }
     }
 
+    /// The same resolver with these stored values.
+    #[must_use]
     pub fn with_stored(mut self, stored: BTreeMap<String, String>) -> Self {
         self.stored = stored;
         self
     }
 
+    /// Set one stored value.
     pub fn set_stored(&mut self, key: &str, value: impl Into<String>) {
         self.stored.insert(key.to_string(), value.into());
     }
 
+    /// Whether the user can be asked a question.
+    #[must_use]
     pub fn is_interactive(&self) -> bool {
         self.interactive
     }
 
     /// Look through flag → env → stored, without prompting.
+    #[must_use]
     pub fn lookup(&self, spec: &ValueSpec, flag: Option<&str>) -> Option<Resolved<String>> {
         if let Some(v) = flag.filter(|v| !v.is_empty()) {
             return Some(Resolved::new(v.to_string(), Source::Flag));
@@ -263,6 +298,10 @@ impl ConfigResolver {
 
     /// Full resolution. Prompts only when interactive; otherwise fails with a
     /// message naming the flag, the environment variable, and `confed init`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the value is not set and there is nobody to ask.
     pub fn require(&self, spec: &ValueSpec, flag: Option<&str>) -> Result<Resolved<String>> {
         if let Some(found) = self.lookup(spec, flag) {
             return Ok(found);
@@ -289,6 +328,7 @@ impl ConfigResolver {
     }
 
     /// Every value confed knows about, with its source — powers `config --list`.
+    #[must_use]
     pub fn describe(&self, specs: &[ValueSpec]) -> Vec<(ValueSpec, Option<Resolved<String>>)> {
         specs
             .iter()

@@ -151,6 +151,7 @@ pub fn is_void(qname: &str) -> bool {
 ///
 /// This never fails on undeclared entities or namespace prefixes; the only way
 /// it errors is a truly unreadable byte stream.
+#[expect(clippy::too_many_lines, reason = "one arm per XML event")]
 pub fn parse_fragment(src: &str) -> ConvertResult<Vec<Node>> {
     let mut reader = Reader::from_str(src);
     {
@@ -167,11 +168,11 @@ pub fn parse_fragment(src: &str) -> ConvertResult<Vec<Node>> {
     let mut roots: Vec<Node> = Vec::new();
 
     loop {
-        let start = reader.buffer_position() as usize;
+        let start = position(&reader);
         let event = reader
             .read_event()
             .map_err(|e| ConvertError::Parse(format!("byte {start}: {e}")))?;
-        let end = reader.buffer_position() as usize;
+        let end = position(&reader);
 
         match event {
             Event::Eof => break,
@@ -214,7 +215,7 @@ pub fn parse_fragment(src: &str) -> ConvertResult<Vec<Node>> {
                 match stack.iter().rposition(|el| el.name == name) {
                     Some(idx) => {
                         while stack.len() > idx + 1 {
-                            let mut inner = stack.pop().expect("len > idx + 1");
+                            let mut inner = stack.pop().expect("the stack is longer than idx + 1");
                             inner.span.1 = start;
                             push(&mut stack, &mut roots, Node::Element(inner));
                         }
@@ -291,6 +292,11 @@ pub fn parse_fragment(src: &str) -> ConvertResult<Vec<Node>> {
 /// Read past the rest of an element whose start tag was just read, without
 /// building anything: where it ends, by counting starts and ends. One that
 /// never closes runs to the end of the fragment, as an unclosed element does.
+/// Where the reader is, as an offset into its source.
+fn position(reader: &Reader<&[u8]>) -> usize {
+    usize::try_from(reader.buffer_position()).unwrap_or(usize::MAX)
+}
+
 fn skip_subtree(reader: &mut Reader<&[u8]>, len: usize) -> usize {
     let mut depth = 1usize;
     loop {
@@ -301,7 +307,7 @@ fn skip_subtree(reader: &mut Reader<&[u8]>, len: usize) -> usize {
             Ok(Event::End(e)) if !is_void(e.name().as_ref()) => {
                 depth -= 1;
                 if depth == 0 {
-                    return reader.buffer_position() as usize;
+                    return position(reader);
                 }
             }
             Ok(Event::Eof) | Err(_) => return len,
@@ -673,24 +679,18 @@ pub fn unescape(input: &str) -> String {
         // The scan is capped so a lone `&` stays cheap (ADR-0013#d76)
         let limit = (i + 32).min(bytes.len());
         let semi = (i + 1..limit).find(|&j| bytes[j] == b';');
-        match semi {
-            Some(j) => {
-                let name = std::str::from_utf8(&bytes[i + 1..j]).unwrap_or("");
-                match expand_entity(name) {
-                    Some(text) => {
-                        out.push_str(&text);
-                        i = j + 1;
-                    }
-                    None => {
-                        out.push('&');
-                        i += 1;
-                    }
-                }
-            }
-            None => {
+        if let Some(j) = semi {
+            let name = std::str::from_utf8(&bytes[i + 1..j]).unwrap_or("");
+            if let Some(text) = expand_entity(name) {
+                out.push_str(&text);
+                i = j + 1;
+            } else {
                 out.push('&');
                 i += 1;
             }
+        } else {
+            out.push('&');
+            i += 1;
         }
     }
     out

@@ -188,7 +188,7 @@ impl Harness {
             .unwrap()
             .pages
             .iter()
-            .all(|s| s.is_clean())
+            .all(confed_core::worktree::PageStatus::is_clean)
     }
 }
 
@@ -293,7 +293,11 @@ async fn a_subtree_moves_with_its_ids_comments_and_attachments() {
         h.instance.journal_entry(&id).unwrap().unwrap().state,
         Step::Done
     );
-    assert!(crossmove::duplicates(&h.spaces).unwrap().is_empty());
+    assert!(
+        crossmove::duplicates(&h.spaces).unwrap().is_empty(),
+        "{:?}",
+        crossmove::duplicates(&h.spaces).unwrap()
+    );
 
     let ids: Vec<&str> = plan.moved.iter().map(|m| m.page_id.as_str()).collect();
     assert_eq!(ids, ["1002", "1003"]);
@@ -426,7 +430,11 @@ async fn an_interrupted_move_is_finished_by_running_it_again() {
         .exists());
     assert!(h.ws("DOCS").state().get_page("1002").unwrap().is_none());
     assert!(h.clean("DOCS") && h.clean("ENG"));
-    assert!(h.instance.journal_unfinished().unwrap().is_empty());
+    assert!(
+        h.instance.journal_unfinished().unwrap().is_empty(),
+        "{:?}",
+        h.instance.journal_unfinished().unwrap()
+    );
 }
 
 #[tokio::test]
@@ -594,7 +602,7 @@ async fn abort_renames_back_a_page_whose_rename_answer_was_lost() {
         .journal_begin(crossmove::OP, &serde_json::to_value(&plan).unwrap())
         .unwrap();
     h.mock.rename_page("1002", "Onboarding (DOCS)");
-    assert!(plan.renamed.is_empty());
+    assert!(plan.renamed.is_empty(), "{:?}", plan.renamed);
 
     let client = h.client();
     crossmove::abort(&h.instance, &id, &client, &mut plan, Step::Planned)
@@ -698,7 +706,11 @@ async fn a_server_that_refuses_the_move_leaves_everything_as_it_was() {
             .await
             .unwrap();
     }
-    assert!(h.instance.journal_unfinished().unwrap().is_empty());
+    assert!(
+        h.instance.journal_unfinished().unwrap().is_empty(),
+        "{:?}",
+        h.instance.journal_unfinished().unwrap()
+    );
 
     h.mock.refuse_moves(None);
     h.mock.without_move_endpoint(true);
@@ -752,20 +764,23 @@ async fn state_rows_and_the_cache_move_without_downloading_anything() {
     let mut h = Harness::new().await;
     let listings_before = h.mock.attachment_listings().len();
     let cached = h.ws("DOCS").page_store().unwrap().versions("1003").unwrap();
-    assert!(!cached.is_empty());
+    assert_ne!(cached, [] as [u32; 0]);
 
     let (_, _) = h.run(&h.request("1002", "2002")).await;
     assert_eq!(
         h.ws("ENG").page_store().unwrap().versions("1003").unwrap(),
         cached
     );
-    assert!(h
-        .ws("DOCS")
-        .page_store()
-        .unwrap()
-        .versions("1003")
-        .unwrap()
-        .is_empty());
+    assert!(
+        h.ws("DOCS")
+            .page_store()
+            .unwrap()
+            .versions("1003")
+            .unwrap()
+            .is_empty(),
+        "{:?}",
+        h.ws("DOCS").page_store().unwrap().versions("1003").unwrap()
+    );
     let record = h.ws("ENG").state().get_page("1003").unwrap().unwrap();
     assert_eq!(
         record.local_path,
@@ -797,7 +812,7 @@ async fn a_parent_id_in_another_space_is_refused_by_push() {
         .await
         .unwrap();
     assert_eq!(outcome.cross_space.len(), 1, "{outcome:?}");
-    assert!(outcome.pushed.is_empty());
+    assert!(outcome.pushed.is_empty(), "{:?}", outcome.pushed);
     let reason = &outcome.cross_space[0].reason;
     assert!(
         reason.contains("space ENG") && reason.contains("confed instance mv"),
@@ -818,7 +833,7 @@ async fn a_parent_id_in_another_space_is_refused_by_push() {
         )
         .await
         .unwrap();
-    assert!(outcome.cross_space.is_empty());
+    assert!(outcome.cross_space.is_empty(), "{:?}", outcome.cross_space);
     assert_eq!(outcome.pushed.len(), 1);
 }
 
@@ -885,7 +900,11 @@ async fn abort_is_refused_while_a_requested_move_is_still_running() {
         .ws("ENG")
         .absolute("Engineering Home/Runbooks/Onboarding.md")
         .exists());
-    assert!(h.instance.journal_unfinished().unwrap().is_empty());
+    assert!(
+        h.instance.journal_unfinished().unwrap().is_empty(),
+        "{:?}",
+        h.instance.journal_unfinished().unwrap()
+    );
 }
 
 #[tokio::test]
@@ -1095,7 +1114,11 @@ async fn a_pull_of_the_source_between_the_move_and_the_resume_strands_nothing() 
         .ws("ENG")
         .absolute("Engineering Home/Runbooks/Onboarding/Week One.md")
         .exists());
-    assert!(h.instance.journal_unfinished().unwrap().is_empty());
+    assert!(
+        h.instance.journal_unfinished().unwrap().is_empty(),
+        "{:?}",
+        h.instance.journal_unfinished().unwrap()
+    );
     assert!(h.clean("DOCS") && h.clean("ENG"));
 }
 
@@ -1129,7 +1152,7 @@ async fn there_and_back_every_link_still_reaches_its_page() {
         let list = list.split(')').next().unwrap_or_default();
         let ids: Vec<&str> = list.split(", ").collect();
         let mut unique = ids.clone();
-        unique.sort();
+        unique.sort_unstable();
         unique.dedup();
         assert_eq!(ids.len(), unique.len(), "{warning}");
     }

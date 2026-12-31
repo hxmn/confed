@@ -124,15 +124,25 @@ pub struct Selection {
     pub match_count: usize,
 }
 
+/// Why a text cannot be selected on a page.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SelectionError {
     /// The text is not page text. `in_macro` when it occurs only inside macro
     /// parameters or code, where Confluence cannot anchor a comment.
-    NotFound { in_macro: bool },
+    NotFound {
+        /// Whether the text is there, but inside a macro.
+        in_macro: bool,
+    },
     /// More than one occurrence and no pick; carries a short context for each.
-    Ambiguous { contexts: Vec<String> },
+    Ambiguous {
+        /// The text around each occurrence.
+        contexts: Vec<String>,
+    },
     /// `--occurrence` outside 1..=count.
-    OutOfRange { count: usize },
+    OutOfRange {
+        /// How many occurrences there are.
+        count: usize,
+    },
     /// The text spans a block boundary or is empty.
     Invalid,
 }
@@ -141,6 +151,11 @@ pub enum SelectionError {
 ///
 /// `occurrence` is 1-based, counted over the page's text with spaces and
 /// non-breaking spaces treated alike.
+///
+/// # Errors
+///
+/// Returns an error when the storage format is not well-formed; whether the text was
+/// found is in the inner result.
 pub fn select(
     storage: &str,
     needle: &str,
@@ -154,6 +169,11 @@ pub fn select(
 /// non-breaking ones, and a selection with U+00A0 in it is refused ("Can not
 /// create inline comment"). The text sent, and the occurrences counted, are
 /// of that text. Data Center keeps U+00A0 and wants it sent: [`select`].
+///
+/// # Errors
+///
+/// Returns an error when the storage format is not well-formed; whether the text was
+/// found is in the inner result.
 pub fn select_spaces_folded(
     storage: &str,
     needle: &str,
@@ -248,9 +268,11 @@ fn context(text: &str, start: usize, end: usize) -> String {
 
 /// Every inline-comment marker in storage, as `(ref, text)`, fragments of
 /// one ref joined, in order of first appearance.
+///
+/// # Errors
+///
+/// Returns an error when the storage format is not well-formed.
 pub fn marker_refs(storage: &str) -> ConvertResult<Vec<(String, String)>> {
-    let nodes = dom::parse_fragment(storage)?;
-    let mut out: Vec<(String, String)> = Vec::new();
     fn visit(nodes: &[Node], out: &mut Vec<(String, String)>) {
         for node in nodes {
             let Node::Element(el) = node else { continue };
@@ -266,6 +288,9 @@ pub fn marker_refs(storage: &str) -> ConvertResult<Vec<(String, String)>> {
             visit(&el.children, out);
         }
     }
+
+    let nodes = dom::parse_fragment(storage)?;
+    let mut out: Vec<(String, String)> = Vec::new();
     visit(&nodes, &mut out);
     Ok(out)
 }
@@ -273,10 +298,11 @@ pub fn marker_refs(storage: &str) -> ConvertResult<Vec<(String, String)>> {
 /// Remove one comment's `<ac:inline-comment-marker>` wrappers from storage,
 /// keeping what they enclose. Used to check that the only change the server
 /// made when a comment was created was wrapping its selection.
+///
+/// # Errors
+///
+/// Returns an error when the storage format is not well-formed.
 pub fn strip_marker(storage: &str, marker_ref: &str) -> ConvertResult<String> {
-    const CLOSE: &str = "</ac:inline-comment-marker>";
-    let nodes = dom::parse_fragment(storage)?;
-    let mut cuts: Vec<(usize, usize)> = Vec::new();
     fn visit(nodes: &[Node], src: &str, marker_ref: &str, cuts: &mut Vec<(usize, usize)>) {
         for node in nodes {
             let Node::Element(el) = node else { continue };
@@ -295,6 +321,10 @@ pub fn strip_marker(storage: &str, marker_ref: &str) -> ConvertResult<String> {
             visit(&el.children, src, marker_ref, cuts);
         }
     }
+
+    const CLOSE: &str = "</ac:inline-comment-marker>";
+    let nodes = dom::parse_fragment(storage)?;
+    let mut cuts: Vec<(usize, usize)> = Vec::new();
     visit(&nodes, storage, marker_ref, &mut cuts);
     cuts.sort_unstable();
     let mut out = String::with_capacity(storage.len());

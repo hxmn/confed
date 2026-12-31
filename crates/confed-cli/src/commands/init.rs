@@ -21,11 +21,17 @@ use std::sync::Arc;
 /// Credentials gathered before the runtime starts.
 #[derive(Clone)]
 pub struct InitInput {
+    /// The Confluence address.
     pub base_url: String,
+    /// The account to sign in as, when the server needs one.
     pub username: Option<String>,
+    /// The token or password.
     pub secret: Secret,
+    /// The flavor, when the user named it.
     pub flavor_hint: Option<Flavor>,
+    /// The key of the space to bind to.
     pub space: Option<String>,
+    /// Where to keep the secret, when the user chose.
     pub credential_store: Option<SecretBackend>,
 }
 
@@ -34,6 +40,7 @@ pub struct InitInput {
 pub struct Known {
     /// The base URL out of a space URL given as the source.
     pub base_url: Option<String>,
+    /// The space key out of a space URL given as the source.
     pub space: Option<String>,
     /// The workspace `clone --from` borrows from.
     pub from: Option<Borrowed>,
@@ -43,15 +50,23 @@ pub struct Known {
 /// settings stand where a workspace's own stored ones would: below flags and
 /// the environment, above prompting.
 pub struct Borrowed {
+    /// The directory of that workspace.
     pub root: PathBuf,
+    /// The Confluence address it uses.
     pub base_url: String,
+    /// The kind of Confluence it talks to.
     pub flavor: Flavor,
+    /// Its session, without the secret.
     pub session: Session,
 }
 
 impl Borrowed {
     /// Read `.state.db` and `.session.db` under `path`. The secret itself is
     /// read later, and only if no flag or variable supplies one.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `path` is not a workspace, or it holds no session.
     pub fn load(path: &Path) -> Result<Self> {
         let ws = Workspace::discover(path).map_err(|_| {
             ConfedError::usage_with_hint(
@@ -61,9 +76,10 @@ impl Borrowed {
         })?;
         let root = ws.root().to_path_buf();
         // Opening the store would create it in somebody else's workspace (ADR-0013#d36)
-        let session = match SessionStore::exists(&root) {
-            true => ws.session()?,
-            false => None,
+        let session = if SessionStore::exists(&root) {
+            ws.session()?
+        } else {
+            None
         }
         .ok_or_else(|| {
             ConfedError::usage_with_hint(
@@ -111,10 +127,23 @@ impl Borrowed {
     }
 }
 
+/// Collect what `init` needs, asking for what is missing on a terminal.
+///
+/// # Errors
+///
+/// Returns an error when a value is missing and there is nobody to ask, or a value is
+/// not valid.
 pub fn prepare(ctx: &mut Context, args: &InitArgs) -> Result<InitInput> {
     prepare_with(ctx, args, Known::default())
 }
 
+/// Collect what `init` needs, starting from what `clone` already knows.
+///
+/// # Errors
+///
+/// Returns an error when a value is missing and there is nobody to ask, or a value is
+/// not valid.
+#[expect(clippy::too_many_lines, reason = "one question after another")]
 pub fn prepare_with(ctx: &mut Context, args: &InitArgs, known: Known) -> Result<InitInput> {
     let from = known.from.as_ref();
 
@@ -196,9 +225,7 @@ pub fn prepare_with(ctx: &mut Context, args: &InitArgs, known: Known) -> Result<
         Some(secret) => secret,
         None if ctx.is_interactive() => Secret::new(prompt::read_secret(&format!(
             "{} token: ",
-            flavor_hint
-                .map(|f| f.to_string())
-                .unwrap_or_else(|| "API".into())
+            flavor_hint.map_or_else(|| "API".into(), |f| f.to_string())
         ))?),
         None => {
             return Err(ConfedError::missing_value(
@@ -237,10 +264,17 @@ pub fn prepare_with(ctx: &mut Context, args: &InitArgs, known: Known) -> Result<
 
 /// Whether two base URLs name the same Confluence: scheme, host, port and
 /// path, ignoring case in the host and a trailing slash.
+#[must_use]
 pub fn same_instance(a: &str, b: &str) -> bool {
     confed_core::instance::same_instance(a, b)
 }
 
+/// Run `confed init`.
+///
+/// # Errors
+///
+/// Returns an error when the credential is refused, the space does not exist, or the
+/// workspace cannot be written.
 pub async fn run(ctx: &mut Context, args: &InitArgs, input: InitInput) -> Result<Output> {
     let dir = ctx.cwd.clone();
     let outcome = initialize(ctx, args, input, &dir).await?;
@@ -248,6 +282,11 @@ pub async fn run(ctx: &mut Context, args: &InitArgs, input: InitInput) -> Result
 }
 
 /// Shared by `init` and `clone`.
+///
+/// # Errors
+///
+/// Returns an error when the workspace cannot be written.
+#[expect(clippy::too_many_lines, reason = "one step after another")]
 pub async fn initialize(
     ctx: &mut Context,
     args: &InitArgs,
@@ -381,21 +420,28 @@ pub async fn initialize(
 
 /// A client the server has accepted.
 pub struct Connected {
+    /// The kind of Confluence that answered.
     pub flavor: Flavor,
+    /// How the credential is sent.
     pub auth_method: AuthMethod,
+    /// The client that made the check.
     pub client: Arc<dyn ConfluenceClient>,
+    /// Who the server says the credential belongs to.
     pub user: User,
 }
 
 /// Work out the flavor and the auth method, and check the credential with a
 /// `whoami`. A rejected one is exit 3, before anything is written.
+///
+/// # Errors
+///
+/// Returns an error when the server cannot be reached, or it refuses the credential.
 pub async fn connect(ctx: &Context, input: &InitInput) -> Result<Connected> {
-    let flavor = match input.flavor_hint {
-        Some(flavor) => flavor,
-        None => {
-            let auth = build_auth(input, AuthMethod::Pat);
-            confed_api::detect_flavor(&input.base_url, auth).await?
-        }
+    let flavor = if let Some(flavor) = input.flavor_hint {
+        flavor
+    } else {
+        let auth = build_auth(input, AuthMethod::Pat);
+        confed_api::detect_flavor(&input.base_url, auth).await?
     };
 
     let auth_method = match (flavor, &input.username) {

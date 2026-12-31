@@ -15,6 +15,12 @@ use confed_core::sync::{write_atomic, PushOptions, COMMENTS_CHECKED_AT_KEY};
 use serde_json::json;
 use std::fmt::Write;
 
+/// Run `confed comment`.
+///
+/// # Errors
+///
+/// Returns an error when the page or comment is not known, the text to anchor to is not
+/// on the page, or the server refuses.
 pub async fn run(ctx: &mut Context, command: &CommentCommand) -> Result<Output> {
     match command {
         CommentCommand::List {
@@ -163,6 +169,7 @@ fn comment_results(outcome: &confed_core::sync::PushOutcome) -> serde_json::Valu
 }
 
 /// Queue the same reply on each thread, then push them together.
+#[expect(clippy::too_many_lines, reason = "one report over every id")]
 async fn reply(ctx: &mut Context, ids: &[String], body: &str, push: bool) -> Result<Output> {
     if body.trim().is_empty() {
         return Err(ConfedError::usage("the comment body is empty"));
@@ -178,7 +185,7 @@ async fn reply(ctx: &mut Context, ids: &[String], body: &str, push: bool) -> Res
                 ..Default::default()
             }
         } else {
-            comments::parse(&existing)?
+            comments::parse(&existing)
         };
         sidecar.comments.push(SidecarComment {
             id: None,
@@ -201,7 +208,7 @@ async fn reply(ctx: &mut Context, ids: &[String], body: &str, push: bool) -> Res
             .filter_map(|q| q["page_id"].as_str().map(str::to_string))
             .collect();
         let outcome = push_now(ctx, pages).await?;
-        failed = outcome.failed.clone();
+        failed.clone_from(&outcome.failed);
         // `result` is the old key, kept for scripts (ADR-0013#d30)
         result["push"] = comment_results(&outcome);
         result["result"] = comment_results(&outcome);
@@ -336,10 +343,11 @@ async fn remove(ctx: &mut Context, ids: &[String]) -> Result<Output> {
         crate::output::plural(deleted.len(), "comment", "comments")
     );
     if !replies.is_empty() {
-        human.push_str(&format!(
+        let _ = write!(
+            human,
             " and {}",
             crate::output::plural(replies.len(), "reply", "replies")
-        ));
+        );
     }
     human.push_str(".\n");
     let failures = failed.len();
@@ -476,6 +484,7 @@ async fn list_live(
 
 /// `refreshed` is whether the comments had changed, when they were just read
 /// from the server for this listing.
+#[expect(clippy::too_many_lines, reason = "one report, filtered and then drawn")]
 fn list(
     ctx: &Context,
     page: &str,
@@ -644,6 +653,10 @@ fn list(
     })
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "each place a draft can go is tried in turn"
+)]
 async fn add(
     ctx: &mut Context,
     page: &str,
@@ -728,7 +741,7 @@ async fn add(
             ..Default::default()
         }
     } else {
-        comments::parse(&existing)?
+        comments::parse(&existing)
     };
 
     sidecar.comments.push(SidecarComment {
@@ -779,9 +792,8 @@ async fn add(
         result["comments"] = posted_details(ctx, &page_id, &outcome.comments_added)?;
         result["draft"] = json!(!outcome.failed.is_empty());
         return Ok(with_failures(Output::new(result, human), &outcome.failed));
-    } else {
-        human.push_str(&ctx.style.dim("Run `confed push` to post it.\n"));
     }
+    human.push_str(&ctx.style.dim("Run `confed push` to post it.\n"));
 
     Ok(Output::new(result, human))
 }
@@ -834,7 +846,7 @@ async fn resolve(
         if !content.is_empty() && !content.ends_with('\n') {
             content.push('\n');
         }
-        content.push_str(&format!("\n<!-- confed:resolve id={id} -->\n"));
+        let _ = write!(content, "\n<!-- confed:resolve id={id} -->\n");
         write_atomic(&path, &content)?;
     }
 
@@ -854,7 +866,7 @@ async fn resolve(
     if push && !targets.is_empty() {
         let pages: Vec<String> = targets.iter().map(|(page, _)| page.clone()).collect();
         let outcome = push_now(ctx, pages).await?;
-        failed = outcome.failed.clone();
+        failed.clone_from(&outcome.failed);
         // `result` is the old key, kept for scripts (ADR-0013#d30)
         result["push"] = comment_results(&outcome);
         result["result"] = comment_results(&outcome);
@@ -912,7 +924,7 @@ fn write_sidecar(ctx: &Context, page_id: &str, sidecar: &comments::Sidecar) -> R
 /// Write an inline draft into the page body as a `<!--c new …-->` mark, and
 /// check it is really there. `None` when it cannot be: a multi-line or `--`
 /// comment (a mark holds one line), text the Markdown reads differently, or a
-/// span inside a ```confluence block, where a mark would be content and is
+/// span inside a `confluence` fence, where a mark would be content and is
 /// never written. The caller then uses the sidecar — a draft is never lost.
 fn body_draft(
     ctx: &Context,

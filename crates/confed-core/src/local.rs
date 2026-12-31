@@ -13,10 +13,15 @@ use crate::workspace::Workspace;
 /// What [`move_page`] did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalMove {
+    /// The page's id.
     pub page_id: String,
+    /// The path the file had at the last sync.
     pub from: String,
+    /// The path it has now.
     pub to: String,
+    /// Whether the file name now stands for another title.
     pub title_changed: bool,
+    /// Whether the file is now under another page.
     pub parent_changed: bool,
 }
 
@@ -24,6 +29,11 @@ pub struct LocalMove {
 /// (`.md` optional). Its sidecar and its children's folder follow it, and
 /// its frontmatter takes the new title and parent. The file name is the new
 /// title unless `rename_title` is false and the name is the old title's.
+///
+/// # Errors
+///
+/// Returns an error when the page is not known, the destination is taken, or a file
+/// cannot be moved.
 pub fn move_page(
     ws: &Workspace,
     page_id: &str,
@@ -112,7 +122,7 @@ pub fn move_page(
     write_atomic(&absolute_new, &file.render()?)?;
 
     let mut updated = record;
-    updated.local_path = new_path.clone();
+    updated.local_path.clone_from(&new_path);
     updated.slug = new_path
         .rsplit('/')
         .next()
@@ -132,12 +142,22 @@ pub fn move_page(
 
 /// The page, if it may be removed: one with child pages may not, since
 /// deleting it would orphan them on the server.
+///
+/// # Errors
+///
+/// Returns an error when a path names no page, or a page has pages under it that would
+/// be left behind.
 pub fn removable(ws: &Workspace, page_id: &str) -> Result<PageRecord> {
     Ok(removable_pages(ws, &[page_id.to_string()])?.remove(0))
 }
 
 /// The pages, if every one of them may be removed. A parent may go with its
 /// children when they all go together; a child left behind refuses it.
+///
+/// # Errors
+///
+/// Returns an error when a path names no page, or a page has pages under it that would
+/// be left behind.
 pub fn removable_pages(ws: &Workspace, page_ids: &[String]) -> Result<Vec<PageRecord>> {
     let index = ws.state().page_index()?;
     let mut records = Vec::with_capacity(page_ids.len());
@@ -163,12 +183,22 @@ pub fn removable_pages(ws: &Workspace, page_ids: &[String]) -> Result<Vec<PageRe
 /// Remove a page's file and sidecar — or, with `keep_local`, nothing on disk
 /// — leaving its base record, which is what tells the next push there is a
 /// deletion to send.
+///
+/// # Errors
+///
+/// Returns an error when a file cannot be removed, or the state database cannot be
+/// written.
 pub fn remove_page(ws: &Workspace, page_id: &str, keep_local: bool) -> Result<PageRecord> {
     Ok(remove_pages(ws, &[page_id.to_string()], keep_local)?.remove(0))
 }
 
 /// [`remove_page`] for several, all checked before any is removed: one that
 /// may not go stops the lot, rather than leaving the ones before it removed.
+///
+/// # Errors
+///
+/// Returns an error when a file cannot be removed, or the state database cannot be
+/// written.
 pub fn remove_pages(
     ws: &Workspace,
     page_ids: &[String],

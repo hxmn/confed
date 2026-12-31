@@ -34,6 +34,7 @@ const AMBIGUITY_MARGIN: f64 = 0.05;
 /// recorded context.
 const LOST_OCCURRENCE_CONTEXT: f64 = 0.5;
 
+/// How the text of an inline comment was found again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MatchKind {
     /// Text and context both matched exactly.
@@ -48,21 +49,27 @@ pub enum MatchKind {
     Orphaned,
 }
 
+/// The new anchor of an inline comment after its page changed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reanchored {
+    /// The anchor, moved to where the text is now.
     pub anchor: InlineAnchor,
+    /// How the text was found.
     pub kind: MatchKind,
     /// Byte offset of the anchor text in the body, when it was found.
     pub offset: Option<usize>,
 }
 
 impl Reanchored {
+    /// Whether the text is no longer on the page.
+    #[must_use]
     pub fn is_orphaned(&self) -> bool {
         self.kind == MatchKind::Orphaned
     }
 }
 
 /// Locate `anchor` in `body` and return it with refreshed context.
+#[must_use]
 pub fn reanchor(anchor: &InlineAnchor, body: &str) -> Reanchored {
     if anchor.text.is_empty() {
         return orphan(anchor);
@@ -126,6 +133,7 @@ pub fn reanchor(anchor: &InlineAnchor, body: &str) -> Reanchored {
 /// as the line it is on: a diff of the two bodies says where each line went.
 /// Two alike paragraphs share most of their context, so looking like the
 /// anchor's surroundings is not enough — the one left may be the other.
+#[must_use]
 pub fn reanchor_from(anchor: &InlineAnchor, base: &str, body: &str) -> Reanchored {
     let found = reanchor(anchor, body);
     let (Some(offset), Some(mine)) = (found.offset, anchor.match_index) else {
@@ -173,6 +181,7 @@ pub fn reanchor_from(anchor: &InlineAnchor, base: &str, body: &str) -> Reanchore
 
 /// The anchor for the span `body[start..end]`, with fresh context — what a
 /// mark found in the file says about where its comment sits.
+#[must_use]
 pub fn anchor_at(body: &str, start: usize, end: usize, marker_ref: Option<String>) -> InlineAnchor {
     let text = &body[start..end];
     let (match_index, match_count) = occurrence(body, text, start);
@@ -201,6 +210,7 @@ fn occurrence(body: &str, text: &str, start: usize) -> (Option<usize>, Option<us
 }
 
 /// Re-anchor a batch, reporting how many ended up orphaned.
+#[must_use]
 pub fn reanchor_all(anchors: &[InlineAnchor], body: &str) -> Vec<Reanchored> {
     anchors.iter().map(|a| reanchor(a, body)).collect()
 }
@@ -238,7 +248,10 @@ fn orphan(anchor: &InlineAnchor) -> Reanchored {
 fn context_similarity(anchor: &InlineAnchor, body: &str, offset: usize) -> f64 {
     let before = take_before(body, offset);
     let after = take_after(body, offset + anchor.text.len());
-    (similarity(&anchor.context_before, &before) + similarity(&anchor.context_after, &after)) / 2.0
+    f64::midpoint(
+        similarity(&anchor.context_before, &before),
+        similarity(&anchor.context_after, &after),
+    )
 }
 
 /// Best approximate match for `needle`, scanning windows of the body.
@@ -365,6 +378,7 @@ impl Lcs {
 
 /// The similarity of two texts of `a` and `b` characters sharing a common
 /// subsequence of `common`, as `similarity` measures it.
+#[expect(clippy::cast_precision_loss, reason = "no page has 2^52 characters")]
 fn ratio(common: usize, a: usize, b: usize) -> f64 {
     match (a, b) {
         (0, 0) => 1.0,
@@ -399,7 +413,7 @@ fn similarity(a: &str, b: &str) -> f64 {
     if a.is_empty() || b.is_empty() {
         return 0.0;
     }
-    similar::TextDiff::from_chars(a, b).ratio() as f64
+    f64::from(similar::TextDiff::from_chars(a, b).ratio())
 }
 
 fn take_before(body: &str, offset: usize) -> String {
@@ -590,7 +604,7 @@ mod tests {
 
         assert!(!result.is_orphaned());
         assert!(body.is_char_boundary(result.offset.unwrap()));
-        assert!(!result.anchor.context_before.is_empty());
+        assert_ne!(result.anchor.context_before, "");
     }
 
     #[test]

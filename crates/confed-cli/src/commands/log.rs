@@ -13,6 +13,11 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::fmt::Write;
 
+/// Run `confed log`.
+///
+/// # Errors
+///
+/// Returns an error when the page is not known, or its history cannot be read.
 pub async fn run(ctx: &mut Context, args: &LogArgs) -> Result<Output> {
     if args.local {
         return run_local(ctx, args);
@@ -31,6 +36,10 @@ pub async fn run(ctx: &mut Context, args: &LogArgs) -> Result<Output> {
 }
 
 /// The offline half, so `--local` never wakes the OS keyring.
+///
+/// # Errors
+///
+/// Returns an error when the sync log cannot be read.
 pub fn run_local(ctx: &mut Context, args: &LogArgs) -> Result<Output> {
     let page_id = args
         .page

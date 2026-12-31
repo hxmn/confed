@@ -1,10 +1,16 @@
 //! The context every page is converted in: links, titles, people, the site.
 
-use super::*;
+use super::{
+    hash_str, inline_marks_for, marks, paths, Arc, ConvertOptions, HashMap, Result, Workspace,
+};
 
 /// How a comment on a page is converted: in the page's context, so a mention
 /// (`[@Alice Ng](<profile>)` or `[@Alice](user:<key>)`) becomes a real mention
 /// and `[Title](Other.md)` a page link, as they would in the page itself.
+///
+/// # Errors
+///
+/// Returns an error when the state database cannot be read.
 pub fn comment_convert_options(ws: &Workspace, page_path: &str) -> Result<ConvertOptions> {
     let mut opts = page_convert_options(ws, page_path)?;
     opts.inline_marks.clear();
@@ -23,6 +29,10 @@ pub fn comment_convert_options(ws: &Workspace, page_path: &str) -> Result<Conver
 /// A state database that cannot be read is an error, not an empty map: a
 /// page rendered without its links would be recorded as clean with every link
 /// broken.
+///
+/// # Errors
+///
+/// Returns an error when the state database cannot be read.
 pub fn page_convert_options(ws: &Workspace, page_path: &str) -> Result<ConvertOptions> {
     let cached = ConvertContext::cached(ws)?;
     let mut opts = cached.ctx.options(page_path, &cached.links);
@@ -38,6 +48,10 @@ pub fn page_convert_options(ws: &Workspace, page_path: &str) -> Result<ConvertOp
 /// rendering is stripped too: anything that compares the two — `diff`, the
 /// TUI's diff pane — must go through here, or every open inline comment shows
 /// up as a change.
+///
+/// # Errors
+///
+/// Returns an error when the storage format is not well-formed.
 pub fn comparable_markdown(storage: &str, opts: &ConvertOptions) -> Result<String> {
     let markdown = confed_converter::storage_to_markdown(storage, opts)?.markdown;
     Ok(marks::strip(&markdown).body)
@@ -98,6 +112,11 @@ impl ConvertContext {
         Ok(fresh)
     }
 
+    /// Read what a conversion needs from the workspace: links, people and settings.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the state database cannot be read.
     pub fn load(ws: &Workspace) -> Result<Self> {
         let state = ws.state();
         let mut titles: HashMap<String, String> = state
@@ -138,6 +157,10 @@ impl ConvertContext {
     /// for a page it has none for — not pulled, or its body still owed — the
     /// path pull would give it. Pull renders links to those paths, so push
     /// must read them back as the same pages, or the link goes up dead.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the state database cannot be read.
     pub fn base_links(&self, ws: &Workspace) -> Result<HashMap<String, String>> {
         let state = ws.state();
         let base = state.all_pages()?;
@@ -152,6 +175,7 @@ impl ConvertContext {
 
     /// Options for the page whose file is `path`, with `links` (page id →
     /// file path) as the pages it can link to.
+    #[must_use]
     pub fn options(&self, path: &str, links: &HashMap<String, String>) -> ConvertOptions {
         let mut page_links = confed_converter::PageLinks {
             by_id: links
@@ -206,7 +230,11 @@ impl Rendering {
 /// changing: the converter's rules improve, or somebody the page mentions
 /// becomes resolvable. Both belong in one value, so pull has a single question
 /// to ask rather than a growing list of special cases.
-pub fn render_key(storage: &str, users: &HashMap<String, confed_converter::UserLink>) -> String {
+#[must_use]
+pub fn render_key<S: std::hash::BuildHasher>(
+    storage: &str,
+    users: &HashMap<String, confed_converter::UserLink, S>,
+) -> String {
     let mut parts = vec![format!("converter={}", confed_converter::CONVERTER_VERSION)];
     let mut mentioned: Vec<String> = confed_converter::user_references(storage)
         .into_iter()

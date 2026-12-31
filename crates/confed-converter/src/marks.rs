@@ -12,7 +12,9 @@
 //! [`apply`] puts them back. Because a mark contains no newline, stripping never
 //! moves a line, so block line ranges are the same with and without the layer.
 
+use std::cmp::Reverse;
 use std::collections::HashMap;
+use std::fmt::Write as _;
 
 use similar::{Algorithm, DiffOp, TextDiff};
 
@@ -20,6 +22,7 @@ use similar::{Algorithm, DiffOp, TextDiff};
 /// past.
 pub(crate) const PREVIEW_CHARS: usize = 60;
 
+/// The id in an inline comment mark.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum MarkId {
     /// A comment that exists on the server, by its comment id.
@@ -29,6 +32,8 @@ pub enum MarkId {
 }
 
 impl MarkId {
+    /// The id as it is written in the mark.
+    #[must_use]
     pub fn as_str(&self) -> &str {
         match self {
             MarkId::Comment(id) => id,
@@ -36,6 +41,8 @@ impl MarkId {
         }
     }
 
+    /// Whether the mark is a draft that has not been posted.
+    #[must_use]
     pub fn is_new(&self) -> bool {
         matches!(self, MarkId::New)
     }
@@ -44,6 +51,7 @@ impl MarkId {
 /// A mark found in a body, with offsets into the *stripped* text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mark {
+    /// The comment it stands for.
     pub id: MarkId,
     /// Byte offset of the span's start in the stripped body.
     pub start: usize,
@@ -58,6 +66,8 @@ pub struct Mark {
 }
 
 impl Mark {
+    /// The text of the draft, or `None` when the mark is not one.
+    #[must_use]
     pub fn draft_body(&self) -> Option<&str> {
         match self.id {
             MarkId::New => Some(self.note.trim()).filter(|s| !s.is_empty()),
@@ -72,14 +82,31 @@ impl Mark {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MarkIssue {
     /// An opener with no matching closer.
-    Unterminated { id: MarkId, line: usize },
+    Unterminated {
+        /// The comment the mark stands for.
+        id: MarkId,
+        /// The line it is on, from 1.
+        line: usize,
+    },
     /// A closer with no matching opener.
-    UnmatchedClose { id: MarkId, line: usize },
+    UnmatchedClose {
+        /// The comment the mark stands for.
+        id: MarkId,
+        /// The line it is on, from 1.
+        line: usize,
+    },
     /// A mark inside a fenced code block, where it is literal text.
-    InFence { id: MarkId, line: usize },
+    InFence {
+        /// The comment the mark stands for.
+        id: MarkId,
+        /// The line it is on, from 1.
+        line: usize,
+    },
 }
 
 impl MarkIssue {
+    /// The line the problem is on, from 1.
+    #[must_use]
     pub fn line(&self) -> usize {
         match self {
             MarkIssue::Unterminated { line, .. }
@@ -88,6 +115,8 @@ impl MarkIssue {
         }
     }
 
+    /// The comment the mark stands for.
+    #[must_use]
     pub fn id(&self) -> &MarkId {
         match self {
             MarkIssue::Unterminated { id, .. }
@@ -115,14 +144,19 @@ impl std::fmt::Display for MarkIssue {
     }
 }
 
+/// A page's Markdown without its marks, and the marks that were in it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Stripped {
+    /// The Markdown without the marks.
     pub body: String,
+    /// The marks, in page order.
     pub marks: Vec<Mark>,
+    /// The marks that could not be read.
     pub issues: Vec<MarkIssue>,
 }
 
 impl Stripped {
+    /// The marks that are drafts.
     pub fn drafts(&self) -> impl Iterator<Item = &Mark> {
         self.marks.iter().filter(|m| m.id.is_new())
     }
@@ -131,8 +165,11 @@ impl Stripped {
 /// A mark to write into a clean body.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlacedMark {
+    /// The comment the mark stands for.
     pub id: MarkId,
+    /// Where the marked text starts in the body, in bytes.
     pub start: usize,
+    /// Where the marked text ends in the body, in bytes.
     pub end: usize,
     /// Preview (or, for `new`, the draft body) written into the opener.
     pub note: String,
@@ -141,8 +178,18 @@ pub struct PlacedMark {
 /// One marker, parsed from the inside of an HTML comment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Marker {
-    Open { id: MarkId, note: String },
-    Close { id: MarkId },
+    /// The start of the marked text.
+    Open {
+        /// The comment the mark stands for.
+        id: MarkId,
+        /// The text of the comment, as the mark carries it.
+        note: String,
+    },
+    /// The end of the marked text.
+    Close {
+        /// The comment the mark stands for.
+        id: MarkId,
+    },
 }
 
 /// Parse `<!-- … -->` text (the whole comment, delimiters included).
@@ -196,7 +243,7 @@ pub(crate) fn close_marker(id: &MarkId) -> String {
 
 /// Make a note safe to sit inside an HTML comment on one line.
 ///
-/// `--` is not allowed inside a CommonMark HTML comment (and would end it early
+/// `--` is not allowed inside a `CommonMark` HTML comment (and would end it early
 /// as `-->`), a leading `>` or `-` would be read as part of the delimiter, and a
 /// newline would break the "marks never move lines" invariant.
 pub(crate) fn sanitize_note(note: &str) -> String {
@@ -233,7 +280,7 @@ pub fn preview(author: Option<&str>, body_markdown: &str, replies: usize) -> Str
     }
     out.push_str(&text);
     if replies > 0 {
-        out.push_str(&format!(" (+{replies})"));
+        let _ = write!(out, " (+{replies})");
     }
     sanitize_note(&out)
 }
@@ -419,10 +466,20 @@ fn is_fence_close(line: &str, ch: char, len: usize) -> bool {
     run >= len && line[run..].trim().is_empty()
 }
 
+/// Text to insert at an offset, and what orders it among others there.
+type Insert = (usize, u8, (Reverse<usize>, Nesting), String);
+
+/// Which of two marks at one offset is written first.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Nesting {
+    Opens(usize),
+    Closes(Reverse<usize>),
+}
+
 /// Write marks into a clean body. Offsets are bytes into `body`; closers sort
 /// before openers at the same offset so adjacent spans do not nest by accident.
 ///
-/// CommonMark reads a line whose content begins with `<!--` as an HTML *block*,
+/// `CommonMark` reads a line whose content begins with `<!--` as an HTML *block*,
 /// which would change how the paragraph parses, so a marker is never left at
 /// the start of a line's content: at a continuation line it moves to the end
 /// of the previous line, and at a block's first line it moves one character
@@ -431,9 +488,10 @@ fn is_fence_close(line: &str, ch: char, len: usize) -> bool {
 /// A mark that would land inside text [`strip`] treats as opaque — a fenced
 /// block, a code span, an HTML tag — is left out: there it would be content,
 /// not a mark, and would corrupt a raw ```` ```confluence ```` block.
+#[must_use]
 pub fn apply(body: &str, marks: &[PlacedMark]) -> String {
     let opaque = opaque_ranges(body);
-    let mut inserts: Vec<(usize, u8, (i64, i64), String)> = Vec::with_capacity(marks.len() * 2);
+    let mut inserts: Vec<Insert> = Vec::with_capacity(marks.len() * 2);
     for (index, m) in marks.iter().enumerate() {
         let (start, end) = (m.start.min(body.len()), m.end.min(body.len()));
         if start > end || !body.is_char_boundary(start) || !body.is_char_boundary(end) {
@@ -451,14 +509,18 @@ pub fn apply(body: &str, marks: &[PlacedMark]) -> String {
             continue;
         }
         // Spans nest: longest opens first, latest opened closes first (ADR-0013#d87)
-        let index = index as i64;
         inserts.push((
             start,
             1,
-            (-(end as i64), index),
+            (Reverse(end), Nesting::Opens(index)),
             open_marker(&m.id, &m.note),
         ));
-        inserts.push((end, 0, (-(start as i64), -index), close_marker(&m.id)));
+        inserts.push((
+            end,
+            0,
+            (Reverse(start), Nesting::Closes(Reverse(index))),
+            close_marker(&m.id),
+        ));
     }
     inserts.sort_by_key(|(offset, order, nesting, _)| (*offset, *order, *nesting));
 
@@ -631,8 +693,10 @@ pub(crate) fn normalize_line_starts(body: &str) -> String {
             let t = p.trim_end_matches(['\n', '\r']);
             !t.trim().is_empty() && !t.trim_end().ends_with("-->")
         });
-        if prev_is_text && prefix.trim().is_empty() {
-            let prev = out.pop().unwrap();
+        let joined = (prev_is_text && prefix.trim().is_empty())
+            .then(|| out.pop())
+            .flatten();
+        if let Some(prev) = joined {
             let prev_content = prev.trim_end_matches(['\n', '\r']);
             let prev_newline = &prev[prev_content.len()..];
             let keep = prev_content.trim_end_matches(' ');
@@ -661,6 +725,7 @@ pub(crate) fn normalize_line_starts(body: &str) -> String {
 /// where a marker written at the start of the line's content is moved to, the
 /// span it opens begins at that line start. A mark written to cover `Welcome`
 /// at a paragraph's start reads `W<!--c …-->elcome`, and still means `Welcome`.
+#[must_use]
 pub fn intended_start(body: &str, start: usize) -> usize {
     if start > body.len() || !body.is_char_boundary(start) {
         return start;
@@ -694,7 +759,7 @@ fn content_prefix_len(line: &str) -> usize {
         let after_bullet = match trimmed.chars().next() {
             Some('-' | '*' | '+') if trimmed[1..].starts_with(' ') => Some(&trimmed[1..]),
             Some(c) if c.is_ascii_digit() => {
-                let digits = trimmed.chars().take_while(|c| c.is_ascii_digit()).count();
+                let digits = trimmed.chars().take_while(char::is_ascii_digit).count();
                 let after = &trimmed[digits..];
                 if (after.starts_with('.') || after.starts_with(')')) && after[1..].starts_with(' ')
                 {
@@ -756,8 +821,8 @@ fn first_char_span(s: &str) -> usize {
             }
         }
         '!' if rest[1..].starts_with('[') => balanced_link(rest).unwrap_or(1),
-        '<' => rest.find('>').map(|i| i + 1).unwrap_or(1),
-        '\\' => 1 + rest[1..].chars().next().map(char::len_utf8).unwrap_or(0),
+        '<' => rest.find('>').map_or(1, |i| i + 1),
+        '\\' => 1 + rest[1..].chars().next().map_or(0, char::len_utf8),
         c => c.len_utf8(),
     };
     delims + unit
@@ -782,7 +847,8 @@ pub(crate) struct Sentinel {
 }
 
 pub(crate) fn sentinel_char(index: usize) -> char {
-    char::from_u32(SENTINEL_BASE + index as u32).unwrap_or('\u{E000}')
+    char::from_u32(SENTINEL_BASE.saturating_add(u32::try_from(index).unwrap_or(u32::MAX)))
+        .unwrap_or('\u{E000}')
 }
 
 fn sentinel_index(c: char) -> Option<usize> {
@@ -827,7 +893,7 @@ pub(crate) fn place(canonical: &str, with_sentinels: &str, table: &[Sentinel]) -
                 if s.open {
                     existing.start = existing.start.min(off);
                     if existing.note.is_empty() {
-                        existing.note = s.note.clone();
+                        existing.note.clone_from(&s.note);
                     }
                 } else {
                     existing.end = existing.end.max(off);
@@ -955,8 +1021,7 @@ fn map_offset(from: &str, to: &str, offset: usize) -> usize {
 fn nudge(text: &str, p: &PlacedMark) -> PlacedMark {
     let is_delim = |c: char| matches!(c, '*' | '_' | '~');
     let mut start = p.start;
-    while start > 0 {
-        let prev = text[..start].chars().next_back().unwrap();
+    while let Some(prev) = text[..start].chars().next_back() {
         if is_delim(prev) {
             start -= prev.len_utf8();
         } else {
@@ -981,11 +1046,8 @@ fn nudge(text: &str, p: &PlacedMark) -> PlacedMark {
 
 /// The text a reader sees for a stretch of inline Markdown — what Confluence
 /// matches a `textSelection` against.
+#[must_use]
 pub fn plain_text(markdown: &str) -> String {
-    use comrak::nodes::NodeValue;
-    let arena = comrak::Arena::new();
-    let root = crate::mdblock::parse(&arena, markdown);
-    let mut out = String::new();
     fn walk<'a>(node: &'a comrak::nodes::AstNode<'a>, out: &mut String) {
         match &node.data.borrow().value {
             NodeValue::Text(t) => out.push_str(t),
@@ -999,16 +1061,17 @@ pub fn plain_text(markdown: &str) -> String {
             }
         }
     }
+
+    use comrak::nodes::NodeValue;
+    let arena = comrak::Arena::new();
+    let root = crate::mdblock::parse(&arena, markdown);
+    let mut out = String::new();
     walk(root, &mut out);
     out
 }
 
 /// A fingerprint of how a block parses, ignoring marks.
 fn inline_shape(markdown: &str) -> String {
-    use comrak::nodes::NodeValue;
-    let arena = comrak::Arena::new();
-    let root = crate::mdblock::parse(&arena, markdown);
-    let mut tokens: Vec<String> = Vec::new();
     fn walk<'a>(node: &'a comrak::nodes::AstNode<'a>, tokens: &mut Vec<String>) {
         let data = node.data.borrow();
         match &data.value {
@@ -1028,6 +1091,11 @@ fn inline_shape(markdown: &str) -> String {
             }
         }
     }
+
+    use comrak::nodes::NodeValue;
+    let arena = comrak::Arena::new();
+    let root = crate::mdblock::parse(&arena, markdown);
+    let mut tokens: Vec<String> = Vec::new();
     walk(root, &mut tokens);
     tokens.join("\u{1}")
 }
@@ -1091,7 +1159,7 @@ mod tests {
         assert_eq!(&s.body[m.start..m.end.unwrap()], "first week checklist");
         assert_eq!(m.note, "Alice: Link it?");
         assert_eq!(m.line, 1);
-        assert!(s.issues.is_empty());
+        assert!(s.issues.is_empty(), "{:?}", s.issues);
     }
 
     #[test]
@@ -1099,8 +1167,8 @@ mod tests {
         let body = "# Title\n\nSome <!-- ordinary --> comment and `code`.\n\n```\nfenced\n```\n";
         let s = strip(body);
         assert_eq!(s.body, body);
-        assert!(s.marks.is_empty());
-        assert!(s.issues.is_empty());
+        assert!(s.marks.is_empty(), "{:?}", s.marks);
+        assert!(s.issues.is_empty(), "{:?}", s.issues);
     }
 
     #[test]
@@ -1163,7 +1231,7 @@ mod tests {
             "```\n<!--c 1-->literal<!--/c 1-->\n```\n\nand `<!--c 2-->x<!--/c 2-->` inline\n";
         let s = strip(body);
         assert_eq!(s.body, body);
-        assert!(s.marks.is_empty());
+        assert!(s.marks.is_empty(), "{:?}", s.marks);
         assert_eq!(
             s.issues,
             vec![MarkIssue::InFence {

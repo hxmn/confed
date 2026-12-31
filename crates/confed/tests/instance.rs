@@ -105,6 +105,7 @@ impl Confluence {
     ///         Policies → Onboarding
     /// OPS   Operations (home)
     /// ```
+    #[expect(clippy::too_many_lines, reason = "one scenario, told in order")]
     fn new() -> Self {
         let mut world = World::default();
         world.spaces.insert(
@@ -188,7 +189,12 @@ impl Confluence {
                 .users
                 .insert(username.into(), (key.into(), name.into()));
         }
-        let names = |users: &[&str]| users.iter().map(|u| u.to_string()).collect::<Vec<_>>();
+        let names = |users: &[&str]| {
+            users
+                .iter()
+                .map(std::string::ToString::to_string)
+                .collect::<Vec<_>>()
+        };
         world.groups.insert(
             "confluence-users".into(),
             names(&["alice.ng", "bob.lee", "carol"]),
@@ -316,6 +322,7 @@ impl World {
 }
 
 impl Respond for Confluence {
+    #[expect(clippy::too_many_lines, reason = "one scenario, told in order")]
     fn respond(&self, req: &Request) -> ResponseTemplate {
         let authed = req
             .headers
@@ -587,7 +594,7 @@ impl Respond for Confluence {
                         _ => world.pages[&target].parent.clone(),
                     };
                     for moved in world.subtree(&id) {
-                        world.pages.get_mut(&moved).unwrap().space = space.clone();
+                        world.pages.get_mut(&moved).unwrap().space.clone_from(&space);
                     }
                     world.pages.get_mut(&id).unwrap().parent = parent;
                 }
@@ -607,7 +614,7 @@ impl Respond for Confluence {
                 };
                 let space = world.pages[&target].space.clone();
                 for moved in world.subtree(&id) {
-                    world.pages.get_mut(&moved).unwrap().space = space.clone();
+                    world.pages.get_mut(&moved).unwrap().space.clone_from(&space);
                 }
                 world.pages.get_mut(&id).unwrap().parent = parent;
                 ok(json!({ "pageId": id }))
@@ -1309,6 +1316,7 @@ async fn push_first_moves_a_page_without_children() {
 }
 
 #[tokio::test]
+#[expect(clippy::too_many_lines, reason = "one scenario, told in order")]
 async fn a_page_tree_moves_to_another_space_and_both_end_clean() {
     let (server, confluence) = server().await;
     let root = instance_root(&server);
@@ -1836,7 +1844,7 @@ async fn a_personal_space_is_cloned_under_its_owners_name_and_tables_line_up() {
     for line in &lines[1..] {
         let key_end = line.find(' ').unwrap();
         assert!(key_end <= name_at, "{table}");
-        assert_ne!(&line[name_at..name_at + 1], " ", "misaligned row:\n{table}");
+        assert_ne!(&line[name_at..=name_at], " ", "misaligned row:\n{table}");
         assert_eq!(&line[name_at - 1..name_at], " ", "misaligned row:\n{table}");
     }
     assert!(table.contains("@alice"), "{table}");
@@ -1995,7 +2003,11 @@ async fn a_move_beside_a_sibling_needs_no_destination() {
     let env = envelope(&out, "instance");
     assert_eq!(env["result"]["dest"], "ENG", "{env}");
     assert_eq!(env["result"]["position"], "before", "{env}");
-    assert!(confluence.world().writes.is_empty());
+    assert!(
+        confluence.world().writes.is_empty(),
+        "{:?}",
+        confluence.world().writes
+    );
 }
 
 #[tokio::test]
@@ -2116,7 +2128,11 @@ async fn every_page_under_the_home_page_moves_in_one_plan_and_is_verified() {
         "in their order, home page left"
     );
     assert_eq!(env["result"]["summary"]["pages"], 3);
-    assert!(confluence.world().writes.is_empty());
+    assert!(
+        confluence.world().writes.is_empty(),
+        "{:?}",
+        confluence.world().writes
+    );
 
     let out = run(
         root.path(),
@@ -2225,7 +2241,11 @@ async fn several_sources_move_together_and_a_nested_one_is_refused() {
         &["instance", "mv", "1002", "2002", "OPS:", "--json"],
     );
     assert_eq!(code(&out), 2, "{}", stderr(&out));
-    assert!(confluence.world().writes.is_empty());
+    assert!(
+        confluence.world().writes.is_empty(),
+        "{:?}",
+        confluence.world().writes
+    );
 }
 
 #[tokio::test]
@@ -2282,7 +2302,11 @@ async fn a_dry_run_that_cannot_run_still_shows_the_whole_plan_and_what_to_rename
         }]),
         "only the page renamed, not the pages under it"
     );
-    assert!(confluence.world().writes.is_empty());
+    assert!(
+        confluence.world().writes.is_empty(),
+        "{:?}",
+        confluence.world().writes
+    );
 }
 
 #[tokio::test]
@@ -2316,7 +2340,11 @@ async fn a_destination_given_by_url_and_not_pulled_yet_is_pulled_alone() {
             .exists(),
         "only what it needs"
     );
-    assert!(confluence.world().writes.is_empty());
+    assert!(
+        confluence.world().writes.is_empty(),
+        "{:?}",
+        confluence.world().writes
+    );
 
     let out = run(
         root.path(),
@@ -2498,10 +2526,14 @@ async fn old_agent_docs_are_named_by_every_instance_command() {
     );
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let out = run(root.path(), &["instance", "status", "--json"]);
-    assert!(envelope(&out, "instance")["warnings"]
-        .as_array()
-        .unwrap()
-        .is_empty());
+    assert!(
+        envelope(&out, "instance")["warnings"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "{:?}",
+        envelope(&out, "instance")["warnings"].as_array().unwrap()
+    );
 }
 
 #[tokio::test]
@@ -2603,7 +2635,11 @@ async fn a_new_space_is_created_cloned_registered_and_listed_after_a_dry_run() {
     assert_eq!(result["dir"], "NOTES");
     assert_eq!(result["planned"].as_array().unwrap().len(), 3);
     assert!(!root.path().join("NOTES").exists());
-    assert!(confluence.world().created.is_empty());
+    assert!(
+        confluence.world().created.is_empty(),
+        "{:?}",
+        confluence.world().created
+    );
     assert_eq!(
         confluence.world().writes.len(),
         writes,
@@ -2663,6 +2699,7 @@ async fn a_new_space_is_created_cloned_registered_and_listed_after_a_dry_run() {
 }
 
 #[tokio::test]
+#[expect(clippy::too_many_lines, reason = "one scenario, told in order")]
 async fn a_taken_key_and_a_missing_permission_are_exit_7_each_with_its_kind() {
     let (server, confluence) = server().await;
     let root = instance_root(&server);
@@ -2770,7 +2807,11 @@ async fn a_taken_key_and_a_missing_permission_are_exit_7_each_with_its_kind() {
     );
     assert_eq!(code(&out), 7);
     assert_eq!(kinds(&envelope(&out, "instance")), ["key_taken"]);
-    assert!(confluence.world().created.is_empty());
+    assert!(
+        confluence.world().created.is_empty(),
+        "{:?}",
+        confluence.world().created
+    );
 }
 
 #[tokio::test]
@@ -2903,7 +2944,11 @@ async fn space_create_only_creates_the_space() {
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let env = envelope(&out, "space");
     assert_eq!(env["result"]["dry_run"], true);
-    assert!(confluence.world().created.is_empty());
+    assert!(
+        confluence.world().created.is_empty(),
+        "{:?}",
+        confluence.world().created
+    );
 
     let out = run(
         dir.path(),
@@ -3054,6 +3099,7 @@ async fn perms_at_the_root_take_the_space_as_a_flag_or_a_target_and_say_when_non
 }
 
 #[tokio::test]
+#[expect(clippy::too_many_lines, reason = "one scenario, told in order")]
 async fn listings_are_narrowed_by_the_command_not_by_a_script() {
     let (server, _) = server().await;
     let root = instance_root(&server);
@@ -3396,6 +3442,7 @@ async fn a_group_is_created_with_the_members_of_another() {
 }
 
 #[tokio::test]
+#[expect(clippy::too_many_lines, reason = "one scenario, told in order")]
 async fn one_subjects_permissions_are_copied_to_another_space_and_read_back() {
     let (server, confluence) = server().await;
     let root = instance_root(&server);
@@ -3425,7 +3472,11 @@ async fn one_subjects_permissions_are_copied_to_another_space_and_read_back() {
         .as_str()
         .unwrap()
         .contains("group create notes-team"));
-    assert!(confluence.world().writes.is_empty());
+    assert!(
+        confluence.world().writes.is_empty(),
+        "{:?}",
+        confluence.world().writes
+    );
 
     let out = run(
         root.path(),
@@ -3608,6 +3659,7 @@ async fn every_grant_of_a_space_is_copied_and_one_that_fails_stops_no_other() {
 }
 
 #[tokio::test]
+#[expect(clippy::too_many_lines, reason = "one scenario, told in order")]
 async fn a_new_space_takes_another_spaces_permissions_in_the_same_command() {
     let (server, confluence) = server().await;
     let root = instance_root(&server);
@@ -3657,7 +3709,11 @@ async fn a_new_space_takes_another_spaces_permissions_in_the_same_command() {
         ])),
         2
     );
-    assert!(confluence.world().created.is_empty());
+    assert!(
+        confluence.world().created.is_empty(),
+        "{:?}",
+        confluence.world().created
+    );
     assert!(
         confluence.world().writes.is_empty(),
         "{:?}",

@@ -144,6 +144,7 @@ async fn a_page_comment_is_added_replied_to_edited_resolved_and_deleted() {
 /// deletes is orphaned, not moved to the other occurrence.
 #[tokio::test]
 #[ignore = "live: needs CONFED_LIVE_CLOUD_*; run with `make test-live-cloud`"]
+#[expect(clippy::too_many_lines, reason = "one scenario, told in order")]
 async fn inline_comments_land_on_the_occurrence_asked_for() {
     let Some(site) = site() else { return };
     let dir = tempfile::tempdir().unwrap();

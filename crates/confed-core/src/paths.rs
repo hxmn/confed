@@ -7,15 +7,20 @@ use std::collections::HashMap;
 /// The minimum a page needs for confed to decide where its file goes.
 #[derive(Clone, Debug)]
 pub struct PagePlacement {
+    /// The page's id.
     pub page_id: String,
+    /// The page's title.
     pub title: String,
+    /// The page above it, or `None` for a top-level page.
     pub parent_id: Option<String>,
+    /// Its place among its siblings.
     pub position: Option<i64>,
 }
 
 /// Where a page's files live.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Placement {
+    /// The name of its file, without the extension.
     pub slug: String,
     /// Workspace-relative path of the Markdown file.
     pub path: String,
@@ -29,6 +34,7 @@ pub struct Placement {
 /// pulled before keeps its filename even if a sibling would now sort first.
 /// Where every live page's file goes, from what fetch recorded: the same
 /// answer `pull` acts on, so `status` can name the file a new page will get.
+#[must_use]
 pub fn plan_from_records(
     remote: &[crate::state::RemotePage],
     base: &[crate::state::PageRecord],
@@ -61,9 +67,12 @@ pub fn plan_from_records(
     plan_paths(&pages, &existing)
 }
 
-pub fn plan_paths(
+/// Where the file of each page goes, by page id. A page in `existing` keeps its name
+/// when it can.
+#[must_use]
+pub fn plan_paths<S: std::hash::BuildHasher>(
     pages: &[PagePlacement],
-    existing: &HashMap<String, String>,
+    existing: &HashMap<String, String, S>,
 ) -> HashMap<String, Placement> {
     let by_id: HashMap<&str, &PagePlacement> =
         pages.iter().map(|p| (p.page_id.as_str(), p)).collect();
@@ -139,7 +148,7 @@ fn ancestor_slugs(
     let mut seen = vec![page.page_id.clone()];
     let mut current = page.parent_id.clone();
 
-    while let Some(parent_id) = current {
+    while let Some(parent_id) = current.take() {
         if seen.contains(&parent_id) {
             break;
         }
@@ -152,7 +161,7 @@ fn ancestor_slugs(
             .unwrap_or_else(|| slugify(&parent.title));
         chain.push(slug);
         seen.push(parent_id.clone());
-        current = parent.parent_id.clone();
+        current.clone_from(&parent.parent_id);
     }
     chain.reverse();
     chain
@@ -160,6 +169,7 @@ fn ancestor_slugs(
 
 /// A Markdown link from one workspace file to another, e.g.
 /// `Handbook/Onboarding.md` → `Handbook/Policies.md` is `Policies.md`.
+#[must_use]
 pub fn relative_link(from: &str, to: &str) -> String {
     let from_dir: Vec<&str> = {
         let mut parts: Vec<&str> = from.split('/').collect();
@@ -191,14 +201,18 @@ pub fn relative_link(from: &str, to: &str) -> String {
 pub const STORAGE_FILENAME: &str = "storage.xml";
 
 /// Where a page's storage-format copy lives: `a/Page.md` → `a/.Page/storage.xml`.
+#[must_use]
 pub fn storage_file_for(page_path: &str) -> String {
     format!("{}/{STORAGE_FILENAME}", sidecar_for(page_path))
 }
 
-/// The sidecar directory for a page file: `a/b/Page.md` → `a/b/.Page`.
 /// `path` as a place inside the workspace — relative, and not climbing out
 /// of it — or why it is not one. For paths a person typed: a page file goes
 /// nowhere else.
+///
+/// # Errors
+///
+/// Returns an error when the path is absolute, or leads out of the workspace.
 pub fn checked_relative(path: &str) -> Result<String> {
     let path = path.replace('\\', "/");
     let absolute = path.starts_with('/')
@@ -221,6 +235,8 @@ pub fn checked_relative(path: &str) -> Result<String> {
     Ok(parts.join("/"))
 }
 
+/// The sidecar directory for a page file: `a/b/Page.md` → `a/b/.Page`.
+#[must_use]
 pub fn sidecar_for(path: &str) -> String {
     let stem = path.strip_suffix(".md").unwrap_or(path);
     match stem.rsplit_once('/') {
@@ -230,6 +246,7 @@ pub fn sidecar_for(path: &str) -> String {
 }
 
 /// The sidecar path as referenced from inside the page body (no directory part).
+#[must_use]
 pub fn sidecar_ref(path: &str) -> String {
     let stem = path.strip_suffix(".md").unwrap_or(path);
     let name = stem.rsplit('/').next().unwrap_or(stem);
@@ -237,8 +254,17 @@ pub fn sidecar_ref(path: &str) -> String {
 }
 
 /// The directory a page's children live in: `a/Page.md` → `a/Page`.
+#[must_use]
 pub fn children_dir(path: &str) -> String {
     path.strip_suffix(".md").unwrap_or(path).to_string()
+}
+
+/// Whether a path names a Markdown file.
+#[must_use]
+pub fn is_markdown(path: &str) -> bool {
+    std::path::Path::new(path)
+        .extension()
+        .is_some_and(|extension| extension == "md")
 }
 
 #[cfg(test)]
@@ -336,7 +362,7 @@ mod tests {
             page("1", "Parent", None),
             page("2", "Renamed On Server", Some("1")),
         ];
-        let existing = [("2".to_string(), "Original Name".to_string())]
+        let existing: HashMap<String, String> = [("2".to_string(), "Original Name".to_string())]
             .into_iter()
             .collect();
         let placed = plan_paths(&pages, &existing);

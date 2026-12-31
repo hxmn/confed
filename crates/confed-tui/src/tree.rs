@@ -402,7 +402,11 @@ mod tests {
             labels(&tree, "week"),
             ["Handbook", "  Onboarding", "    Week One"]
         );
-        assert!(tree.rows("nothing here").is_empty());
+        assert!(
+            tree.rows("nothing here").is_empty(),
+            "{:?}",
+            tree.rows("nothing here")
+        );
     }
 
     #[test]
@@ -424,7 +428,7 @@ mod tests {
         assert_eq!(found("book"), ["Handbook", "Runbook"]);
         assert_eq!(found("WEEK"), ["Week One"], "case does not matter");
         assert_eq!(found("one  week"), ["Week One"], "every word, in any order");
-        assert_eq!(found("week two"), [] as [&str; 0]);
+        assert!(found("week two").is_empty(), "{:?}", found("week two"));
         assert!(
             tree.search_titles("on").iter().all(|row| row.depth == 0),
             "a flat list"

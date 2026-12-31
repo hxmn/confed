@@ -60,6 +60,7 @@ pub struct UserLink {
     /// The attribute Confluence identifies them by, kept so an edited
     /// mention can be rebuilt exactly.
     pub id_attr: UserIdAttr,
+    /// The value of that attribute.
     pub id_value: String,
 }
 
@@ -77,6 +78,7 @@ pub enum UserIdAttr {
 
 impl UserIdAttr {
     /// The attribute as storage writes it, without the `ri:` prefix.
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             UserIdAttr::UserKey => "userkey",
@@ -85,6 +87,8 @@ impl UserIdAttr {
         }
     }
 
+    /// The attribute with this name, or `None` for any other.
+    #[must_use]
     pub fn parse(attr: &str) -> Option<Self> {
         match attr {
             "userkey" => Some(UserIdAttr::UserKey),
@@ -119,6 +123,7 @@ impl PageLinks {
     /// The path a link to page `id`, titled `title` in `space`, leads to
     /// here, if it leads anywhere here. `own` says `space` is this one, where
     /// a title alone is enough.
+    #[must_use]
     pub fn find(&self, id: &str, title: &str, space: &str, own: bool) -> Option<&String> {
         let by_id = (!id.is_empty()).then(|| self.by_id.get(id)).flatten();
         let by_title = || {
@@ -162,6 +167,7 @@ pub struct ConvertOptions {
     pub page_titles: HashMap<String, String>,
     /// Site base URL, for links confed cannot express locally.
     pub base_url: String,
+    /// The key of the space the page is in.
     pub space_key: String,
     /// People referenced by this page, keyed by the id in the markup. A mention
     /// confed cannot resolve makes its block preserve verbatim rather than
@@ -185,6 +191,7 @@ pub struct InlineMark {
 impl ConvertOptions {
     /// Comment id → marker ref, the inverse of [`ConvertOptions::inline_marks`],
     /// for putting markers back into regenerated storage.
+    #[must_use]
     pub fn marker_ref_for(&self, comment_id: &str) -> Option<&str> {
         self.inline_marks
             .iter()
@@ -196,12 +203,17 @@ impl ConvertOptions {
 /// Result of rendering a storage body to Markdown.
 #[derive(Clone, Debug)]
 pub struct Converted {
+    /// The page as Markdown.
     pub markdown: String,
     /// Maps each top-level storage block to the Markdown lines it produced.
     pub block_map: BlockMap,
 }
 
 /// Render a storage-format body to Markdown, preserving unknown constructs.
+///
+/// # Errors
+///
+/// Returns an error when the storage format is not well-formed.
 pub fn storage_to_markdown(storage: &str, opts: &ConvertOptions) -> ConvertResult<Converted> {
     let doc = storage_parse::parse(storage)?;
     to_markdown::render(&doc, storage, opts)
@@ -209,6 +221,10 @@ pub fn storage_to_markdown(storage: &str, opts: &ConvertOptions) -> ConvertResul
 
 /// Generate a storage body from Markdown with no base to patch against
 /// (new pages, comment bodies).
+///
+/// # Errors
+///
+/// Returns an error when a preserved block in the Markdown is damaged.
 pub fn markdown_to_storage(markdown: &str, opts: &ConvertOptions) -> ConvertResult<String> {
     to_storage::generate(markdown, opts)
 }
@@ -216,6 +232,7 @@ pub fn markdown_to_storage(markdown: &str, opts: &ConvertOptions) -> ConvertResu
 /// HTML for reading, rendered from confed's Markdown: code is text, and
 /// markup the Markdown does not model (a preserved `confluence` fence, raw
 /// HTML) is shown escaped or left out, never passed through as live markup.
+#[must_use]
 pub fn markdown_to_html(markdown: &str) -> String {
     comrak::markdown_to_html(markdown, &mdblock::options())
 }
@@ -225,6 +242,11 @@ pub fn markdown_to_html(markdown: &str) -> String {
 ///
 /// `base_markdown` must be the Markdown that `base_storage` produced (confed keeps
 /// both, so this holds by construction).
+///
+/// # Errors
+///
+/// Returns an error when the base is not well-formed, or a preserved block in the
+/// Markdown is damaged.
 pub fn markdown_to_storage_patched(
     base_storage: &str,
     base_map: &BlockMap,
@@ -241,6 +263,7 @@ pub fn markdown_to_storage_patched(
 /// The caller resolves these into [`UserLink`]s and passes them back through
 /// [`ConvertOptions::users`]; a mention nobody resolved keeps its block verbatim
 /// rather than linking to the wrong profile.
+#[must_use]
 pub fn user_references(storage: &str) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     for (attr, needle) in [
@@ -268,6 +291,7 @@ pub fn user_references(storage: &str) -> Vec<(String, String)> {
 /// An `ri:attachment` that names another page as its container is that page's
 /// file and is left out. Markup that does not parse yields nothing — this
 /// answers a question about a body, it does not validate it.
+#[must_use]
 pub fn attachment_references(storage: &str) -> Vec<String> {
     fn collect(nodes: &[dom::Node], out: &mut Vec<String>) {
         for element in nodes.iter().filter_map(dom::Node::as_element) {
@@ -293,6 +317,10 @@ pub fn attachment_references(storage: &str) -> Vec<String> {
 }
 
 /// Convenience for comment bodies, which are short storage fragments.
+///
+/// # Errors
+///
+/// Returns an error when the storage format is not well-formed.
 pub fn storage_fragment_to_markdown(storage: &str) -> ConvertResult<String> {
     let opts = ConvertOptions::default();
     Ok(storage_to_markdown(storage, &opts)?.markdown)
@@ -320,8 +348,16 @@ mod user_reference_tests {
 
     #[test]
     fn a_page_with_nobody_in_it_yields_nothing() {
-        assert!(super::user_references("<p>Just prose.</p>").is_empty());
-        assert!(super::user_references("").is_empty());
+        assert!(
+            super::user_references("<p>Just prose.</p>").is_empty(),
+            "{:?}",
+            super::user_references("<p>Just prose.</p>")
+        );
+        assert!(
+            super::user_references("").is_empty(),
+            "{:?}",
+            super::user_references("")
+        );
     }
 
     #[test]
@@ -349,13 +385,29 @@ mod attachment_reference_tests {
     fn a_file_on_another_page_is_not_this_pages() {
         let storage = "<p><ac:link><ri:attachment ri:filename=\"elsewhere.pdf\">\
             <ri:page ri:content-title=\"Team Handbook\"/></ri:attachment></ac:link></p>";
-        assert!(attachment_references(storage).is_empty());
+        assert!(
+            attachment_references(storage).is_empty(),
+            "{:?}",
+            attachment_references(storage)
+        );
     }
 
     #[test]
     fn a_body_without_attachments_or_without_sense_yields_nothing() {
-        assert!(attachment_references("<p>Just prose.</p>").is_empty());
-        assert!(attachment_references("").is_empty());
-        assert!(attachment_references("<p><ri:attachment ri:filename=\"x.png\"").is_empty());
+        assert!(
+            attachment_references("<p>Just prose.</p>").is_empty(),
+            "{:?}",
+            attachment_references("<p>Just prose.</p>")
+        );
+        assert!(
+            attachment_references("").is_empty(),
+            "{:?}",
+            attachment_references("")
+        );
+        assert!(
+            attachment_references("<p><ri:attachment ri:filename=\"x.png\"").is_empty(),
+            "{:?}",
+            attachment_references("<p><ri:attachment ri:filename=\"x.png\"")
+        );
     }
 }

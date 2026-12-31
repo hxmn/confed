@@ -11,6 +11,11 @@ use confed_core::error::{ConfedError, Result};
 use serde_json::{json, Value};
 use std::fmt::Write;
 
+/// Run `confed commands`.
+///
+/// # Errors
+///
+/// Returns an error when the path names no command.
 pub fn run(args: &CommandsArgs) -> Result<Output> {
     let mut root = Cli::command();
     root.build();
@@ -29,22 +34,23 @@ pub fn run(args: &CommandsArgs) -> Result<Output> {
                 .collect();
             ConfedError::usage_with_hint(
                 format!("`{}` has no command `{name}`", path.join(" ")),
-                match known.is_empty() {
-                    true => format!("`{}` has no subcommands", path.join(" ")),
-                    false => format!("its commands are: {}", known.join(", ")),
+                if known.is_empty() {
+                    format!("`{}` has no subcommands", path.join(" "))
+                } else {
+                    format!("its commands are: {}", known.join(", "))
                 },
             )
         })?;
         path.push(at.get_name().to_string());
     }
 
-    let commands: Vec<Value> = match args.path.is_empty() {
-        true => root
-            .get_subcommands()
+    let commands: Vec<Value> = if args.path.is_empty() {
+        root.get_subcommands()
             .filter(|c| listed(c))
             .map(|c| describe(c, &path))
-            .collect(),
-        false => vec![describe(at, &path[..path.len() - 1])],
+            .collect()
+    } else {
+        vec![describe(at, &path[..path.len() - 1])]
     };
     let global_flags: Vec<Value> = root
         .get_arguments()
@@ -204,9 +210,10 @@ fn usage_lines(command: &Value, out: &mut String) {
             } else {
                 ""
             };
-            let _ = match arg["required"] == json!(true) {
-                true => write!(line, " <{name}>{more}"),
-                false => write!(line, " [{name}]{more}"),
+            let _ = if arg["required"] == json!(true) {
+                write!(line, " <{name}>{more}")
+            } else {
+                write!(line, " [{name}]{more}")
             };
         }
         for flag in list("flags") {
@@ -218,9 +225,10 @@ fn usage_lines(command: &Value, out: &mut String) {
                 Some(value) => format!("{name} <{value}>"),
                 None => name.to_string(),
             };
-            let _ = match flag["required"] == json!(true) {
-                true => write!(line, " {shown}"),
-                false => write!(line, " [{shown}]"),
+            let _ = if flag["required"] == json!(true) {
+                write!(line, " {shown}")
+            } else {
+                write!(line, " [{shown}]")
             };
         }
         let _ = writeln!(out, "{line}");
@@ -236,7 +244,7 @@ mod tests {
 
     fn tree(path: &[&str]) -> Value {
         let args = CommandsArgs {
-            path: path.iter().map(|p| p.to_string()).collect(),
+            path: path.iter().map(std::string::ToString::to_string).collect(),
         };
         run(&args).unwrap().result
     }

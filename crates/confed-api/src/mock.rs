@@ -7,9 +7,15 @@
 
 use crate::client::ConfluenceClient;
 use crate::error::{ApiError, ApiResult};
-use crate::types::*;
+use crate::types::{
+    Attachment, AttachmentId, BodyFormat, Capabilities, Comment, CommentActivity, CommentId,
+    CommentKind, ContentActivity, Flavor, InlineAnchor, MovePosition, NewPage, Page, PageId,
+    PageStatus, PageSummary, PageUpdate, PageVersion, Position, Probe, SearchResult, Space,
+    SpaceId, User, UserReference,
+};
 use async_trait::async_trait;
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -25,6 +31,10 @@ struct MockPage {
 }
 
 #[derive(Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is one independent way for the server to misbehave"
+)]
 struct MockState {
     /// People resolvable by the id a mention would carry.
     users: HashMap<String, User>,
@@ -108,6 +118,8 @@ struct MockState {
     calls: Vec<String>,
 }
 
+/// A Confluence server in memory, for tests: pages, comments, attachments, users and
+/// permissions, with every call recorded.
 pub struct MockClient {
     state: Arc<Mutex<MockState>>,
     capabilities: Capabilities,
@@ -128,6 +140,12 @@ pub struct MockClient {
 type Hook = Arc<dyn Fn() + Send + Sync>;
 
 impl MockClient {
+    fn locked(&self) -> std::sync::MutexGuard<'_, MockState> {
+        self.state.lock().expect("no test panics inside the mock")
+    }
+
+    /// An empty server of this flavor, with no spaces and no pages.
+    #[must_use]
     pub fn new(flavor: Flavor) -> Self {
         let capabilities = match flavor {
             Flavor::Cloud => Capabilities::cloud(),
@@ -183,10 +201,15 @@ impl MockClient {
     /// Somebody else adds an inline comment on the `occurrence`-th (0-based)
     /// `text` of a page, as from the browser: the server wraps it in a marker
     /// — on Cloud without a new page version — and no call is recorded.
+    ///
+    /// # Panics
+    ///
+    /// Panics when there is no such page, or the text does not occur that often.
+    #[must_use]
     pub fn remote_inline_comment(&self, page: &str, text: &str, occurrence: usize) -> CommentId {
         let id = CommentId::new(self.fresh_id());
         let marker = format!("marker-{}", id.0);
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         let p = state.pages.get_mut(page).expect("no such page");
         let (pos, _) = p
             .body
@@ -235,8 +258,12 @@ impl MockClient {
 
     /// Put a page in a folder, as Cloud allows: it lists with no parent page
     /// and `container_parent` set, and a page moved beside it joins it there.
+    ///
+    /// # Panics
+    ///
+    /// Panics when there is no such page.
     pub fn put_in_folder(&self, page: &str, folder: &str) {
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         let p = state.pages.get_mut(page).expect("no such page");
         p.summary.parent_id = None;
         p.summary.container_parent = Some("folder".into());
@@ -246,23 +273,20 @@ impl MockClient {
 
     /// Put a folder under a page.
     pub fn seed_folder(&self, folder: &str, parent_page: &str) {
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         state
             .folder_parents
             .insert(folder.to_string(), parent_page.to_string());
     }
 
     /// The folder a page sits in, if any.
+    #[must_use]
     pub fn page_folder(&self, page: &str) -> Option<String> {
-        self.state
-            .lock()
-            .expect("mock poisoned")
-            .folders
-            .get(page)
-            .cloned()
+        self.locked().folders.get(page).cloned()
     }
 
     /// Which Confluence this mock behaves like.
+    #[must_use]
     pub fn flavor(&self) -> Flavor {
         self.capabilities.flavor
     }
@@ -299,20 +323,20 @@ impl MockClient {
 
     fn record(&self, call: impl Into<String>) {
         let call = call.into();
-        self.state
-            .lock()
-            .expect("mock poisoned")
-            .calls
-            .push(call.clone());
+        self.locked().calls.push(call.clone());
         self.fire(&call);
     }
 
     /// Run `hook` whenever a call named `prefix…` is made (`update_page:1001`,
     /// `list_attachments:1002`), before the call does its work.
+    ///
+    /// # Panics
+    ///
+    /// Panics when a hook panicked while it was being registered.
     pub fn on_call(&self, prefix: &str, hook: impl Fn() + Send + Sync + 'static) {
         self.hooks
             .lock()
-            .expect("mock poisoned")
+            .expect("no hook panics while it is registered")
             .push((prefix.to_string(), Arc::new(hook)));
     }
 
@@ -320,7 +344,7 @@ impl MockClient {
         let hooks: Vec<Hook> = self
             .hooks
             .lock()
-            .expect("mock poisoned")
+            .expect("no hook panics while it is registered")
             .iter()
             .filter(|(prefix, _)| call.starts_with(prefix.as_str()))
             .map(|(_, hook)| hook.clone())
@@ -331,10 +355,13 @@ impl MockClient {
     }
 
     /// Every mutating call made so far, e.g. `update_page:1001`.
+    #[must_use]
     pub fn calls(&self) -> Vec<String> {
-        self.state.lock().expect("mock poisoned").calls.clone()
+        self.locked().calls.clone()
     }
 
+    /// The recorded calls that would change a real server, in order.
+    #[must_use]
     pub fn mutating_calls(&self) -> Vec<String> {
         self.calls()
             .into_iter()
@@ -352,6 +379,10 @@ impl MockClient {
     }
 
     /// Seed a page directly, bypassing the API (test setup).
+    #[expect(
+        clippy::must_use_candidate,
+        reason = "called for its effect on the mock"
+    )]
     pub fn seed_page(
         &self,
         id: &str,
@@ -364,8 +395,8 @@ impl MockClient {
 
     /// Add a space beside `DOCS`, with its home page if it has one.
     pub fn seed_space(&self, key: &str, name: &str, kind: &str, homepage: Option<&str>) {
-        let numeric = (2000 + self.state.lock().expect("mock poisoned").spaces.len()).to_string();
-        self.state.lock().expect("mock poisoned").spaces.insert(
+        let numeric = (2000 + self.locked().spaces.len()).to_string();
+        self.locked().spaces.insert(
             key.to_string(),
             Space {
                 id: SpaceId {
@@ -382,37 +413,32 @@ impl MockClient {
 
     /// Archive a space, as an administrator would.
     pub fn archive_space(&self, key: &str) {
-        if let Some(space) = self
-            .state
-            .lock()
-            .expect("mock poisoned")
-            .spaces
-            .get_mut(key)
-        {
+        if let Some(space) = self.locked().spaces.get_mut(key) {
             space.status = Some("archived".into());
         }
     }
 
     /// Make a seeded page the home page of its space.
     pub fn set_homepage(&self, key: &str, page_id: &str) {
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         if let Some(space) = state.spaces.get_mut(key) {
             space.homepage_id = Some(PageId::new(page_id));
         }
     }
 
     /// The space a page is in now.
+    #[must_use]
     pub fn page_space(&self, id: &str) -> Option<String> {
-        self.state
-            .lock()
-            .expect("mock poisoned")
+        self.locked()
             .pages
             .get(id)
             .map(|p| p.summary.space_key.clone())
     }
 
+    /// The id of a page's parent, or `None` for a top-level or unknown page.
+    #[must_use]
     pub fn page_parent(&self, id: &str) -> Option<String> {
-        let state = self.state.lock().expect("mock poisoned");
+        let state = self.locked();
         state
             .pages
             .get(id)
@@ -421,20 +447,18 @@ impl MockClient {
 
     /// Make every move answer with this HTTP status instead, or move again.
     pub fn refuse_moves(&self, status: Option<u16>) {
-        self.state.lock().expect("mock poisoned").move_refusal = status;
+        self.locked().move_refusal = status;
     }
 
     /// Make the server one without the move endpoint.
     pub fn without_move_endpoint(&self, missing: bool) {
-        self.state.lock().expect("mock poisoned").move_unsupported = missing;
+        self.locked().move_unsupported = missing;
     }
 
-    /// Make a cross-space move fix the links to the pages it moves, as a
-    /// new version of each page it changes.
     /// Make a cross-space move fix the links around it in place, with no new
     /// version — as Data Center 9.5.4 does, inside its background task.
     pub fn refactor_links_silently(&self, refactor: bool) {
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         state.refactor_links_on_move = refactor;
         state.refactor_silently = refactor;
     }
@@ -442,7 +466,7 @@ impl MockClient {
     /// Make a page's author, as the listing gives it, `author` — on Cloud an
     /// account id.
     pub fn set_page_author(&self, id: &str, author: &str) {
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         if let Some(page) = state.pages.get_mut(id) {
             page.summary.author = Some(author.into());
         }
@@ -451,7 +475,7 @@ impl MockClient {
     /// Archive a page, as from the browser: it drops out of the listing of
     /// current pages, and reading it says `archived`.
     pub fn archive_page(&self, id: &str) {
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         if let Some(page) = state.pages.get_mut(id) {
             page.summary.status = PageStatus::Archived;
         }
@@ -460,49 +484,39 @@ impl MockClient {
     /// Refuse every inline-comment create with a 400, as Cloud does a
     /// selection it cannot find ("Can not create inline comment").
     pub fn refuse_inline_comments(&self, refuse: bool) {
-        self.state
-            .lock()
-            .expect("mock poisoned")
-            .refuse_inline_comments = refuse;
+        self.locked().refuse_inline_comments = refuse;
     }
 
     /// Make the link refactoring of a move between spaces give a moved page's
     /// links to pages left behind the destination's key — a link to nothing.
     pub fn refactor_links_into_destination(&self, wrong: bool) {
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         state.refactor_links_on_move = wrong;
         state.refactor_into_destination = wrong;
     }
 
     /// Make every move take effect only after this many page reads.
     pub fn lag_moves(&self, reads: u32) {
-        self.state.lock().expect("mock poisoned").move_lag = reads;
+        self.locked().move_lag = reads;
     }
 
+    /// Make a cross-space move fix the links to the pages it moves, as a new version of
+    /// each page it changes.
     pub fn refactor_links_on_move(&self, refactor: bool) {
-        self.state
-            .lock()
-            .expect("mock poisoned")
-            .refactor_links_on_move = refactor;
+        self.locked().refactor_links_on_move = refactor;
     }
 
     /// Restrict operations on a page to somebody.
     pub fn restrict_page(&self, id: &str, operations: &[&str]) {
-        self.state
-            .lock()
-            .expect("mock poisoned")
-            .restrictions
-            .insert(
-                id.to_string(),
-                operations.iter().map(|o| o.to_string()).collect(),
-            );
+        self.locked().restrictions.insert(
+            id.to_string(),
+            operations.iter().map(ToString::to_string).collect(),
+        );
     }
 
     /// Take an operation away from the signed-in user on one page.
     pub fn deny(&self, id: &str, operation: &str) {
-        self.state
-            .lock()
-            .expect("mock poisoned")
+        self.locked()
             .denied
             .entry(id.to_string())
             .or_default()
@@ -547,17 +561,21 @@ impl MockClient {
             bodies,
             deleted: false,
         };
-        self.state
-            .lock()
-            .expect("mock poisoned")
-            .pages
-            .insert(id.to_string(), page);
+        self.locked().pages.insert(id.to_string(), page);
         PageId::new(id)
     }
 
     /// Simulate somebody else editing the page on the server.
+    ///
+    /// # Panics
+    ///
+    /// Panics when there is no such page.
+    #[expect(
+        clippy::must_use_candidate,
+        reason = "called for its effect on the mock"
+    )]
     pub fn remote_edit(&self, id: &str, new_body: &str) -> u32 {
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         let page = state.pages.get_mut(id).expect("page seeded");
         page.summary.version += 1;
         page.body = new_body.to_string();
@@ -575,7 +593,7 @@ impl MockClient {
 
     /// Make somebody resolvable, keyed by the id a mention carries.
     pub fn seed_user(&self, id: &str, username: &str, display_name: &str) {
-        self.state.lock().expect("mock poisoned").users.insert(
+        self.locked().users.insert(
             id.to_string(),
             User {
                 user_key: Some(id.to_string()),
@@ -587,9 +605,14 @@ impl MockClient {
         );
     }
 
+    /// Put an open comment on a page without recording a call.
+    #[expect(
+        clippy::must_use_candidate,
+        reason = "called for its effect on the mock"
+    )]
     pub fn seed_comment(&self, page_id: &str, body_storage: &str, kind: CommentKind) -> CommentId {
         let id = CommentId::new(self.fresh_id());
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         state
             .comment_modified
             .insert(id.0.clone(), SystemTime::now());
@@ -631,8 +654,12 @@ impl MockClient {
 
     /// Give a seeded inline comment the selection and marker the server has
     /// for it.
+    ///
+    /// # Panics
+    ///
+    /// Panics when there is no such comment.
     pub fn set_comment_anchor(&self, id: &CommentId, text: &str, marker_ref: &str) {
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         let comment = state
             .comments
             .iter_mut()
@@ -647,8 +674,12 @@ impl MockClient {
 
     /// Edit a comment the way a colleague would in the browser: its text and
     /// its own version change, the page's version does not.
+    ///
+    /// # Panics
+    ///
+    /// Panics when there is no such comment.
     pub fn edit_comment_directly(&self, id: &CommentId, body_storage: &str) {
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         let comment = state
             .comments
             .iter_mut()
@@ -663,7 +694,7 @@ impl MockClient {
     /// Delete a comment, with its replies, the way a colleague would in the
     /// browser. Nothing is left for a search to find.
     pub fn delete_comment_directly(&self, id: &CommentId) {
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         state
             .comments
             .retain(|c| c.id != *id && c.parent_comment_id.as_ref() != Some(id));
@@ -672,7 +703,7 @@ impl MockClient {
     /// Let `minutes` pass for every comment: none of them was added or edited
     /// more recently than that.
     pub fn age_comments(&self, minutes: u64) {
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         for at in state.comment_modified.values_mut() {
             *at -= Duration::from_secs(minutes * 60);
         }
@@ -681,52 +712,40 @@ impl MockClient {
     /// Make the comment search fail, as an instance with search switched off
     /// or an index being rebuilt would.
     pub fn break_comment_search(&self, down: bool) {
-        self.state
-            .lock()
-            .expect("mock poisoned")
-            .comment_search_down = down;
+        self.locked().comment_search_down = down;
     }
 
     /// Make the comment search answer that more changed than it will list.
     pub fn overflow_comment_search(&self, overflows: bool) {
-        self.state
-            .lock()
-            .expect("mock poisoned")
-            .comment_search_overflows = overflows;
+        self.locked().comment_search_overflows = overflows;
     }
 
     /// Store every new page and then fail the create with a network error, or
     /// answer creates normally again.
     pub fn lose_create_answers(&self, lose: bool) {
-        self.state
-            .lock()
-            .expect("mock poisoned")
-            .lose_create_answers = lose;
+        self.locked().lose_create_answers = lose;
     }
 
     /// Store new comments but answer with a gateway timeout, as when the
     /// answer to a post is lost on the way back.
     pub fn lose_comment_answers(&self, lose: bool) {
-        self.state
-            .lock()
-            .expect("mock poisoned")
-            .lose_comment_answers = lose;
+        self.locked().lose_comment_answers = lose;
     }
 
     /// Refuse every label added, or accept them again.
     pub fn refuse_labels(&self, refuse: bool) {
-        self.state.lock().expect("mock poisoned").refuse_labels = refuse;
+        self.locked().refuse_labels = refuse;
     }
 
     /// Fail every create with a network error without storing the page, or
     /// create normally again.
     pub fn drop_creates(&self, drop: bool) {
-        self.state.lock().expect("mock poisoned").drop_creates = drop;
+        self.locked().drop_creates = drop;
     }
 
     /// Make listing one page's comments fail, or work again.
     pub fn break_comment_listing(&self, page_id: &str, down: bool) {
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         state.comment_listings_down.retain(|p| p != page_id);
         if down {
             state.comment_listings_down.push(page_id.to_string());
@@ -735,7 +754,7 @@ impl MockClient {
 
     /// Make fetching one page fail, or work again. The listing still names it.
     pub fn break_page_fetch(&self, page_id: &str, down: bool) {
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         state.pages_down.retain(|p| p != page_id);
         if down {
             state.pages_down.push(page_id.to_string());
@@ -745,7 +764,7 @@ impl MockClient {
     /// Whether another live page of `space` has `title` (case-insensitive, as
     /// Confluence compares titles).
     fn title_taken(&self, space: &str, title: &str, except: Option<&str>) -> bool {
-        let state = self.state.lock().expect("mock poisoned");
+        let state = self.locked();
         state.pages.values().any(|p| {
             !p.deleted
                 && p.summary.space_key == space
@@ -756,7 +775,7 @@ impl MockClient {
 
     /// Refuse updates to `page_id` with a 500 while `down`.
     pub fn break_update(&self, page_id: &str, down: bool) {
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         state.updates_down.retain(|p| p != page_id);
         if down {
             state.updates_down.push(page_id.to_string());
@@ -767,7 +786,7 @@ impl MockClient {
     /// still exists: what a paginated listing that shifted between two
     /// requests returns.
     pub fn skip_in_listing(&self, page_id: &str, skipped: bool) {
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         state.skipped_in_listing.retain(|p| p != page_id);
         if skipped {
             state.skipped_in_listing.push(page_id.to_string());
@@ -777,7 +796,7 @@ impl MockClient {
     /// Bring back a page deleted with [`Self::delete_page_directly`], as
     /// restoring it from the trash would: same version, same body.
     pub fn restore_page_directly(&self, id: &str) {
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         if let Some(page) = state.pages.get_mut(id) {
             page.deleted = false;
             page.summary.status = PageStatus::Current;
@@ -785,21 +804,22 @@ impl MockClient {
     }
 
     /// The page of every `list_comments` call so far, in order.
+    #[must_use]
     pub fn comment_listings(&self) -> Vec<String> {
-        self.state
-            .lock()
-            .expect("mock poisoned")
-            .comment_listings
-            .clone()
+        self.locked().comment_listings.clone()
     }
 
     /// Attach a file the way a colleague would in the browser — on the page,
     /// or by dropping it into a comment they are writing, which stores it on
     /// the page all the same. The page's version does not change. A file by a
     /// name the page already has becomes a new version of that attachment.
+    #[expect(
+        clippy::must_use_candidate,
+        reason = "called for its effect on the mock"
+    )]
     pub fn attach_directly(&self, page_id: &str, filename: &str, bytes: &[u8]) -> AttachmentId {
         let fresh = self.fresh_id();
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         let existing = state
             .attachments
             .values()
@@ -830,7 +850,7 @@ impl MockClient {
     /// Delete an attachment the way a colleague would in the browser. Nothing
     /// is left for a search to find.
     pub fn delete_attachment_directly(&self, id: &AttachmentId) {
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         state.attachments.remove(id.as_str());
         state.attachment_modified.remove(id.as_str());
     }
@@ -838,7 +858,7 @@ impl MockClient {
     /// Let `minutes` pass for every attachment: none of them was added or
     /// replaced more recently than that.
     pub fn age_attachments(&self, minutes: u64) {
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         for at in state.attachment_modified.values_mut() {
             *at -= Duration::from_secs(minutes * 60);
         }
@@ -846,15 +866,12 @@ impl MockClient {
 
     /// Make the attachment search fail, or work again.
     pub fn break_attachment_search(&self, down: bool) {
-        self.state
-            .lock()
-            .expect("mock poisoned")
-            .attachment_search_down = down;
+        self.locked().attachment_search_down = down;
     }
 
     /// Make listing one page's attachments fail, or work again.
     pub fn break_attachment_listing(&self, page_id: &str, down: bool) {
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         state.attachment_listings_down.retain(|p| p != page_id);
         if down {
             state.attachment_listings_down.push(page_id.to_string());
@@ -863,7 +880,7 @@ impl MockClient {
 
     /// Make downloading every attachment of this name fail, or work again.
     pub fn break_download(&self, filename: &str, down: bool) {
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         state.downloads_down.retain(|f| f != filename);
         if down {
             state.downloads_down.push(filename.to_string());
@@ -871,53 +888,49 @@ impl MockClient {
     }
 
     /// The page of every `list_attachments` call so far, in order.
+    #[must_use]
     pub fn attachment_listings(&self) -> Vec<String> {
-        self.state
-            .lock()
-            .expect("mock poisoned")
-            .attachment_listings
-            .clone()
+        self.locked().attachment_listings.clone()
     }
 
     /// Resolve a comment the way a colleague would in the browser — on either
     /// flavor, since this is server state, not an API capability.
     pub fn resolve_seeded(&self, id: &CommentId) {
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         if let Some(c) = state.comments.iter_mut().find(|c| c.id == *id) {
             c.resolved = true;
         }
     }
 
+    /// A page's storage body, or `None` when there is no such page.
+    #[must_use]
     pub fn page_body(&self, id: &str) -> Option<String> {
-        self.state
-            .lock()
-            .expect("mock poisoned")
-            .pages
-            .get(id)
-            .map(|p| p.body.clone())
+        self.locked().pages.get(id).map(|p| p.body.clone())
     }
 
+    /// A page's current version, or `None` when there is no such page.
+    #[must_use]
     pub fn page_version(&self, id: &str) -> Option<u32> {
-        self.state
-            .lock()
-            .expect("mock poisoned")
-            .pages
-            .get(id)
-            .map(|p| p.summary.version)
+        self.locked().pages.get(id).map(|p| p.summary.version)
     }
 
+    /// A page's title, or `None` when there is no such page.
+    #[must_use]
     pub fn page_title(&self, id: &str) -> Option<String> {
-        self.state
-            .lock()
-            .expect("mock poisoned")
-            .pages
-            .get(id)
-            .map(|p| p.summary.title.clone())
+        self.locked().pages.get(id).map(|p| p.summary.title.clone())
     }
 
     /// Rename a page server-side without going through the API.
+    ///
+    /// # Panics
+    ///
+    /// Panics when there is no such page.
+    #[expect(
+        clippy::must_use_candidate,
+        reason = "called for its effect on the mock"
+    )]
     pub fn rename_page(&self, id: &str, title: &str) -> u32 {
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         let page = state.pages.get_mut(id).expect("page seeded");
         page.summary.version += 1;
         page.summary.title = title.to_string();
@@ -933,20 +946,17 @@ impl MockClient {
     /// Delete a page server-side without going through the API, to simulate
     /// somebody else removing it.
     pub fn delete_page_directly(&self, id: &str) {
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         if let Some(page) = state.pages.get_mut(id) {
             page.deleted = true;
             page.summary.status = PageStatus::Trashed;
         }
     }
 
+    /// Whether the page exists and is not deleted.
+    #[must_use]
     pub fn page_exists(&self, id: &str) -> bool {
-        self.state
-            .lock()
-            .expect("mock poisoned")
-            .pages
-            .get(id)
-            .is_some_and(|p| !p.deleted)
+        self.locked().pages.get(id).is_some_and(|p| !p.deleted)
     }
 }
 
@@ -1047,9 +1057,10 @@ fn refactor_links(
                 if others.iter().any(|t| t == title) {
                     rebuilt.push_str(r#"<ri:page ri:content-title=""#);
                 } else {
-                    rebuilt.push_str(&format!(
+                    let _ = write!(
+                        rebuilt,
                         r#"<ri:page ri:space-key="{left_behind_in}" ri:content-title=""#
-                    ));
+                    );
                 }
                 rest = after;
             }
@@ -1057,11 +1068,11 @@ fn refactor_links(
             body = rebuilt;
         }
         if body != page.body && silently {
-            page.body = body.clone();
+            page.body.clone_from(&body);
             page.bodies.insert(page.summary.version, body);
         } else if body != page.body {
             page.summary.version += 1;
-            page.body = body.clone();
+            page.body.clone_from(&body);
             page.bodies.insert(page.summary.version, body);
             page.history.push(PageVersion {
                 number: page.summary.version,
@@ -1090,7 +1101,7 @@ fn apply_move(state: &mut MockState, pending: PendingMove) {
         .collect();
     for page_id in &pending.moved {
         let page = state.pages.get_mut(page_id.as_str()).expect("listed above");
-        page.summary.space_key = pending.new_space.clone();
+        page.summary.space_key.clone_from(&pending.new_space);
     }
     state
         .pages
@@ -1144,9 +1155,7 @@ impl ConfluenceClient for MockClient {
     }
 
     async fn lookup_user(&self, reference: &UserReference) -> ApiResult<User> {
-        self.state
-            .lock()
-            .expect("mock poisoned")
+        self.locked()
             .users
             .get(reference.value())
             .cloned()
@@ -1173,9 +1182,7 @@ impl ConfluenceClient for MockClient {
     }
 
     async fn get_space(&self, key: &str) -> ApiResult<Space> {
-        self.state
-            .lock()
-            .expect("mock poisoned")
+        self.locked()
             .spaces
             .get(key)
             .cloned()
@@ -1183,7 +1190,7 @@ impl ConfluenceClient for MockClient {
     }
 
     async fn list_spaces(&self, _limit: Option<usize>) -> ApiResult<Vec<Space>> {
-        let state = self.state.lock().expect("mock poisoned");
+        let state = self.locked();
         let mut spaces: Vec<Space> = state
             .spaces
             .values()
@@ -1195,7 +1202,7 @@ impl ConfluenceClient for MockClient {
     }
 
     async fn list_archived_spaces(&self) -> ApiResult<Vec<Space>> {
-        let state = self.state.lock().expect("mock poisoned");
+        let state = self.locked();
         Ok(state
             .spaces
             .values()
@@ -1205,7 +1212,7 @@ impl ConfluenceClient for MockClient {
     }
 
     async fn list_pages(&self, space: &SpaceId) -> ApiResult<Vec<PageSummary>> {
-        let state = self.state.lock().expect("mock poisoned");
+        let state = self.locked();
         let mut pages: Vec<_> = state
             .pages
             .values()
@@ -1225,7 +1232,7 @@ impl ConfluenceClient for MockClient {
     }
 
     async fn container_parent(&self, _kind: &str, id: &str) -> ApiResult<Option<(String, String)>> {
-        let state = self.state.lock().expect("mock poisoned");
+        let state = self.locked();
         Ok(state
             .folder_parents
             .get(id)
@@ -1233,7 +1240,7 @@ impl ConfluenceClient for MockClient {
     }
 
     async fn get_page(&self, id: &PageId, _body: BodyFormat) -> ApiResult<Page> {
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         tick(&mut state);
         if state.pages_down.contains(&id.0) {
             return Err(ApiError::Server {
@@ -1253,7 +1260,7 @@ impl ConfluenceClient for MockClient {
     }
 
     async fn create_page(&self, new: &NewPage) -> ApiResult<Page> {
-        if self.state.lock().expect("mock poisoned").drop_creates {
+        if self.locked().drop_creates {
             self.record(format!("create_page:{}", new.title));
             return Err(ApiError::network("POST rest/api/content: connection reset"));
         }
@@ -1261,7 +1268,7 @@ impl ConfluenceClient for MockClient {
         if self.title_taken(&new.space.key, &new.title, None) {
             return Err(ApiError::from_status(
                 400,
-                format!("A page with this title already exists: {}", new.title),
+                &format!("A page with this title already exists: {}", new.title),
                 "POST rest/api/content",
             ));
         }
@@ -1296,7 +1303,7 @@ impl ConfluenceClient for MockClient {
             bodies,
             deleted: false,
         };
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         state.pages.insert(id, page);
         if state.lose_create_answers {
             return Err(ApiError::network(format!(
@@ -1316,12 +1323,12 @@ impl ConfluenceClient for MockClient {
         if self.title_taken(&space, &update.title, Some(id.as_str())) {
             return Err(ApiError::from_status(
                 400,
-                format!("A page with this title already exists: {}", update.title),
+                &format!("A page with this title already exists: {}", update.title),
                 &format!("PUT rest/api/content/{id}"),
             ));
         }
         let stored_body = update.body_storage.as_deref().map(|b| self.stored(b));
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         if state.updates_down.contains(&id.0) {
             return Err(ApiError::Server {
                 status: 500,
@@ -1342,7 +1349,7 @@ impl ConfluenceClient for MockClient {
             )));
         }
         page.summary.version = update.version;
-        page.summary.title = update.title.clone();
+        page.summary.title.clone_from(&update.title);
         if let Some(body) = &update.body_storage {
             page.body = stored_body.unwrap_or_else(|| body.clone());
         }
@@ -1368,7 +1375,7 @@ impl ConfluenceClient for MockClient {
 
     async fn delete_page(&self, id: &PageId) -> ApiResult<()> {
         self.record(format!("delete_page:{id}"));
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         let page = state
             .pages
             .get_mut(id.as_str())
@@ -1380,7 +1387,7 @@ impl ConfluenceClient for MockClient {
 
     async fn move_page(&self, id: &PageId, new_parent: &PageId, _pos: Position) -> ApiResult<()> {
         self.record(format!("move_page:{id}"));
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         let page = state
             .pages
             .get_mut(id.as_str())
@@ -1395,7 +1402,7 @@ impl ConfluenceClient for MockClient {
         position: MovePosition,
         target: &PageId,
     ) -> ApiResult<()> {
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         if state.move_unsupported {
             return Err(ApiError::unsupported(
                 self.capabilities.flavor,
@@ -1406,7 +1413,7 @@ impl ConfluenceClient for MockClient {
             let body = format!(r#"{{"statusCode":{status},"message":"refused"}}"#);
             return Err(ApiError::from_status(
                 status,
-                body,
+                &body,
                 &format!("PUT move {id}"),
             ));
         }
@@ -1489,7 +1496,7 @@ impl ConfluenceClient for MockClient {
         space_key: &str,
         title: &str,
     ) -> ApiResult<Option<PageSummary>> {
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         tick(&mut state);
         Ok(state
             .pages
@@ -1499,7 +1506,7 @@ impl ConfluenceClient for MockClient {
     }
 
     async fn probe_move(&self, _page: &PageId) -> ApiResult<Probe> {
-        let state = self.state.lock().expect("mock poisoned");
+        let state = self.locked();
         Ok(if state.move_unsupported {
             Probe::Unavailable
         } else {
@@ -1508,7 +1515,7 @@ impl ConfluenceClient for MockClient {
     }
 
     async fn page_restrictions(&self, id: &PageId) -> ApiResult<Vec<String>> {
-        let state = self.state.lock().expect("mock poisoned");
+        let state = self.locked();
         Ok(state
             .restrictions
             .get(id.as_str())
@@ -1517,19 +1524,19 @@ impl ConfluenceClient for MockClient {
     }
 
     async fn page_operations(&self, id: &PageId) -> ApiResult<Option<Vec<String>>> {
-        let state = self.state.lock().expect("mock poisoned");
+        let state = self.locked();
         let denied = state.denied.get(id.as_str()).cloned().unwrap_or_default();
         Ok(Some(
             ["create", "delete", "read", "update"]
                 .iter()
                 .filter(|op| !denied.iter().any(|d| d == *op))
-                .map(|op| op.to_string())
+                .map(ToString::to_string)
                 .collect(),
         ))
     }
 
     async fn get_labels(&self, id: &PageId) -> ApiResult<Vec<String>> {
-        let state = self.state.lock().expect("mock poisoned");
+        let state = self.locked();
         Ok(state
             .pages
             .get(id.as_str())
@@ -1539,7 +1546,7 @@ impl ConfluenceClient for MockClient {
 
     async fn add_label(&self, id: &PageId, label: &str) -> ApiResult<()> {
         self.record(format!("add_label:{id}:{label}"));
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         if state.refuse_labels {
             return Err(ApiError::Forbidden(format!(
                 "POST labels of {id}: HTTP 403"
@@ -1557,7 +1564,7 @@ impl ConfluenceClient for MockClient {
 
     async fn remove_label(&self, id: &PageId, label: &str) -> ApiResult<()> {
         self.record(format!("remove_label:{id}:{label}"));
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         if let Some(page) = state.pages.get_mut(id.as_str()) {
             if let Some(labels) = page.summary.labels.as_mut() {
                 labels.retain(|l| l != label);
@@ -1568,7 +1575,7 @@ impl ConfluenceClient for MockClient {
 
     async fn list_attachments(&self, id: &PageId) -> ApiResult<Vec<Attachment>> {
         self.fire(&format!("list_attachments:{id}"));
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         state.attachment_listings.push(id.0.clone());
         if state.attachment_listings_down.contains(&id.0) {
             return Err(ApiError::Server {
@@ -1589,7 +1596,7 @@ impl ConfluenceClient for MockClient {
     async fn download_attachment(&self, attachment: &Attachment, dest: &Path) -> ApiResult<u64> {
         self.fire(&format!("download_attachment:{}", attachment.page_id));
         let bytes = {
-            let state = self.state.lock().expect("mock poisoned");
+            let state = self.locked();
             if state.downloads_down.contains(&attachment.filename) {
                 let body = format!("download of {}", attachment.filename);
                 return Err(ApiError::Server { status: 503, body });
@@ -1623,12 +1630,11 @@ impl ConfluenceClient for MockClient {
         let id = existing
             .cloned()
             .unwrap_or_else(|| AttachmentId::new(self.fresh_id()));
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         let version = state
             .attachments
             .get(id.as_str())
-            .map(|(a, _)| a.version + 1)
-            .unwrap_or(1);
+            .map_or(1, |(a, _)| a.version + 1);
         let attachment = Attachment {
             id: id.clone(),
             page_id: page.clone(),
@@ -1647,7 +1653,7 @@ impl ConfluenceClient for MockClient {
 
     async fn delete_attachment(&self, id: &AttachmentId) -> ApiResult<()> {
         self.record(format!("delete_attachment:{id}"));
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         state.attachments.remove(id.as_str());
         state.attachment_modified.remove(id.as_str());
         Ok(())
@@ -1658,7 +1664,7 @@ impl ConfluenceClient for MockClient {
         _space: &SpaceId,
         minutes: u64,
     ) -> ApiResult<ContentActivity> {
-        let state = self.state.lock().expect("mock poisoned");
+        let state = self.locked();
         if state.attachment_search_down {
             return Err(ApiError::Server {
                 status: 503,
@@ -1681,7 +1687,7 @@ impl ConfluenceClient for MockClient {
     }
 
     async fn list_comments(&self, page: &PageId) -> ApiResult<Vec<Comment>> {
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         state.comment_listings.push(page.0.clone());
         if state.comment_listings_down.contains(&page.0) {
             return Err(ApiError::Server {
@@ -1702,7 +1708,7 @@ impl ConfluenceClient for MockClient {
         _space: &SpaceId,
         minutes: u64,
     ) -> ApiResult<CommentActivity> {
-        let state = self.state.lock().expect("mock poisoned");
+        let state = self.locked();
         if state.comment_search_down {
             return Err(ApiError::Server {
                 status: 503,
@@ -1744,7 +1750,7 @@ impl ConfluenceClient for MockClient {
             resolved: false,
             anchor: None,
         };
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         state
             .comment_modified
             .insert(comment.id.0.clone(), SystemTime::now());
@@ -1770,12 +1776,7 @@ impl ConfluenceClient for MockClient {
             ));
         }
         self.record(format!("add_inline_comment:{page}"));
-        if self
-            .state
-            .lock()
-            .expect("mock poisoned")
-            .refuse_inline_comments
-        {
+        if self.locked().refuse_inline_comments {
             return Err(ApiError::Rejected(format!(
                 "Confluence refused an inline comment on \"{}\" on page {page}",
                 anchor.text
@@ -1785,7 +1786,7 @@ impl ConfluenceClient for MockClient {
         let marker = format!("marker-{}", id.0);
         let data_center = self.capabilities.flavor == Flavor::DataCenter;
         let bump = data_center && self.inline_bumps_version.load(Ordering::SeqCst);
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         let mut anchor = anchor.clone();
         if let Some(p) = state.pages.get_mut(page.as_str()) {
             let wanted = anchor.match_index.unwrap_or(0);
@@ -1865,7 +1866,7 @@ impl ConfluenceClient for MockClient {
             resolved: false,
             anchor: None,
         };
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         state
             .comment_modified
             .insert(comment.id.0.clone(), SystemTime::now());
@@ -1881,7 +1882,7 @@ impl ConfluenceClient for MockClient {
             ));
         }
         self.record(format!("resolve_comment:{id}"));
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         if let Some(c) = state.comments.iter_mut().find(|c| c.id == *id) {
             c.resolved = true;
         }
@@ -1895,7 +1896,7 @@ impl ConfluenceClient for MockClient {
         body_storage: &str,
     ) -> ApiResult<()> {
         self.record(format!("update_comment:{id}"));
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         let comment = state
             .comments
             .iter_mut()
@@ -1910,7 +1911,7 @@ impl ConfluenceClient for MockClient {
 
     async fn delete_comment(&self, id: &CommentId, _kind: CommentKind) -> ApiResult<()> {
         self.record(format!("delete_comment:{id}"));
-        let mut state = self.state.lock().expect("mock poisoned");
+        let mut state = self.locked();
         let before = state.comments.len();
         state
             .comments
@@ -1923,7 +1924,7 @@ impl ConfluenceClient for MockClient {
 
     async fn search_users(&self, query: &str, limit: usize) -> ApiResult<Vec<User>> {
         let needle = query.to_lowercase();
-        let state = self.state.lock().expect("mock poisoned");
+        let state = self.locked();
         Ok(state
             .users
             .values()
@@ -1936,7 +1937,7 @@ impl ConfluenceClient for MockClient {
     async fn search_cql(&self, cql: &str, limit: usize) -> ApiResult<Vec<SearchResult>> {
         let needle = cql.to_ascii_lowercase();
         let by_text = needle.contains('~');
-        let state = self.state.lock().expect("mock poisoned");
+        let state = self.locked();
         let mut hits: Vec<_> = state
             .pages
             .values()
@@ -1963,7 +1964,7 @@ impl ConfluenceClient for MockClient {
     }
 
     async fn get_page_versions(&self, id: &PageId, limit: usize) -> ApiResult<Vec<PageVersion>> {
-        let state = self.state.lock().expect("mock poisoned");
+        let state = self.locked();
         let page = state
             .pages
             .get(id.as_str())
@@ -1972,7 +1973,7 @@ impl ConfluenceClient for MockClient {
     }
 
     async fn get_page_at_version(&self, id: &PageId, version: u32) -> ApiResult<Page> {
-        let state = self.state.lock().expect("mock poisoned");
+        let state = self.locked();
         let page = state
             .pages
             .get(id.as_str())

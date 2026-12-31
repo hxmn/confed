@@ -12,15 +12,17 @@
 use crate::error::{ConfedError, Result};
 use confed_api::{Auth, Flavor, Secret};
 use rusqlite::{params, Connection, OptionalExtension};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+/// The name of the session database in a workspace.
 pub const SESSION_DB_FILENAME: &str = ".session.db";
 /// The one credential an instance root keeps for all of its workspaces. A
 /// member workspace without a `.session.db` of its own uses it.
 pub const INSTANCE_SESSION_DB_FILENAME: &str = ".confed-instance-session.db";
 const KEYRING_SERVICE: &str = "confed";
 
-const SCHEMA: &str = r#"
+const SCHEMA: &str = r"
 CREATE TABLE IF NOT EXISTS session (
   id               INTEGER PRIMARY KEY CHECK (id = 1),
   base_url         TEXT NOT NULL,
@@ -32,8 +34,9 @@ CREATE TABLE IF NOT EXISTS session (
   created_at       TEXT NOT NULL,
   last_verified_at TEXT
 );
-"#;
+";
 
+/// How a credential is sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AuthMethod {
     /// Cloud: email + API token (HTTP Basic).
@@ -45,6 +48,8 @@ pub enum AuthMethod {
 }
 
 impl AuthMethod {
+    /// The name stored in the session.
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             AuthMethod::ApiToken => "api_token",
@@ -53,6 +58,11 @@ impl AuthMethod {
         }
     }
 
+    /// Read the name stored in the session.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `s` is not the name of a method.
     pub fn parse(s: &str) -> Result<Self> {
         match s {
             "api_token" => Ok(AuthMethod::ApiToken),
@@ -63,6 +73,7 @@ impl AuthMethod {
     }
 
     /// What a flavor uses by default when the user does not say.
+    #[must_use]
     pub fn default_for(flavor: Flavor) -> Self {
         match flavor {
             Flavor::Cloud => AuthMethod::ApiToken,
@@ -71,13 +82,18 @@ impl AuthMethod {
     }
 }
 
+/// Where the credential is kept.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SecretBackend {
+    /// The keyring of the operating system.
     Keyring,
+    /// The session database, readable only by its owner.
     Sqlite,
 }
 
 impl SecretBackend {
+    /// The name stored in the session.
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             SecretBackend::Keyring => "keyring",
@@ -86,19 +102,28 @@ impl SecretBackend {
     }
 }
 
+/// How a workspace signs in, without the secret.
 #[derive(Clone, Debug)]
 pub struct Session {
+    /// The Confluence address.
     pub base_url: String,
+    /// The kind of Confluence it is.
     pub flavor: Flavor,
+    /// How the credential is sent.
     pub auth_method: AuthMethod,
+    /// The account to sign in as, when the server needs one.
     pub username: Option<String>,
+    /// Where the credential is kept.
     pub secret_backend: SecretBackend,
+    /// When the session was made, in ISO 8601.
     pub created_at: String,
+    /// When the server last accepted the credential, in ISO 8601.
     pub last_verified_at: Option<String>,
 }
 
 impl Session {
     /// Build the HTTP auth for this session, given the resolved secret.
+    #[must_use]
     pub fn auth_with(&self, secret: Secret) -> Auth {
         match self.auth_method {
             AuthMethod::Pat => Auth::Bearer(secret),
@@ -110,6 +135,7 @@ impl Session {
     }
 }
 
+/// The session database of a workspace or an instance.
 #[derive(Debug)]
 pub struct SessionStore {
     conn: Connection,
@@ -117,20 +143,35 @@ pub struct SessionStore {
 }
 
 impl SessionStore {
+    /// Open the session database in this directory, creating it when it is not there.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the session database cannot be opened.
     pub fn open(dir: &Path) -> Result<Self> {
         Self::open_file(&dir.join(SESSION_DB_FILENAME))
     }
 
     /// The instance root's shared credential, `.confed-instance-session.db`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the session database cannot be opened.
     pub fn open_instance(root: &Path) -> Result<Self> {
         Self::open_file(&root.join(INSTANCE_SESSION_DB_FILENAME))
     }
 
+    /// Whether the instance at `root` has a session of its own.
+    #[must_use]
     pub fn instance_exists(root: &Path) -> bool {
         root.join(INSTANCE_SESSION_DB_FILENAME).exists()
     }
 
     /// Open (or create, `0600`) the credential database at `path`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the session database cannot be opened.
     pub fn open_file(path: &Path) -> Result<Self> {
         let path = path.to_path_buf();
         let existed = path.exists();
@@ -155,14 +196,22 @@ impl SessionStore {
         Ok(Self { conn, path })
     }
 
+    /// Whether this directory has a session.
+    #[must_use]
     pub fn exists(dir: &Path) -> bool {
         dir.join(SESSION_DB_FILENAME).exists()
     }
 
+    /// The file the session is in.
     pub fn path(&self) -> &Path {
         &self.path
     }
 
+    /// The session, or `None` before `confed init`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the session cannot be read.
     pub fn load(&self) -> Result<Option<Session>> {
         self.conn
             .query_row(
@@ -208,6 +257,10 @@ impl SessionStore {
     /// `force_backend` lets `--credential-store` override the preference; when
     /// the keyring is unavailable confed falls back to SQLite and says so in the
     /// returned backend.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the session or the secret cannot be stored.
     pub fn save(
         &self,
         session: &Session,
@@ -271,6 +324,10 @@ impl SessionStore {
     /// Reading it first may prompt once, if it is in the keyring and the
     /// platform asks; after moving it to SQLite nothing prompts again. The old
     /// copy is removed, so the credential never lives in two places.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the session or the secret cannot be stored.
     pub fn switch_backend(
         &self,
         session: &Session,
@@ -314,6 +371,10 @@ impl SessionStore {
     }
 
     /// Fetch the stored secret. Returns `None` when nothing is stored.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the secret cannot be read from where it is kept.
     pub fn load_secret(&self, session: &Session) -> Result<Option<Secret>> {
         match session.secret_backend {
             SecretBackend::Sqlite => Ok(self
@@ -337,6 +398,11 @@ impl SessionStore {
         }
     }
 
+    /// Record that the server accepted the credential just now.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the session database cannot be written.
     pub fn mark_verified(&self) -> Result<()> {
         self.conn.execute(
             "UPDATE session SET last_verified_at = ?1 WHERE id = 1",
@@ -363,6 +429,10 @@ impl SessionStore {
     }
 
     /// Forget stored credentials (both backends).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the session or the secret cannot be removed.
     pub fn clear(&self, session: &Session) -> Result<()> {
         if session.secret_backend == SecretBackend::Keyring {
             let account = self.account_of(session)?;
@@ -375,6 +445,7 @@ impl SessionStore {
 
 /// Whether two sessions keep their secret under the same keyring entry, so
 /// that clearing one would take the other's secret with it.
+#[must_use]
 pub fn same_keyring_entry(a: &Session, b: &Session) -> bool {
     a.secret_backend == SecretBackend::Keyring
         && b.secret_backend == SecretBackend::Keyring
@@ -389,14 +460,16 @@ pub fn same_keyring_entry(a: &Session, b: &Session) -> bool {
 /// second `init` would replace the first's token. The same token, shared by an
 /// instance root and its members, is still one entry.
 fn account_for_new(session: &Session, secret: &Secret) -> String {
-    match &session.username {
-        Some(_) => keyring_account(&session.base_url, session.username.as_deref()),
-        None => {
-            use sha2::{Digest, Sha256};
-            let digest = Sha256::digest(secret.expose().as_bytes());
-            let print: String = digest.iter().take(6).map(|b| format!("{b:02x}")).collect();
-            format!("{}|token:{print}", session.base_url)
-        }
+    if session.username.is_some() {
+        keyring_account(&session.base_url, session.username.as_deref())
+    } else {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(secret.expose().as_bytes());
+        let print = digest.iter().take(6).fold(String::new(), |mut print, b| {
+            let _ = write!(print, "{b:02x}");
+            print
+        });
+        format!("{}|token:{print}", session.base_url)
     }
 }
 
@@ -443,13 +516,14 @@ fn keyring_delete(account: &str) -> std::result::Result<(), keyring::Error> {
 }
 
 /// True when a working credential store is present.
+#[must_use]
 pub fn keyring_available() -> bool {
     let probe = keyring_account("confed://probe", Some("probe"));
     !matches!(
         off_runtime(move || keyring::Entry::new(KEYRING_SERVICE, &probe)?.get_password()),
-        Err(keyring::Error::PlatformFailure(_))
-            | Err(keyring::Error::Invalid(_, _))
-            | Err(keyring::Error::NoDefaultStore)
+        Err(keyring::Error::PlatformFailure(_)
+            | keyring::Error::Invalid(_, _)
+            | keyring::Error::NoDefaultStore)
     )
 }
 

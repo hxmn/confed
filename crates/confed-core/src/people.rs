@@ -67,8 +67,12 @@ mod tests {
 
         let dc = MockClient::new(Flavor::DataCenter);
         dc.seed_user("alice", "alice", "Alice Ng");
-        assert!(author_names(&dc, None, ["alice".to_string()])
-            .await
-            .is_empty());
+        assert!(
+            author_names(&dc, None, ["alice".to_string()])
+                .await
+                .is_empty(),
+            "{:?}",
+            author_names(&dc, None, ["alice".to_string()]).await
+        );
     }
 }

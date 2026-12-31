@@ -10,7 +10,7 @@
 
 use crate::{encode_path, DcClient};
 use confed_api::error::{ApiError, ApiResult};
-use confed_api::types::*;
+use confed_api::types::{NewSpace, Probe, Space, SpaceRefusal};
 use confed_api::wire::{server_message, space_refusal, v1};
 use serde_json::json;
 
@@ -95,6 +95,6 @@ fn refused(status: u16, body: &str, key: &str, path: &str) -> ApiError {
                 ),
             },
         },
-        None => ApiError::from_status(status, body.to_string(), &format!("POST {path}")),
+        None => ApiError::from_status(status, body, &format!("POST {path}")),
     }
 }

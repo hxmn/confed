@@ -41,7 +41,7 @@ async fn an_interrupt_stops_between_pages_and_keeps_the_outcome() {
     interrupt::request();
     let outcome = engine.push(&mut ws, &PushOptions::default()).await.unwrap();
     assert!(outcome.interrupted);
-    assert!(outcome.pushed.is_empty());
+    assert!(outcome.pushed.is_empty(), "{:?}", outcome.pushed);
     assert!(
         mock.mutating_calls().is_empty(),
         "nothing was sent: {:?}",
@@ -56,7 +56,7 @@ async fn an_interrupt_stops_between_pages_and_keeps_the_outcome() {
         .await
         .unwrap();
     assert!(outcome.interrupted);
-    assert!(outcome.updated.is_empty());
+    assert!(outcome.updated.is_empty(), "{:?}", outcome.updated);
     interrupt::clear();
 
     let scan = worktree::scan(&ws).unwrap();

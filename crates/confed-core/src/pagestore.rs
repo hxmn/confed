@@ -15,11 +15,12 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+/// The name of the page cache in a workspace.
 pub const PAGES_DB_FILENAME: &str = ".pages.db";
 
 /// Versions kept per page. Enough that flipping between a couple of recent
 /// versions stays free, without growing without bound.
-const KEEP_VERSIONS_PER_PAGE: usize = 5;
+const KEEP_VERSIONS_PER_PAGE: i64 = 5;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS page_versions (
@@ -59,10 +60,13 @@ const ATTACHMENTS_CHECKED_AT: &str = "attachments_checked_at";
 /// Attachment and comment snapshots for one page, as JSON.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PageExtras {
+    /// The attachments, as JSON.
     pub attachments: String,
+    /// The comments, as JSON.
     pub comments: String,
 }
 
+/// The page cache: content already downloaded, by page and version.
 #[derive(Debug)]
 pub struct PageStore {
     conn: Connection,
@@ -70,6 +74,11 @@ pub struct PageStore {
 }
 
 impl PageStore {
+    /// Open the cache in this directory, creating it when it is not there.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the cache cannot be opened.
     pub fn open(dir: &Path) -> Result<Self> {
         let path = dir.join(PAGES_DB_FILENAME);
         let new = !path.exists();
@@ -84,6 +93,11 @@ impl PageStore {
         Ok(Self { conn, path })
     }
 
+    /// A cache in memory, for tests.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the cache cannot be opened.
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch(SCHEMA)?;
@@ -93,11 +107,16 @@ impl PageStore {
         })
     }
 
+    /// The file the cache is in.
     pub fn path(&self) -> &Path {
         &self.path
     }
 
     /// The body of a page at a version, if it has ever been downloaded.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the cache cannot be read.
     pub fn body(&self, page_id: &str, version: u32) -> Result<Option<String>> {
         let stored: Option<Vec<u8>> = self
             .conn
@@ -110,6 +129,11 @@ impl PageStore {
         stored.map(|bytes| decompress(&bytes)).transpose()
     }
 
+    /// Keep the body of a page at `version`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the cache cannot be written.
     pub fn put_body(&self, page_id: &str, version: u32, storage: &str) -> Result<()> {
         self.conn.execute(
             "INSERT INTO page_versions (page_id, version, storage_body, storage_hash, fetched_at)
@@ -138,12 +162,16 @@ impl PageStore {
                  SELECT version FROM page_versions WHERE page_id = ?1
                  ORDER BY version DESC LIMIT ?2
              )",
-            params![page_id, KEEP_VERSIONS_PER_PAGE as i64],
+            params![page_id, KEEP_VERSIONS_PER_PAGE],
         )?;
         Ok(())
     }
 
     /// Attachment and comment snapshots, if they were captured at this version.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the cache cannot be read.
     pub fn extras(&self, page_id: &str, version: u32) -> Result<Option<PageExtras>> {
         Ok(self
             .conn
@@ -161,6 +189,11 @@ impl PageStore {
             .optional()?)
     }
 
+    /// Keep the attachments and comments of a page at `version`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the cache cannot be written.
     pub fn put_extras(&self, page_id: &str, version: u32, extras: &PageExtras) -> Result<()> {
         self.conn.execute(
             "INSERT INTO page_extras (page_id, version, attachments, comments, fetched_at)
@@ -183,6 +216,10 @@ impl PageStore {
     /// attachments beside it alone. Without a snapshot at this version there is
     /// nothing to bring up to date, and nothing is written: half a snapshot
     /// would restore as "this page has no attachments".
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the cache cannot be written.
     pub fn put_comments(&self, page_id: &str, version: u32, comments: &str) -> Result<()> {
         self.conn.execute(
             "UPDATE page_extras SET comments = ?3, fetched_at = ?4
@@ -195,6 +232,10 @@ impl PageStore {
     /// Record the attachments seen at this version when the comments beside
     /// them could not be read: the comments already cached are kept, as the
     /// ones in the state are, until [`Self::put_comments`] replaces them.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the cache cannot be written.
     pub fn put_attachments(&self, page_id: &str, version: u32, attachments: &str) -> Result<()> {
         self.conn.execute(
             "INSERT INTO page_extras (page_id, version, attachments, comments, fetched_at)
@@ -210,6 +251,10 @@ impl PageStore {
     /// Replace the attachment snapshot taken at this version, leaving the
     /// comments beside it alone — [`Self::put_comments`] the other way round,
     /// and as careful not to write half a snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the cache cannot be written.
     pub fn refresh_attachments(
         &self,
         page_id: &str,
@@ -225,19 +270,37 @@ impl PageStore {
     }
 
     /// When the cached comments were last known to be current, if ever.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the cache cannot be read.
     pub fn comments_checked_at(&self) -> Result<Option<String>> {
         self.meta(COMMENTS_CHECKED_AT)
     }
 
+    /// Record when the comments were last read from the server.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the cache cannot be written.
     pub fn set_comments_checked_at(&self, when: &str) -> Result<()> {
         self.set_meta(COMMENTS_CHECKED_AT, when)
     }
 
     /// When the cached attachment lists were last known to be current, if ever.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the cache cannot be read.
     pub fn attachments_checked_at(&self) -> Result<Option<String>> {
         self.meta(ATTACHMENTS_CHECKED_AT)
     }
 
+    /// Record when the attachments were last read from the server.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the cache cannot be written.
     pub fn set_attachments_checked_at(&self, when: &str) -> Result<()> {
         self.set_meta(ATTACHMENTS_CHECKED_AT, when)
     }
@@ -267,6 +330,10 @@ impl PageStore {
     /// of the body and the attachment and comment snapshot — keeping what
     /// `other` already has. A page moved to another space keeps its cache, so
     /// the destination never downloads what the source already had.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the cache cannot be written.
     pub fn copy_pages_to(&self, other: &PageStore, page_ids: &[String]) -> Result<()> {
         for page_id in page_ids {
             let mut stmt = self.conn.prepare(
@@ -320,6 +387,10 @@ impl PageStore {
     }
 
     /// Drop everything cached for these pages.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the cache cannot be written.
     pub fn forget_pages(&self, page_ids: &[String]) -> Result<()> {
         for page_id in page_ids {
             self.conn.execute(
@@ -335,6 +406,10 @@ impl PageStore {
     }
 
     /// Versions cached for a page, newest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the cache cannot be read.
     pub fn versions(&self, page_id: &str) -> Result<Vec<u32>> {
         let mut stmt = self.conn.prepare(
             "SELECT version FROM page_versions WHERE page_id = ?1 ORDER BY version DESC",
@@ -343,18 +418,32 @@ impl PageStore {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
+    /// How many bodies the cache holds.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the cache cannot be read.
     pub fn len(&self) -> Result<usize> {
         let count: i64 = self
             .conn
             .query_row("SELECT COUNT(*) FROM page_versions", [], |r| r.get(0))?;
-        Ok(count as usize)
+        Ok(usize::try_from(count).unwrap_or(0))
     }
 
+    /// Whether the cache holds no bodies.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the cache cannot be read.
     pub fn is_empty(&self) -> Result<bool> {
         Ok(self.len()? == 0)
     }
 
     /// Forget everything. The next fetch downloads it again.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the cache cannot be written.
     pub fn clear(&self) -> Result<()> {
         self.conn.execute("DELETE FROM page_versions", [])?;
         self.conn.execute("DELETE FROM page_extras", [])?;
@@ -410,7 +499,7 @@ mod tests {
                 .unwrap();
         }
 
-        assert_eq!(store.len().unwrap(), KEEP_VERSIONS_PER_PAGE);
+        assert_eq!(store.len().unwrap(), 5);
         assert!(store.body("1", 12).unwrap().is_some(), "the newest is kept");
         assert!(
             store.body("1", 1).unwrap().is_none(),

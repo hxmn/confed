@@ -204,14 +204,22 @@ mod tests {
     #[test]
     fn required_properties_are_enforced() {
         let schema = json!({"type": "object", "required": ["a"]});
-        assert!(errors(schema.clone(), json!({"a": 1})).is_empty());
+        assert!(
+            errors(schema.clone(), json!({"a": 1})).is_empty(),
+            "{:?}",
+            errors(schema.clone(), json!({"a": 1}))
+        );
         assert_eq!(errors(schema, json!({})).len(), 1);
     }
 
     #[test]
     fn types_enums_and_constants_are_checked() {
         assert_eq!(errors(json!({"type": "string"}), json!(3)).len(), 1);
-        assert!(errors(json!({"type": ["string", "null"]}), json!(null)).is_empty());
+        assert!(
+            errors(json!({"type": ["string", "null"]}), json!(null)).is_empty(),
+            "{:?}",
+            errors(json!({"type": ["string", "null"]}), json!(null))
+        );
         assert_eq!(errors(json!({"enum": ["a", "b"]}), json!("c")).len(), 1);
         assert_eq!(errors(json!({"const": 1}), json!(2)).len(), 1);
         assert_eq!(
@@ -227,14 +235,22 @@ mod tests {
             "items": { "$ref": "#/$defs/entry" },
             "$defs": { "entry": { "type": "object", "required": ["path"] } }
         });
-        assert!(errors(schema.clone(), json!([{ "path": "a.md" }])).is_empty());
+        assert!(
+            errors(schema.clone(), json!([{ "path": "a.md" }])).is_empty(),
+            "{:?}",
+            errors(schema.clone(), json!([{ "path": "a.md" }]))
+        );
         assert_eq!(errors(schema, json!([{}])).len(), 1);
     }
 
     #[test]
     fn unknown_properties_are_additive_unless_forbidden() {
         let open = json!({"type": "object", "properties": {"a": {"type": "integer"}}});
-        assert!(errors(open, json!({"a": 1, "b": 2})).is_empty());
+        assert!(
+            errors(open.clone(), json!({"a": 1, "b": 2})).is_empty(),
+            "{:?}",
+            errors(open, json!({"a": 1, "b": 2}))
+        );
 
         let closed = json!({
             "type": "object",

@@ -47,7 +47,7 @@ pub fn param_is_inert(value: &str) -> bool {
 pub fn plain_text_body(el: &Element) -> Option<String> {
     el.child_elements()
         .find(|c| c.local() == "plain-text-body")
-        .map(|c| c.text())
+        .map(super::dom::Element::text)
 }
 
 pub fn rich_text_body(el: &Element) -> Option<&Element> {
@@ -65,13 +65,12 @@ pub fn rich_text_body(el: &Element) -> Option<&Element> {
 /// inverse.
 pub fn admonition_to_alert(name: &str) -> Option<&'static str> {
     match name {
-        "info" => Some("NOTE"),
         // A note panel reads as IMPORTANT so an edit keeps the panel (ADR-0013#d80)
         "note" => Some("IMPORTANT"),
         "tip" => Some("TIP"),
         "warning" => Some("WARNING"),
         // A panel is a box, not a severity (ADR-0013#d81)
-        "panel" => Some("NOTE"),
+        "info" | "panel" => Some("NOTE"),
         _ => None,
     }
 }
@@ -176,7 +175,7 @@ fn code_points(id: &str) -> Option<String> {
 /// as design 03 §2 requires.
 fn image_attrs_are_expressible(el: &Element) -> bool {
     el.attrs.iter().all(|(k, v)| {
-        let local = k.split_once(':').map(|(_, l)| l).unwrap_or(k);
+        let local = k.split_once(':').map_or(k.as_str(), |(_, l)| l);
         matches!(local, "alt" | "title") || param_is_inert(v)
     })
 }
@@ -372,7 +371,7 @@ fn contains_block(el: &Element) -> bool {
 pub fn renderable(el: &Element) -> bool {
     let local = el.local();
     let known = match el.name.split_once(':').map(|(p, _)| p) {
-        Some("ac") | Some("ri") => match macro_name(el) {
+        Some("ac" | "ri") => match macro_name(el) {
             Some(name) => macro_is_renderable(el, name),
             None => match local {
                 // An unknown emoticon would vanish, so its block is preserved (ADR-0013#d83)
@@ -388,7 +387,7 @@ pub fn renderable(el: &Element) -> bool {
     if !known {
         return false;
     }
-    if matches!(macro_name(el), Some("code") | Some("noformat")) {
+    if matches!(macro_name(el), Some("code" | "noformat")) {
         return true;
     }
     el.children.iter().all(|c| match c {

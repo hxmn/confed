@@ -13,7 +13,21 @@ use serde_json::json;
 struct Planned {
     page_id: String,
     moved: LocalMove,
-    sibling: Option<Option<ReorderTarget>>,
+    reorder: Reorder,
+}
+
+/// What a move does to the page's place among its siblings.
+#[derive(Clone)]
+enum Reorder {
+    NotAsked,
+    AlreadyThere,
+    To(ReorderTarget),
+}
+
+impl From<Option<ReorderTarget>> for Reorder {
+    fn from(target: Option<ReorderTarget>) -> Self {
+        target.map_or(Reorder::AlreadyThere, Reorder::To)
+    }
 }
 
 fn move_locally(ctx: &mut Context, args: &MvArgs) -> Result<Planned> {
@@ -32,54 +46,51 @@ fn move_locally(ctx: &mut Context, args: &MvArgs) -> Result<Planned> {
     }
 
     let ws = ctx.workspace()?;
-    let moved = match &args.destination {
-        Some(destination) => {
-            let target = ctx.workspace_path(destination);
-            let into = destination.ends_with('/')
-                || destination.ends_with('\\')
-                || (!target.ends_with(".md") && ws.absolute(&target).is_dir());
-            let target = match ws.state().get_page(&page_id)?.filter(|_| into) {
-                Some(record) => {
-                    let name = record
-                        .local_path
-                        .rsplit('/')
-                        .next()
-                        .unwrap_or_default()
-                        .to_string();
-                    let dir = target.trim_end_matches('/');
-                    if dir.is_empty() {
-                        name
-                    } else {
-                        format!("{dir}/{name}")
-                    }
+    let moved = if let Some(destination) = &args.destination {
+        let target = ctx.workspace_path(destination);
+        let into = destination.ends_with('/')
+            || destination.ends_with('\\')
+            || (!confed_core::paths::is_markdown(&target) && ws.absolute(&target).is_dir());
+        let target = match ws.state().get_page(&page_id)?.filter(|_| into) {
+            Some(record) => {
+                let name = record
+                    .local_path
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or_default()
+                    .to_string();
+                let dir = target.trim_end_matches('/');
+                if dir.is_empty() {
+                    name
+                } else {
+                    format!("{dir}/{name}")
                 }
-                None => target,
-            };
-            local::move_page(ws, &page_id, &target, args.rename_title)?
-        }
-        None => {
-            let record = ws
-                .state()
-                .get_page(&page_id)?
-                .ok_or_else(|| ConfedError::NotFound(format!("no page {}", args.source)))?;
-            LocalMove {
-                page_id: page_id.clone(),
-                from: record.local_path.clone(),
-                to: record.local_path,
-                title_changed: false,
-                parent_changed: false,
             }
+            None => target,
+        };
+        local::move_page(ws, &page_id, &target, args.rename_title)?
+    } else {
+        let record = ws
+            .state()
+            .get_page(&page_id)?
+            .ok_or_else(|| ConfedError::NotFound(format!("no page {}", args.source)))?;
+        LocalMove {
+            page_id: page_id.clone(),
+            from: record.local_path.clone(),
+            to: record.local_path,
+            title_changed: false,
+            parent_changed: false,
         }
     };
-    let sibling = if reorder {
-        Some(reorder_target(ctx, &page_id, args)?)
+    let reorder = if reorder {
+        reorder_target(ctx, &page_id, args)?.into()
     } else {
-        None
+        Reorder::NotAsked
     };
     Ok(Planned {
         page_id,
         moved,
-        sibling,
+        reorder,
     })
 }
 
@@ -97,6 +108,11 @@ fn result(planned: &Planned, pushed: bool, reordered: bool) -> serde_json::Value
 }
 
 /// `confed mv` without `--push`: the files move, and the next push sends it.
+///
+/// # Errors
+///
+/// Returns an error when the page is not known, the destination is taken, or a file
+/// cannot be moved.
 pub fn run(ctx: &mut Context, args: &MvArgs) -> Result<Output> {
     let planned = move_locally(ctx, args)?;
     let human = format!(
@@ -110,11 +126,15 @@ pub fn run(ctx: &mut Context, args: &MvArgs) -> Result<Output> {
 }
 
 /// `confed mv --push`: the same, then applied on the server.
+///
+/// # Errors
+///
+/// Returns an error when the page cannot be moved here or on the server.
 pub async fn run_and_push(ctx: &mut Context, args: &MvArgs) -> Result<Output> {
     let planned = move_locally(ctx, args)?;
     let new_path = planned.moved.to.clone();
     let page_id = planned.page_id.clone();
-    let asked_to_reorder = planned.sibling.is_some();
+    let asked_to_reorder = !matches!(planned.reorder, Reorder::NotAsked);
 
     let mut human = format!("Moved {} -> {new_path}\n", planned.moved.from);
     let mut warnings = Vec::new();
@@ -145,18 +165,20 @@ pub async fn run_and_push(ctx: &mut Context, args: &MvArgs) -> Result<Output> {
     }
     let pushed = !outcome.pushed.is_empty() || !outcome.created.is_empty();
     let mut reordered = false;
-    let sibling = match (args.position, &planned.sibling) {
-        (Some(index), Some(_)) => {
+    let reorder = match (args.position, &planned.reorder) {
+        (Some(index), Reorder::AlreadyThere | Reorder::To(_)) => {
             let ws = ctx.workspace()?;
             let space = confed_api::SpaceId {
                 key: ws.space_key()?,
                 numeric: ws.space_numeric_id()?,
             };
-            Some(position_target_now(&client, &space, &page_id, index).await?)
+            position_target_now(&client, &space, &page_id, index)
+                .await?
+                .into()
         }
         (_, planned) => planned.clone(),
     };
-    if let Some(Some(target)) = &sibling {
+    if let Reorder::To(target) = &reorder {
         client
             .move_page(
                 &confed_api::PageId::new(&page_id),
@@ -359,8 +381,7 @@ fn refuse_other_space(ctx: &Context, source: &str, destination: &str) -> Result<
         Ok(id) => ws
             .state()
             .get_page(&id)?
-            .map(|p| format!("{own}:{}", p.local_path))
-            .unwrap_or_else(|| id.clone()),
+            .map_or_else(|| id.clone(), |p| format!("{own}:{}", p.local_path)),
         Err(_) => format!("{own}:{source}"),
     };
     let to = format!("{}:{rest}", member.space_key);

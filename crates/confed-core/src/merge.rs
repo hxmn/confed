@@ -17,12 +17,16 @@ pub enum MergeOutcome {
 }
 
 impl MergeOutcome {
+    /// The merged text, with conflict markers when there are any.
+    #[must_use]
     pub fn text(&self) -> &str {
         match self {
             MergeOutcome::Clean(t) | MergeOutcome::Conflicted(t) => t,
         }
     }
 
+    /// Whether the text has conflicts to resolve.
+    #[must_use]
     pub fn is_conflicted(&self) -> bool {
         matches!(self, MergeOutcome::Conflicted(_))
     }
@@ -31,8 +35,11 @@ impl MergeOutcome {
 /// How the remote side is described in conflict markers.
 #[derive(Clone, Debug, Default)]
 pub struct RemoteLabel {
+    /// The version on the server.
     pub version: Option<u32>,
+    /// Who saved it.
     pub author: Option<String>,
+    /// When it was saved.
     pub when: Option<String>,
 }
 
@@ -58,6 +65,7 @@ impl RemoteLabel {
 
 /// Merge page bodies. Conflict markers use confed's labels rather than diffy's
 /// defaults, so the file explains which side is which.
+#[must_use]
 pub fn merge_bodies(base: &str, ours: &str, theirs: &str, remote: &RemoteLabel) -> MergeOutcome {
     if ours == theirs {
         return MergeOutcome::Clean(ours.to_string());
@@ -104,6 +112,7 @@ fn relabel(text: &str, remote: &RemoteLabel) -> String {
 }
 
 /// Does this text still contain unresolved conflict markers?
+#[must_use]
 pub fn has_conflict_markers(text: &str) -> bool {
     text.lines()
         .any(|l| l.starts_with("<<<<<<<") || l.starts_with(">>>>>>>") || l.starts_with("|||||||"))
@@ -114,6 +123,7 @@ pub fn has_conflict_markers(text: &str) -> bool {
 ///
 /// Stricter than [`has_conflict_markers`]: a stray `<<<<<<<` in prose is not
 /// enough, so a page that only quotes a marker is not refused.
+#[must_use]
 pub fn has_conflict_hunk(text: &str) -> bool {
     let mut stage = 0;
     for line in text.lines() {
@@ -128,6 +138,7 @@ pub fn has_conflict_hunk(text: &str) -> bool {
 }
 
 /// Lines that still carry conflict markers, for error messages.
+#[must_use]
 pub fn conflict_marker_lines(text: &str) -> Vec<usize> {
     text.lines()
         .enumerate()
@@ -140,6 +151,7 @@ pub fn conflict_marker_lines(text: &str) -> Vec<usize> {
 
 /// Three-way set merge for labels: additions from both sides are kept,
 /// deletions from either side are honored.
+#[must_use]
 pub fn merge_labels(base: &[String], ours: &[String], theirs: &[String]) -> Vec<String> {
     let base_set: BTreeSet<&String> = base.iter().collect();
     let ours_set: BTreeSet<&String> = ours.iter().collect();
@@ -165,10 +177,18 @@ pub fn merge_labels(base: &[String], ours: &[String], theirs: &[String]) -> Vec<
 /// changed to different values it is a conflict.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ScalarMerge<T> {
+    /// Both sides agree, or only one changed: this value.
     Value(T),
-    Conflict { ours: T, theirs: T },
+    /// Both sides changed, each to something else.
+    Conflict {
+        /// The local value.
+        ours: T,
+        /// The value on the server.
+        theirs: T,
+    },
 }
 
+/// Merge a value that cannot be merged in parts.
 pub fn merge_scalar<T: Clone + PartialEq>(base: &T, ours: &T, theirs: &T) -> ScalarMerge<T> {
     if ours == theirs {
         return ScalarMerge::Value(ours.clone());
@@ -261,7 +281,11 @@ mod tests {
         assert!(!has_conflict_hunk(
             ">>>>>>> remote\n=======\n<<<<<<< local\n"
         ));
-        assert!(conflict_marker_lines("normal\n").is_empty());
+        assert!(
+            conflict_marker_lines("normal\n").is_empty(),
+            "{:?}",
+            conflict_marker_lines("normal\n")
+        );
         assert!(!has_conflict_markers("a --> b\n"));
     }
 

@@ -78,10 +78,12 @@ pub fn install_panic_hook(restore: impl Fn() + Send + Sync + 'static) {
             let payload = info.payload();
             let message = payload
                 .downcast_ref::<&str>()
-                .map(|s| s.to_string())
+                .map(ToString::to_string)
                 .or_else(|| payload.downcast_ref::<String>().cloned())
                 .unwrap_or_else(|| "a panic".to_string());
-            *WORKER_PANIC.lock().unwrap_or_else(|e| e.into_inner()) = Some(message);
+            *WORKER_PANIC
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(message);
         }
     }));
 }
@@ -92,7 +94,7 @@ static WORKER_PANIC: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(No
 pub fn take_worker_panic() -> Option<String> {
     WORKER_PANIC
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .take()
 }
 

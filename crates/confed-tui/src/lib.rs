@@ -31,6 +31,11 @@ use std::time::Duration;
 /// spinner, slow enough to stay at zero CPU while nothing happens.
 const TICK: Duration = Duration::from_millis(100);
 
+/// Run the text interface until the user quits.
+///
+/// # Errors
+///
+/// Returns an error when the terminal cannot be used, or the state cannot be read.
 pub fn run(mut ctx: Context) -> Result<Output> {
     require_terminal(
         "`confed tui`",
@@ -71,6 +76,10 @@ pub fn run(mut ctx: Context) -> Result<Output> {
 /// page's id, or `None` when the user backs out.
 ///
 /// It reads the workspace only, so it offers the pages the last fetch saw.
+///
+/// # Errors
+///
+/// Returns an error when the terminal cannot be used, or the pages cannot be read.
 pub fn pick_page(ws: &Workspace, current: Option<&str>) -> Result<Option<String>> {
     require_terminal(
         "choosing a page from a list",

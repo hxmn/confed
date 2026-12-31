@@ -117,11 +117,15 @@ async fn get_space_captures_the_numeric_id_alongside_the_key() {
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "results": [] })))
         .mount(&server)
         .await;
-    assert!(client
-        .list_pages(&SpaceId::from_key("DOCS"))
-        .await
-        .unwrap()
-        .is_empty());
+    assert!(
+        client
+            .list_pages(&SpaceId::from_key("DOCS"))
+            .await
+            .unwrap()
+            .is_empty(),
+        "{:?}",
+        client.list_pages(&SpaceId::from_key("DOCS")).await.unwrap()
+    );
 }
 
 #[tokio::test]
@@ -1535,7 +1539,10 @@ async fn a_space_is_created_through_v2_and_a_404_is_a_missing_permission() {
         })
         .await
         .unwrap();
-    assert_eq!(space.homepage_id.as_ref().map(|p| p.as_str()), Some("9001"));
+    assert_eq!(
+        space.homepage_id.as_ref().map(confed_api::PageId::as_str),
+        Some("9001")
+    );
     let e = cloud
         .create_space(&NewSpace {
             key: "PRIV".into(),

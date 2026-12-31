@@ -13,6 +13,7 @@
 use comrak::nodes::{AstNode, ListType, NodeTableRow, NodeTaskItem, NodeValue};
 use comrak::Arena;
 use similar::{capture_diff_slices, Algorithm, DiffOp};
+use std::fmt::Write as _;
 
 use crate::blockmap::{hash_text, slice_lines, BlockKind, BlockMap};
 use crate::dom;
@@ -198,16 +199,11 @@ impl<'a> Generator<'a> {
         let line = data.sourcepos.start.line + self.line_offset;
         match &data.value {
             NodeValue::Document => self.blocks(node, out)?,
-            NodeValue::Paragraph => {
-                out.push_str("<p>");
-                self.inline_run(node, out)?;
-                out.push_str("</p>");
-            }
             NodeValue::Heading(h) => {
                 let level = h.level.clamp(1, 6);
-                out.push_str(&format!("<h{level}>"));
+                let _ = write!(out, "<h{level}>");
                 self.inline_run(node, out)?;
-                out.push_str(&format!("</h{level}>"));
+                let _ = write!(out, "</h{level}>");
             }
             NodeValue::ThematicBreak(_) => out.push_str("<hr />"),
             NodeValue::CodeBlock(c) => {
@@ -222,10 +218,11 @@ impl<'a> Generator<'a> {
                     let lang = info.split_whitespace().next().unwrap_or("");
                     out.push_str(r#"<ac:structured-macro ac:name="code" ac:schema-version="1">"#);
                     if !lang.is_empty() {
-                        out.push_str(&format!(
+                        let _ = write!(
+                            out,
                             r#"<ac:parameter ac:name="language">{}</ac:parameter>"#,
                             dom::escape_text(lang)
-                        ));
+                        );
                     }
                     out.push_str("<ac:plain-text-body>");
                     out.push_str(&cdata(c.literal.strip_suffix('\n').unwrap_or(&c.literal)));
@@ -244,7 +241,7 @@ impl<'a> Generator<'a> {
                     let open = match l.list_type {
                         ListType::Ordered if l.start != 1 => format!(r#"<ol start="{}">"#, l.start),
                         ListType::Ordered => "<ol>".to_string(),
-                        _ => "<ul>".to_string(),
+                        ListType::Bullet => "<ul>".to_string(),
                     };
                     let close = if matches!(l.list_type, ListType::Ordered) {
                         "</ol>"
@@ -270,7 +267,7 @@ impl<'a> Generator<'a> {
             }
             NodeValue::Table(_) => self.table(node, out)?,
             NodeValue::HtmlBlock(h) => self.html_block(h.literal.trim_end(), out)?,
-            // Unreachable nodes render their text rather than vanish (ADR-0013#d126)
+            // A paragraph, or a node never seen here, whose text must not vanish (ADR-0013#d126)
             _ => {
                 out.push_str("<p>");
                 self.inline_run(node, out)?;
@@ -284,7 +281,7 @@ impl<'a> Generator<'a> {
         out.push_str("<li>");
         if let NodeValue::TaskItem(ref state) = node.data.borrow().value {
             let mark = state.symbol.unwrap_or(' ');
-            out.push_str(&format!("[{}] ", dom::escape_text(&mark.to_string())));
+            let _ = write!(out, "[{}] ", dom::escape_text(&mark.to_string()));
         }
         self.item_content(node, out)?;
         out.push_str("</li>");
@@ -375,16 +372,18 @@ impl<'a> Generator<'a> {
         let children: Vec<&'a AstNode<'a>> = node.children().collect();
         // Only the alert line holds a title; a bold paragraph is body (ADR-0013#d128)
         let title = explicit_title;
-        out.push_str(&format!(
+        let _ = write!(
+            out,
             r#"<ac:structured-macro ac:name="{}" ac:schema-version="1">"#,
             dom::escape_attr(name)
-        ));
+        );
         if let Some(t) = title {
             if !t.trim().is_empty() {
-                out.push_str(&format!(
+                let _ = write!(
+                    out,
                     r#"<ac:parameter ac:name="title">{}</ac:parameter>"#,
                     dom::escape_text(t.trim())
-                ));
+                );
             }
         }
         out.push_str("<ac:rich-text-body>");
@@ -405,9 +404,9 @@ impl<'a> Generator<'a> {
             out.push_str("<tr>");
             for cell in row.children() {
                 let tag = if header { "th" } else { "td" };
-                out.push_str(&format!("<{tag}><p>"));
+                let _ = write!(out, "<{tag}><p>");
                 self.inline_run(cell, out)?;
-                out.push_str(&format!("</p></{tag}>"));
+                let _ = write!(out, "</p></{tag}>");
             }
             out.push_str("</tr>");
         }
@@ -438,10 +437,11 @@ impl<'a> Generator<'a> {
             out.push_str(r#"<ac:structured-macro ac:name="expand" ac:schema-version="1">"#);
             let title = dom::unescape(&title);
             if !title.trim().is_empty() && title.trim() != "Details" {
-                out.push_str(&format!(
+                let _ = write!(
+                    out,
                     r#"<ac:parameter ac:name="title">{}</ac:parameter>"#,
                     dom::escape_text(title.trim())
-                ));
+                );
             }
             out.push_str("<ac:rich-text-body>");
             out.push_str(&generate_at(
@@ -625,8 +625,6 @@ impl<'a> Generator<'a> {
                 *self.open_marks.borrow_mut() = saved;
                 out.push_str(&self.image(&l.url, &alt, &l.title));
             }
-            NodeValue::Escaped => self.inlines(node, out)?,
-            NodeValue::Paragraph => self.inlines(node, out)?,
             _ => self.inlines(node, out)?,
         }
         Ok(())
@@ -754,7 +752,7 @@ impl<'a> Generator<'a> {
             format!(r#" ac:alt="{}""#, dom::escape_attr(&strip_tags(alt)))
         };
         if !title.trim().is_empty() {
-            alt_attr.push_str(&format!(r#" ac:title="{}""#, dom::escape_attr(title)));
+            let _ = write!(alt_attr, r#" ac:title="{}""#, dom::escape_attr(title));
         }
         match self
             .attachment_filename(&url)
@@ -829,6 +827,7 @@ struct Regenerated {
 }
 
 /// [`patch`], also saying which stretches of the body it regenerated.
+#[expect(clippy::too_many_lines, reason = "one arm per kind of change")]
 fn patch_recording(
     base_storage: &str,
     base_map: &BlockMap,
@@ -860,7 +859,7 @@ fn patch_recording(
     let mut out = String::with_capacity(base_storage.len());
     out.push_str(prefix);
 
-    let ops = capture_diff_slices(Algorithm::RawMyers, &base_hashes, &new_hashes);
+    let changes = capture_diff_slices(Algorithm::RawMyers, &base_hashes, &new_hashes);
     let base_of = |old_index: usize, old_len: usize| -> &str {
         match (
             base_map.blocks.get(old_index),
@@ -874,7 +873,7 @@ fn patch_recording(
     };
     let mut deleted: Option<(usize, usize)> = None;
     let mut regenerated: Vec<Regenerated> = Vec::new();
-    for op in ops {
+    for op in changes {
         let start = out.len();
         let new_line = match op {
             DiffOp::Replace { new_index, .. } | DiffOp::Insert { new_index, .. } => {
@@ -933,22 +932,18 @@ fn patch_recording(
                         )
                     })
                     .flatten();
-                match inside {
-                    Some(patched) => {
-                        out.push_str(&patched);
-                        let (_, end) = base_map.blocks[old_index].storage_span;
-                        let gap_end = base_map
-                            .blocks
-                            .get(old_index + 1)
-                            .map(|b| b.storage_span.0)
-                            .unwrap_or(base_storage.len());
-                        out.push_str(&base_storage[end..gap_end.max(end)]);
-                    }
-                    None => {
-                        self_generate(&new_texts, &new_ranges, new_index, new_len, opts, &mut out)?;
-                        for i in old_index..old_index + old_len {
-                            out.push_str(structural_gap(base_storage, base_map, i));
-                        }
+                if let Some(patched) = inside {
+                    out.push_str(&patched);
+                    let (_, end) = base_map.blocks[old_index].storage_span;
+                    let gap_end = base_map
+                        .blocks
+                        .get(old_index + 1)
+                        .map_or(base_storage.len(), |b| b.storage_span.0);
+                    out.push_str(&base_storage[end..gap_end.max(end)]);
+                } else {
+                    self_generate(&new_texts, &new_ranges, new_index, new_len, opts, &mut out)?;
+                    for i in old_index..old_index + old_len {
+                        out.push_str(structural_gap(base_storage, base_map, i));
                     }
                 }
             }
@@ -988,6 +983,10 @@ pub struct Loss {
 /// with what each one's base storage holds that the regenerated block will
 /// not: what `push --dry-run` warns of. Blocks copied verbatim lose nothing,
 /// and a block whose base has nothing lossy is not listed.
+///
+/// # Errors
+///
+/// Returns an error when the base is not well-formed.
 pub fn patch_losses(
     base_storage: &str,
     base_map: &BlockMap,
@@ -1141,9 +1140,8 @@ fn storage_units(storage: &str) -> Option<(String, Vec<(usize, usize)>)> {
     for child in &container.children {
         match child.as_element() {
             Some(el) if el.local() == unit => spans.push(el.span),
-            Some(_) => return None,
             None if child.is_blank() => {}
-            None => return None,
+            _ => return None,
         }
     }
     Some((top.name.clone(), spans))
@@ -1228,13 +1226,13 @@ fn patch_inside(
                         out.push_str(unit);
                         continue;
                     }
-                    let (base_row, own) = if j < old_len {
+                    let (template, own) = if j < old_len {
                         (base_rows[old_index + j], true)
                     } else {
                         (base_rows[old_index.max(1).min(base_rows.len() - 1)], false)
                     };
-                    let number = numbering.map(|offset| (new_index + j) as i64 + offset);
-                    out.push_str(&row_like(unit, base_row, own, number));
+                    let number = numbering.map(|offset| signed(new_index + j) + offset);
+                    out.push_str(&row_like(unit, template, own, number));
                 }
             }
         }
@@ -1268,6 +1266,10 @@ fn task_like(generated: &str, base_task: &str) -> String {
     format!("<ac:task>{ids}{after_open}")
 }
 
+fn signed(index: usize) -> i64 {
+    i64::try_from(index).unwrap_or(i64::MAX)
+}
+
 /// For a table with numbered rows, what to add to a row's index to get its
 /// number: the first numbered row's number less its index. `None` for a table
 /// without them.
@@ -1279,7 +1281,7 @@ fn row_numbering(rows: &[&str]) -> Option<i64> {
             .numbering
             .then(|| first.text.trim().parse::<i64>().ok())
             .flatten()?;
-        Some(number - index as i64)
+        Some(number - signed(index))
     })
 }
 
@@ -1333,14 +1335,17 @@ fn row_like(generated: &str, base_row: &str, own: bool, number: Option<i64>) -> 
     out.push_str(&generated[..first.span.0]);
     match (base_numbering, number) {
         (Some(cell), _) if own => out.push_str(&base_row[cell.span.0..cell.span.1]),
-        (Some(cell), Some(n)) => out.push_str(&format!(
-            r#"<{tag} class="numberingColumn">{n}</{tag}>"#,
-            tag = if cell.tag == "th" && n > 0 {
-                "td"
-            } else {
-                cell.tag.as_str()
-            }
-        )),
+        (Some(cell), Some(n)) => {
+            let _ = write!(
+                out,
+                r#"<{tag} class="numberingColumn">{n}</{tag}>"#,
+                tag = if cell.tag == "th" && n > 0 {
+                    "td"
+                } else {
+                    cell.tag.as_str()
+                }
+            );
+        }
         _ => {}
     }
     let mut cursor = first.span.0;
@@ -1360,7 +1365,7 @@ fn row_like(generated: &str, base_row: &str, own: bool, number: Option<i64>) -> 
             let mut retagged = format!("<{want}{}", &raw[open.len()..]);
             if retagged.ends_with(&close) {
                 retagged.truncate(retagged.len() - close.len());
-                retagged.push_str(&format!("</{want}>"));
+                let _ = write!(retagged, "</{want}>");
             }
             out.push_str(&retagged);
         }
@@ -1435,12 +1440,6 @@ fn restore_container_level(base: &str, generated: &str) -> String {
 /// appearance the base gave a link to X — in order, once each. A link whose
 /// address changed is a new, plain link.
 fn restore_cards(base: &str, generated: &str) -> String {
-    if !base.contains("data-card-appearance") {
-        return generated.to_string();
-    }
-    let Ok(nodes) = dom::parse_fragment(base) else {
-        return generated.to_string();
-    };
     fn collect(nodes: &[dom::Node], found: &mut Vec<(String, String)>) {
         for node in nodes {
             let dom::Node::Element(el) = node else {
@@ -1455,6 +1454,13 @@ fn restore_cards(base: &str, generated: &str) -> String {
             collect(&el.children, found);
         }
     }
+
+    if !base.contains("data-card-appearance") {
+        return generated.to_string();
+    }
+    let Ok(nodes) = dom::parse_fragment(base) else {
+        return generated.to_string();
+    };
     let mut found = Vec::new();
     collect(&nodes, &mut found);
     let mut used = vec![false; found.len()];
@@ -1475,10 +1481,11 @@ fn restore_cards(base: &str, generated: &str) -> String {
         });
         out.push_str(tag);
         if let Some(card) = card {
-            out.push_str(&format!(
+            let _ = write!(
+                out,
                 r#" data-card-appearance="{}""#,
                 dom::escape_attr(&card)
-            ));
+            );
         }
         rest = &rest[tag_end..];
     }
@@ -1496,12 +1503,6 @@ fn restore_cards(base: &str, generated: &str) -> String {
 /// each; an emoji typed in stays a character, and one deleted is gone. Text
 /// in tags, CDATA and code is left alone.
 fn restore_emoticons(base: &str, generated: &str) -> String {
-    if !base.contains("emoticon") {
-        return generated.to_string();
-    }
-    let Ok(nodes) = dom::parse_fragment(base) else {
-        return generated.to_string();
-    };
     fn collect(nodes: &[dom::Node], base: &str, found: &mut Vec<(String, String)>) {
         for node in nodes {
             let dom::Node::Element(el) = node else {
@@ -1515,6 +1516,13 @@ fn restore_emoticons(base: &str, generated: &str) -> String {
             collect(&el.children, base, found);
         }
     }
+
+    if !base.contains("emoticon") {
+        return generated.to_string();
+    }
+    let Ok(nodes) = dom::parse_fragment(base) else {
+        return generated.to_string();
+    };
     let mut found = Vec::new();
     collect(&nodes, base, &mut found);
     if found.is_empty() {
@@ -1553,16 +1561,13 @@ fn restore_emoticons(base: &str, generated: &str) -> String {
         let hit = (code == 0)
             .then(|| (0..found.len()).find(|&i| !used[i] && rest.starts_with(found[i].0.as_str())))
             .flatten();
-        match hit {
-            Some(i) => {
-                used[i] = true;
-                out.push_str(&found[i].1);
-                rest = &rest[found[i].0.len()..];
-            }
-            None => {
-                out.push(ch);
-                rest = &rest[ch.len_utf8()..];
-            }
+        if let Some(i) = hit {
+            used[i] = true;
+            out.push_str(&found[i].1);
+            rest = &rest[found[i].0.len()..];
+        } else {
+            out.push(ch);
+            rest = &rest[ch.len_utf8()..];
         }
     }
     out
@@ -1576,8 +1581,7 @@ fn structural_gap<'s>(storage: &'s str, map: &BlockMap, index: usize) -> &'s str
     let gap_end = map
         .blocks
         .get(index + 1)
-        .map(|b| b.storage_span.0)
-        .unwrap_or(storage.len());
+        .map_or(storage.len(), |b| b.storage_span.0);
     let gap = &storage[end..gap_end.max(end)];
     if gap.contains('<') {
         gap
@@ -1593,8 +1597,7 @@ fn verbatim_with_gap<'s>(storage: &'s str, map: &BlockMap, index: usize) -> &'s 
     let gap_end = map
         .blocks
         .get(index + 1)
-        .map(|b| b.storage_span.0)
-        .unwrap_or(storage.len());
+        .map_or(storage.len(), |b| b.storage_span.0);
     &storage[start..gap_end.max(end)]
 }
 
@@ -1738,7 +1741,7 @@ fn depth_of<'a>(node: &'a AstNode<'a>) -> usize {
     deepest
 }
 
-/// One piece of inline HTML, as CommonMark split it out of the text.
+/// One piece of inline HTML, as `CommonMark` split it out of the text.
 #[derive(Debug, PartialEq)]
 enum HtmlTag {
     Open(String),
@@ -1765,7 +1768,7 @@ fn html_tag(html: &str) -> HtmlTag {
 }
 
 /// Which of these siblings are inline HTML tags that open or close nothing
-/// among them. Prose like `Vec<T>` or `a <b` reads to CommonMark as a tag;
+/// among them. Prose like `Vec<T>` or `a <b` reads to `CommonMark` as a tag;
 /// sent up as one, it is an element that never closes and the whole body is
 /// refused. Those go up as the text they were written as. Balanced tags —
 /// `<u>…</u>`, `<sub>…</sub>` — and void ones pass through as markup.
@@ -1822,7 +1825,7 @@ mod tests {
         let opts = ConvertOptions::default();
         let storage = "<p></p><p> </p>";
         let c = crate::storage_to_markdown(storage, &opts).unwrap();
-        assert!(c.block_map.is_empty());
+        assert!(c.block_map.is_empty(), "{:?}", c.block_map);
         assert_eq!(
             patch(storage, &c.block_map, &c.markdown, &c.markdown, &opts).unwrap(),
             storage
@@ -1832,7 +1835,7 @@ mod tests {
         assert!(added.contains("Фраза 1."), "{added}");
     }
 
-    /// A line CommonMark takes for an HTML block but that is no markup — a
+    /// A line `CommonMark` takes for an HTML block but that is no markup — a
     /// stray closing tag alone on a line — is read as the Markdown it is:
     /// the tag as text, and what follows it still converted.
     #[test]
@@ -1878,7 +1881,7 @@ mod tests {
         assert_eq!(gen("x<sub>1</sub>\n"), "<p>x<sub>1</sub></p>");
     }
 
-    /// Prose that CommonMark reads as a tag must not reach storage as one: an
+    /// Prose that `CommonMark` reads as a tag must not reach storage as one: an
     /// element that never closes makes Confluence refuse the whole body.
     #[test]
     fn unclosed_inline_html_goes_up_as_text() {
@@ -2209,7 +2212,7 @@ mod numbered_rows_tests {
                      <tr><td><p>c</p></td><td><p>d</p></td></tr></tbody></table>";
         let (_, out) = edit(plain, "| a ", "| A ");
         assert!(!out.contains("<th"), "{out}");
-        assert!(out.contains("A"), "{out}");
+        assert!(out.contains('A'), "{out}");
 
         let row_headers = r#"<table data-number-column="true"><tbody><tr><td class="numberingColumn">1</td><th><p>Name</p></th><td><p>Carol</p></td></tr><tr><td class="numberingColumn">2</td><th><p>Team</p></th><td><p>Docs</p></td></tr></tbody></table>"#;
         let (_, out) = edit(row_headers, "Carol", "Dana");

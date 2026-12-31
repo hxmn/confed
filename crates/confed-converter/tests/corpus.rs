@@ -5,11 +5,16 @@ use std::path::{Path, PathBuf};
 
 use confed_converter::{BlockEntry, ConvertOptions, PageLinks, PageTarget, UserIdAttr};
 
+/// One page of the corpus.
 pub struct Fixture {
+    /// The file name without its extension.
     pub name: String,
+    /// The page, in storage format.
     pub storage: String,
 }
 
+/// The directory the corpus is in.
+#[must_use]
 pub fn dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures")
 }
@@ -36,6 +41,7 @@ pub fn load() -> Vec<Fixture> {
 
 /// The options the tests convert with: a sidecar directory, one known page link
 /// and a site URL, so every link path in the mapping table is exercised.
+#[must_use]
 pub fn options() -> ConvertOptions {
     let mut page_links = PageLinks::default();
     page_links
@@ -70,14 +76,15 @@ pub fn options() -> ConvertOptions {
         base_url: "https://wiki.example.test".to_string(),
         space_key: "TEAM".to_string(),
         users,
-        inline_marks: Default::default(),
-        page_titles: Default::default(),
+        inline_marks: HashMap::default(),
+        page_titles: HashMap::default(),
     }
 }
 
 /// The Markdown of one block: its lines from `md_span`, as the block map
 /// counts them.
-#[allow(dead_code)]
+#[expect(dead_code, reason = "each test file includes this one and needs a part of it")]
+#[must_use]
 pub fn block_text(markdown: &str, block: &BlockEntry) -> String {
     let (start, end) = block.md_span;
     markdown

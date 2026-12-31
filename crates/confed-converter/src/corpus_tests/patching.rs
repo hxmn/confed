@@ -30,18 +30,15 @@ fn perturb(c: &Converted, perturbed: &[usize]) -> String {
     for (i, b) in c.block_map.blocks.iter().enumerate() {
         let text = slice_lines(&c.markdown, b.md_span.0, b.md_span.1);
         if perturbed.contains(&i) {
-            match text.find('\n') {
-                Some(nl) => {
-                    out.push_str(&text[..nl]);
-                    out.push(' ');
-                    out.push_str(MARK);
-                    out.push_str(&text[nl..]);
-                }
-                None => {
-                    out.push_str(&text);
-                    out.push(' ');
-                    out.push_str(MARK);
-                }
+            if let Some(nl) = text.find('\n') {
+                out.push_str(&text[..nl]);
+                out.push(' ');
+                out.push_str(MARK);
+                out.push_str(&text[nl..]);
+            } else {
+                out.push_str(&text);
+                out.push(' ');
+                out.push_str(MARK);
             }
         } else {
             out.push_str(&text);
@@ -132,8 +129,8 @@ fn editing_a_random_subset_leaves_the_rest_untouched() {
     let mut seed = 0x2545_F491_4F6C_DD1Du64;
     let mut next = move || {
         seed = seed
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
         seed >> 33
     };
     for f in corpus::load() {

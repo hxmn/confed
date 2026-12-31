@@ -115,6 +115,10 @@ fn engine_for(
     .with_progress(ctx.progress_for(Some(key))))
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one step after another, sharing the report"
+)]
 pub async fn run(
     ctx: &mut Context,
     args: &InstanceMvArgs,
@@ -245,7 +249,9 @@ pub async fn run(
 
     let mut locks = lock_all(&spaces, &[src_ref.key.clone(), dst_ref.key.clone()])?;
     if args.push_first {
-        let ws = spaces.get_mut(&src_ref.key).expect("opened");
+        let ws = spaces
+            .get_mut(&src_ref.key)
+            .expect("every space of the move is open");
         let roots = match &children_of {
             Some((_, parent)) => children(ws, parent)?,
             None => root_ids.clone(),
@@ -292,7 +298,9 @@ pub async fn run(
         }
     }
     for key in [&src_ref.key, &dst_ref.key] {
-        let ws = spaces.get_mut(key).expect("opened");
+        let ws = spaces
+            .get_mut(key)
+            .expect("every space of the move is open");
         engine_for(ctx, &client, ws, concurrency)?
             .fetch(ws, &FetchOptions::default())
             .await?;
@@ -309,7 +317,9 @@ pub async fn run(
 
     let mut pulled = Vec::new();
     {
-        let ws = spaces.get_mut(&src_ref.key).expect("opened");
+        let ws = spaces
+            .get_mut(&src_ref.key)
+            .expect("every space of the move is open");
         let wanted = with_subtrees(ws, &root_ids)?;
         pulled.extend(pull_missing(ctx, &client, ws, wanted, concurrency).await?);
     }
@@ -338,7 +348,9 @@ pub async fn run(
                 named_there.push(page_id);
             }
         }
-        let ws = spaces.get_mut(&dst_ref.key).expect("opened");
+        let ws = spaces
+            .get_mut(&dst_ref.key)
+            .expect("every space of the move is open");
         let wanted = with_ancestors(ws, &named_there)?;
         pulled.extend(pull_missing(ctx, &client, ws, wanted, concurrency).await?);
     }
@@ -662,12 +674,12 @@ async fn placement(
     ctx: &Context,
     instance: &Instance,
     client: &Arc<dyn ConfluenceClient>,
-    dst: &Workspace,
+    workspace: &Workspace,
     dest: &Found,
     args: &InstanceMvArgs,
 ) -> Result<(MovePosition, String, Option<String>)> {
     let parent_of = |id: &str| -> Result<Option<String>> {
-        Ok(dst.state().get_remote(id)?.and_then(|r| r.parent_id))
+        Ok(workspace.state().get_remote(id)?.and_then(|r| r.parent_id))
     };
     for (sibling, position) in [
         (&args.before, MovePosition::Before),
@@ -691,12 +703,12 @@ async fn placement(
             ..
         } => Some(parent.clone()),
         Found::SpaceTop { .. } | Found::NewPath { parent: None, .. } => {
-            let key = dst.space_key()?;
+            let key = workspace.space_key()?;
             let home = client.get_space(&key).await?.homepage_id.map(|h| h.0);
             match (home, args.root) {
                 (Some(home), false) => Some(home),
                 (home, _) => {
-                    let roots: Vec<_> = dst
+                    let roots: Vec<_> = workspace
                         .state()
                         .all_remote()?
                         .into_iter()
@@ -716,10 +728,10 @@ async fn placement(
         }
         Found::LocalOnly { .. } => unreachable!("refused before"),
     };
-    let parent = parent.expect("set above");
+    let parent = parent.expect("every arm but the refused ones sets a parent");
 
     if let Some(index) = args.position {
-        let mut siblings: Vec<_> = dst
+        let mut siblings: Vec<_> = workspace
             .state()
             .all_remote()?
             .into_iter()
@@ -739,6 +751,7 @@ async fn placement(
 
 /// A file that was never pushed is just a file: it moves like one, into the
 /// destination's tree, and the next push there creates it.
+#[expect(clippy::too_many_lines, reason = "one step after another")]
 fn move_local_file(
     ctx: &Context,
     instance: &Instance,
@@ -749,11 +762,11 @@ fn move_local_file(
 ) -> Result<Output> {
     let src = instance.open_workspace(member)?;
     let dest_member = dest.member().clone();
-    let dst = instance.open_workspace(&dest_member)?;
+    let workspace = instance.open_workspace(&dest_member)?;
     let name = path.rsplit('/').next().unwrap_or(path).to_string();
     let target = match dest {
         Found::Page { page_id, .. } => {
-            let parent = dst.state().get_page(page_id)?.ok_or_else(|| {
+            let parent = workspace.state().get_page(page_id)?.ok_or_else(|| {
                 ConfedError::NotFound(format!(
                     "page {page_id} is not tracked in {}",
                     dest_member.dir
@@ -772,14 +785,14 @@ fn move_local_file(
     let _locks = {
         let mut both = [
             (member.space_key.clone(), &src),
-            (dest_member.space_key.clone(), &dst),
+            (dest_member.space_key.clone(), &workspace),
         ];
         both.sort_by(|a, b| a.0.cmp(&b.0));
         both.iter()
             .map(|(_, ws)| ws.lock())
             .collect::<Result<Vec<_>>>()?
     };
-    if dst.absolute(&target).exists() {
+    if workspace.absolute(&target).exists() {
         return Err(ConfedError::state(format!(
             "{}:{target} already exists",
             dest_member.space_key
@@ -829,7 +842,7 @@ fn move_local_file(
         if !from_abs.exists() {
             continue;
         }
-        let to_abs = dst.absolute(&to);
+        let to_abs = workspace.absolute(&to);
         if let Some(parent) = to_abs.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|e| ConfedError::io(format!("creating {}", parent.display()), e))?;
@@ -837,11 +850,11 @@ fn move_local_file(
         std::fs::rename(&from_abs, &to_abs)
             .map_err(|e| ConfedError::io(format!("moving {from}"), e))?;
     }
-    let text = std::fs::read_to_string(dst.absolute(&target))
+    let text = std::fs::read_to_string(workspace.absolute(&target))
         .map_err(|e| ConfedError::io(format!("reading {target}"), e))?;
     let mut file = confed_core::frontmatter::parse(&text, &target)?;
     if file.frontmatter.parent_id.take().is_some() {
-        confed_core::sync::write_atomic(&dst.absolute(&target), &file.render()?)?;
+        confed_core::sync::write_atomic(&workspace.absolute(&target), &file.render()?)?;
     }
     if let Some(dir) = Path::new(path).parent() {
         confed_core::sync::prune_empty_dirs(src.root(), &src.root().join(dir));
@@ -859,6 +872,10 @@ fn move_local_file(
 const LISTED_PAGES: usize = 30;
 
 /// The plan, or what the move did: before and after, as trees.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one section of the report after another"
+)]
 fn describe(ctx: &Context, plan: &MovePlan, journal_id: Option<&str>, dry_run: bool) -> Output {
     let style = &ctx.style;
     let mut human = String::new();
@@ -889,8 +906,7 @@ fn describe(ctx: &Context, plan: &MovePlan, journal_id: Option<&str>, dry_run: b
         plan.moved
             .iter()
             .find(|m| m.page_id == page.page_id)
-            .map(|m| m.to.path.clone())
-            .unwrap_or_else(|| page.to_path.clone())
+            .map_or_else(|| page.to_path.clone(), |m| m.to.path.clone())
     };
     if plan.pages.len() > LISTED_PAGES && ctx.global.verbose == 0 {
         for root in &roots {
@@ -1052,7 +1068,7 @@ fn describe(ctx: &Context, plan: &MovePlan, journal_id: Option<&str>, dry_run: b
         .iter()
         .map(|r| json!({ "page_id": r.page_id, "space": r.space, "count": r.count, "version": r.version }))
         .collect();
-    let renamed: Vec<_> = renames
+    let retitled: Vec<_> = renames
         .iter()
         .map(|(page, to)| {
             json!({
@@ -1083,7 +1099,7 @@ fn describe(ctx: &Context, plan: &MovePlan, journal_id: Option<&str>, dry_run: b
                 "blocking": plan.blocking.len(),
             },
             "pages": plan.pages,
-            "renamed": renamed,
+            "renamed": retitled,
             "blocking": plan.blocking,
             "links": plan.links,
             "moved": moved,

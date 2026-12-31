@@ -1,4 +1,5 @@
 use super::*;
+use crate::worktree::FieldChanges;
 
 #[test]
 fn scope_patterns_select_paths_and_subtrees() {
@@ -40,9 +41,9 @@ fn a_scope_argument_that_selects_nothing_is_named() {
     ];
     let scope: Vec<String> = ["Team Handbook", "1002", "nosuch.md"]
         .iter()
-        .map(|s| s.to_string())
+        .map(std::string::ToString::to_string)
         .collect();
-    assert_eq!(unmatched_scope(&scope, pages), ["nosuch.md"]);
+    assert_eq!(unmatched_scope(&scope, &pages), ["nosuch.md"]);
     assert_eq!(
         no_page_matches(&["nosuch.md"]).exit_code(),
         crate::error::ExitCode::NotFound
@@ -58,10 +59,10 @@ fn atomic_writes_leave_no_temp_file_behind() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "hello\n");
     let leftovers: Vec<_> = std::fs::read_dir(path.parent().unwrap())
         .unwrap()
-        .filter_map(|e| e.ok())
+        .filter_map(std::result::Result::ok)
         .filter(|e| e.file_name().to_string_lossy().contains("confed-tmp"))
         .collect();
-    assert!(leftovers.is_empty());
+    assert!(leftovers.is_empty(), "{leftovers:?}");
 }
 
 #[test]
@@ -91,7 +92,7 @@ fn a_remote_deletion_with_local_edits_is_blocked_unless_forced() {
         remote_version: Some(3),
         local_dirty: true,
         remote_ahead: false,
-        field_changes: Default::default(),
+        field_changes: FieldChanges::default(),
         moved_from: None,
         tampering: vec![],
         comment_drafts: 0,
@@ -140,7 +141,7 @@ fn diverged_pages_merge_by_default_and_block_with_no_merge() {
         remote_version: Some(9),
         local_dirty: true,
         remote_ahead: true,
-        field_changes: Default::default(),
+        field_changes: FieldChanges::default(),
         moved_from: None,
         tampering: vec![],
         comment_drafts: 0,
@@ -205,7 +206,7 @@ fn a_locally_modified_page_is_left_alone_by_pull() {
         remote_version: Some(7),
         local_dirty: true,
         remote_ahead: false,
-        field_changes: Default::default(),
+        field_changes: FieldChanges::default(),
         moved_from: None,
         tampering: vec![],
         comment_drafts: 0,

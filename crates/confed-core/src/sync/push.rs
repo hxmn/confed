@@ -1,7 +1,15 @@
 //! Sending local changes: plan what differs from the base, apply it page by
 //! page, and advance the base to what the server confirmed.
 
-use super::*;
+use super::{
+    attachments, comments, comparable_markdown, deleted_page_message, draft_span, hash_str, marks,
+    no_page_matches, now, page_convert_options, path_matches, paths, pending_comment_work,
+    render_key, unmatched_scope, validate_drafts, worktree, write_atomic, write_attachment_refs,
+    AttachmentRecord, BlockMap, Blocked, BlockedPage, BodyFormat, ConfedError, ConvertOptions,
+    Extra, FailedPage, HashMap, Managed, MarkId, MarkdownFile, NewPage, Page, PageChange, PageId,
+    PageRecord, PageState, PageUpdate, ParentRef, PlacedMark, RemotePage, Result, Serialize,
+    SyncEngine, SyncState, Workspace,
+};
 
 /// Prefix of the `meta` key that records a page create in flight, by path.
 pub(super) const PENDING_CREATE: &str = "pending_create:";
@@ -55,9 +63,13 @@ fn is_the_lost_create(page: &Page, sent: &SentCreate, me: Option<&str>) -> bool 
     summary.version == 1 && made_after && me.is_some() && summary.author.as_deref() == me
 }
 
+/// What a push should send.
 #[derive(Clone, Debug, Default)]
+#[expect(clippy::struct_excessive_bools, reason = "each is one flag of `push`")]
 pub struct PushOptions {
+    /// The files or folders to push; empty for the whole workspace.
     pub scope: Vec<String>,
+    /// Report what would be sent, and send nothing.
     pub dry_run: bool,
     /// Deletions are skipped unless this is set: an accidental `rm -rf` must not
     /// silently delete a Confluence subtree.
@@ -65,8 +77,11 @@ pub struct PushOptions {
     /// Allow attachment deletions without allowing page deletions, so
     /// `confed attach --rm --push` cannot take the page down with the file.
     pub allow_attachment_delete: bool,
+    /// The version comment.
     pub message: Option<String>,
+    /// Send attachments too.
     pub with_attachments: bool,
+    /// Send comments too.
     pub with_comments: bool,
     /// Only comment work — no page bodies, no attachments — and, with a
     /// scope, only for those pages. What the `comment … --push` shortcuts use.
@@ -98,46 +113,64 @@ impl PushOptions {
     }
 }
 
+/// One page a push would send.
 #[derive(Clone, Debug, Serialize)]
 pub struct PushOp {
+    /// The page's id, or `None` for one to create.
     pub page_id: Option<String>,
+    /// The file, relative to the workspace.
     pub path: String,
+    /// The page's title.
     pub title: String,
+    /// What would be done to it.
     pub kind: PushKind,
     /// Which aspects change: any of `body`, `title`, `labels`, `parent`.
     pub ops: Vec<String>,
+    /// The version the file is based on.
     pub base_version: Option<u32>,
+    /// The version on the server, as of the last fetch.
     pub remote_version: Option<u32>,
 }
 
+/// What a push does to a page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PushKind {
+    /// Create it.
     Create,
+    /// Save a new version of it.
     Update,
+    /// Move it to the trash.
     Delete,
 }
 
 /// One attachment change a push would make.
 #[derive(Clone, Debug, Serialize)]
 pub struct AttachmentOp {
+    /// The page the file belongs to.
     pub page_id: String,
     /// Path of the page that owns it.
     pub path: String,
     /// Workspace-relative path of the file (`Team Handbook/.Onboarding/plan.pdf`),
     /// as push reports it.
     pub file: String,
+    /// The file name.
     pub filename: String,
     /// The server's id, for everything but a first upload.
     pub attachment_id: Option<String>,
+    /// What would be done to it.
     pub kind: AttachmentOpKind,
 }
 
+/// What a push does to an attachment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AttachmentOpKind {
+    /// Attach a new file.
     Upload,
+    /// Send a new version of an attached file.
     Reupload,
+    /// Delete it.
     Delete,
 }
 
@@ -163,11 +196,16 @@ impl std::fmt::Display for AttachmentOp {
     }
 }
 
+/// What a push would do.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct PushPlan {
+    /// The pages to send, in order.
     pub ops: Vec<PushOp>,
+    /// The pages held back, and why.
     pub skipped: Vec<BlockedPage>,
+    /// The attachments to send or delete.
     pub attachment_ops: Vec<AttachmentOp>,
+    /// The comment work, one line each.
     pub comment_ops: Vec<String>,
     /// Comment work that cannot be sent: its page is gone from the server, as
     /// of the last fetch. The push would report the same under `failed`.
@@ -175,21 +213,29 @@ pub struct PushPlan {
 }
 
 impl PushPlan {
+    /// Whether there is nothing to send.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.ops.is_empty() && self.attachment_ops.is_empty() && self.comment_ops.is_empty()
     }
 }
 
+/// What a push did, or in a dry run would do.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct PushOutcome {
     /// Stopped by Ctrl-C: what is listed was done, and the rest is left for
     /// the next run. Only in the JSON when true.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub interrupted: bool,
+    /// The pages that got a new version.
     pub pushed: Vec<PageChange>,
+    /// The pages that were created.
     pub created: Vec<PageChange>,
+    /// The pages that were deleted.
     pub deleted: Vec<PageChange>,
+    /// The attachments that were sent, by file name.
     pub attachments_uploaded: Vec<String>,
+    /// The attachments that were deleted, by file name.
     pub attachments_deleted: Vec<String>,
     /// New top-level comments, page and inline.
     pub comments_added: Vec<String>,
@@ -207,12 +253,15 @@ pub struct PushOutcome {
     /// `replies_added` and `comments_resolved`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub comments_pending: Vec<String>,
+    /// The pages held back, and why.
     pub skipped: Vec<BlockedPage>,
     /// The pages among `skipped` whose `parent_id` names a page in another
     /// space: a move between spaces, which only `confed instance mv` makes.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cross_space: Vec<BlockedPage>,
+    /// The pages the server refused.
     pub failed: Vec<FailedPage>,
+    /// Whether this is only what would be done.
     pub dry_run: bool,
     /// What the caller should know, such as a page whose body went up — or
     /// would — regenerated whole rather than patched block by block.
@@ -231,15 +280,18 @@ pub struct PushOutcome {
 /// One regenerated block, and what it will lose.
 #[derive(Clone, Debug, Serialize)]
 pub struct BlockLoss {
+    /// The page's file, relative to the workspace.
     pub path: String,
     /// 1-based line of the block in the page's file.
     pub line: usize,
+    /// What is lost, one entry per construct.
     pub what: Vec<String>,
 }
 
 /// What a push did — or, in a dry run, would do — to one page.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct PageReport {
+    /// The page's file, relative to the workspace.
     pub path: String,
     /// Absent for a page a dry run would create.
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -247,8 +299,11 @@ pub struct PageReport {
     /// `create`, `body`, `title`, `labels`, `parent`, `delete`; empty when only
     /// its files or comments changed.
     pub ops: Vec<String>,
+    /// The version before, or `None` for a new page.
     pub from_version: Option<u32>,
+    /// The version after, or `None` when there is none yet.
     pub to_version: Option<u32>,
+    /// What was done to its files.
     #[serde(skip_serializing_if = "AttachmentReport::is_empty")]
     pub attachments: AttachmentReport,
     /// Why the page, or one of its files, was held back.
@@ -262,7 +317,9 @@ pub struct PageReport {
 /// A page's files in a push, by file name.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct AttachmentReport {
+    /// The files that were sent, by name.
     pub uploaded: Vec<String>,
+    /// The files that were deleted, by name.
     pub deleted: Vec<String>,
 }
 
@@ -275,7 +332,6 @@ impl AttachmentReport {
 impl PushOutcome {
     /// Gather the lists into [`Self::pages`]: one entry per page they name.
     fn by_page(mut self) -> Self {
-        let mut pages: Vec<PageReport> = Vec::new();
         fn entry<'a>(
             pages: &'a mut Vec<PageReport>,
             path: &str,
@@ -294,6 +350,8 @@ impl PushOutcome {
             });
             &mut pages[at]
         }
+
+        let mut pages: Vec<PageReport> = Vec::new();
         for (change, create) in self
             .created
             .iter()
@@ -334,10 +392,8 @@ impl PushOutcome {
             }
         }
         for blocked in &self.skipped {
-            let path = owner(&blocked.path)
-                .map(|(p, _)| p)
-                .unwrap_or_else(|| blocked.path.clone());
-            let path = if blocked.path.ends_with(".md") {
+            let path = owner(&blocked.path).map_or_else(|| blocked.path.clone(), |(p, _)| p);
+            let path = if paths::is_markdown(&blocked.path) {
                 blocked.path.clone()
             } else {
                 path
@@ -365,10 +421,13 @@ impl PushOutcome {
 /// The storage a push would send for one page body or comment.
 #[derive(Clone, Debug, Serialize)]
 pub struct StoragePreview {
+    /// The page's id.
     pub page_id: String,
+    /// The page's file, relative to the workspace.
     pub path: String,
     /// `page`, `comment`, `inline comment on "…"` or `reply to <id>`.
     pub what: String,
+    /// What would be sent, in storage format.
     pub storage: String,
 }
 
@@ -420,7 +479,7 @@ fn raw_md_links(storage: &str) -> Vec<String> {
             .replace("&gt;", ">")
             .replace("&amp;", "&");
         let target = href.split('#').next().unwrap_or_default();
-        if !href.contains("://") && !href.starts_with("mailto:") && target.ends_with(".md") {
+        if !href.contains("://") && !href.starts_with("mailto:") && paths::is_markdown(target) {
             out.push(href);
         }
         rest = &tail[end..];
@@ -433,8 +492,7 @@ fn md_target_exists(ws: &Workspace, page_path: &str, link: &str) -> bool {
     let target = link.split('#').next().unwrap_or_default();
     let target = percent_encoding::percent_decode_str(target)
         .decode_utf8()
-        .map(|t| t.into_owned())
-        .unwrap_or_else(|_| target.to_string());
+        .map_or_else(|_| target.to_string(), std::borrow::Cow::into_owned);
     let dir = page_path.rsplit_once('/').map_or("", |(d, _)| d);
     let joined = if dir.is_empty() {
         target
@@ -490,6 +548,11 @@ fn refuse_labels_with_spaces(ws: &Workspace, plan: &PushPlan) -> Result<()> {
 
 impl SyncEngine {
     /// Work out what `push` would do, without touching the server.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the workspace cannot be read, or the scope names no page.
+    #[expect(clippy::too_many_lines, reason = "one arm per page state")]
     pub fn plan_push(&self, ws: &Workspace, opts: &PushOptions) -> Result<PushPlan> {
         let (files, _) = worktree::read_working_files(ws)?;
         let base = ws.state().all_pages()?;
@@ -500,7 +563,7 @@ impl SyncEngine {
 
         let unmatched = unmatched_scope(
             &opts.scope,
-            statuses
+            &statuses
                 .iter()
                 .map(|s| (s.page_id.as_deref().unwrap_or_default(), s.path.as_str())),
         );
@@ -610,7 +673,7 @@ impl SyncEngine {
                     }
                 }
                 _ => {
-                    let mut ops = Vec::new();
+                    let mut changes = Vec::new();
                     // Cloud's page update wants a body, a label change does not (SPEC-0001#s63)
                     let metadata_only = status.field_changes.labels
                         && !status.field_changes.title
@@ -621,18 +684,18 @@ impl SyncEngine {
                             matches!((base, file), (Some(b), Some(f)) if f.file.body_matches(b))
                         });
                     if status.local_dirty && !metadata_only {
-                        ops.push("body".to_string());
+                        changes.push("body".to_string());
                     }
                     if status.field_changes.title {
-                        ops.push("title".to_string());
+                        changes.push("title".to_string());
                     }
                     if status.field_changes.labels {
-                        ops.push("labels".to_string());
+                        changes.push("labels".to_string());
                     }
                     if status.field_changes.parent {
-                        ops.push("parent".to_string());
+                        changes.push("parent".to_string());
                     }
-                    if ops.is_empty() {
+                    if changes.is_empty() {
                         continue;
                     }
                     plan.ops.push(PushOp {
@@ -640,7 +703,7 @@ impl SyncEngine {
                         path: status.path.clone(),
                         title: status.title.clone(),
                         kind: PushKind::Update,
-                        ops,
+                        ops: changes,
                         base_version: status.base_version,
                         remote_version: status.remote_version,
                     });
@@ -652,9 +715,9 @@ impl SyncEngine {
         plan.ops.sort_by_key(|op| {
             let depth = op.path.matches('/').count();
             match op.kind {
-                PushKind::Create => (0, depth as i64),
-                PushKind::Update => (1, depth as i64),
-                PushKind::Delete => (2, -(depth as i64)),
+                PushKind::Create => (0, depth),
+                PushKind::Update => (1, depth),
+                PushKind::Delete => (2, usize::MAX - depth),
             }
         });
 
@@ -788,7 +851,7 @@ impl SyncEngine {
                 let Ok(text) = std::fs::read_to_string(&path) else {
                     continue;
                 };
-                let sidecar = comments::parse(&text)?;
+                let sidecar = comments::parse(&text);
                 for draft in sidecar.drafts() {
                     let chars = draft.body.trim().chars().count();
                     plan.comment_ops
@@ -842,6 +905,15 @@ impl SyncEngine {
     }
 
     /// Upload local changes.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the server cannot be reached, or the workspace cannot be
+    /// written. A page the server refuses is in the outcome instead.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one step after another, in the order the server needs"
+    )]
     pub async fn push(&self, ws: &mut Workspace, opts: &PushOptions) -> Result<PushOutcome> {
         let mut plan = self.plan_push(ws, opts)?;
         refuse_labels_with_spaces(ws, &plan)?;
@@ -886,9 +958,9 @@ impl SyncEngine {
                         &convert_opts,
                     )
                     .unwrap_or_default();
-                    let head = crate::frontmatter::split(&text)
-                        .map(|(_, body)| text[..text.len() - body.len()].lines().count())
-                        .unwrap_or(0);
+                    let head = crate::frontmatter::split(&text).map_or(0, |(_, body)| {
+                        text[..text.len() - body.len()].lines().count()
+                    });
                     outcome
                         .losses
                         .extend(losses.into_iter().map(|loss| BlockLoss {
@@ -912,7 +984,7 @@ impl SyncEngine {
                     },
                     ops: op.ops.clone(),
                     parent: (op.kind == PushKind::Create)
-                        .then(|| self.planned_parent(ws, &op.path))
+                        .then(|| Self::planned_parent(ws, &op.path))
                         .transpose()?,
                 };
                 match op.kind {
@@ -987,7 +1059,7 @@ impl SyncEngine {
 
         // Files follow bodies, which keeps a dangling link brief (ADR-0013#d245)
         if opts.with_attachments {
-            let ops: Vec<AttachmentOp> = plan
+            let changes: Vec<AttachmentOp> = plan
                 .attachment_ops
                 .iter()
                 .filter_map(|op| {
@@ -1001,8 +1073,10 @@ impl SyncEngine {
                     })
                 })
                 .collect();
-            let uploaded = self.push_attachments(ws, opts, &ops, &mut outcome).await?;
-            self.relist_attachments(ws, &ops, &outcome, &uploaded)
+            let uploaded = self
+                .push_attachments(ws, opts, &changes, &mut outcome)
+                .await?;
+            self.relist_attachments(ws, &changes, &outcome, &uploaded)
                 .await?;
         }
         if opts.with_comments {
@@ -1033,8 +1107,9 @@ impl SyncEngine {
             let Ok(file) = crate::frontmatter::parse(&text, &op.path) else {
                 continue;
             };
-            let opts = page_convert_options(ws, &op.path)?;
-            let Ok(storage) = confed_converter::markdown_to_storage(&file.body, &opts) else {
+            let convert_options = page_convert_options(ws, &op.path)?;
+            let Ok(storage) = confed_converter::markdown_to_storage(&file.body, &convert_options)
+            else {
                 continue;
             };
             for link in dead_md_links(ws, &op.path, &storage) {
@@ -1095,7 +1170,7 @@ impl SyncEngine {
                 Ok(mut updated) => {
                     updated.summary.author =
                         self.author_named(ws, updated.summary.author.take()).await?;
-                    self.commit_page(ws, &updated, path, &file, None)?;
+                    Self::commit_page(ws, &updated, path, &file, None)?;
                     if let Some(change) = outcome.created.iter_mut().find(|c| &c.page_id == page_id)
                     {
                         change.to_version = Some(updated.summary.version);
@@ -1198,11 +1273,11 @@ impl SyncEngine {
         &self,
         ws: &mut Workspace,
         opts: &PushOptions,
-        ops: &[AttachmentOp],
+        changes: &[AttachmentOp],
         outcome: &mut PushOutcome,
     ) -> Result<Vec<confed_api::Attachment>> {
         let mut uploaded = Vec::new();
-        for op in ops {
+        for op in changes {
             // One failure must not hide what this push already sent (ADR-0013#d196)
             match self.push_attachment(ws, opts, op, outcome).await {
                 Ok(Some(attachment)) => uploaded.push(attachment),
@@ -1315,7 +1390,7 @@ impl SyncEngine {
                             listed.push(own.clone());
                         }
                     }
-                    self.refresh_attachments(ws, page_id, &listed)?;
+                    Self::refresh_attachments(ws, page_id, &listed)?;
                 }
                 // Not worth failing a push that went through (ADR-0013#d247)
                 Err(e) => {
@@ -1333,6 +1408,7 @@ impl SyncEngine {
         Ok(())
     }
 
+    #[expect(clippy::too_many_lines, reason = "one arm per kind of operation")]
     pub(super) async fn apply_push_op(
         &self,
         ws: &mut Workspace,
@@ -1374,7 +1450,7 @@ impl SyncEngine {
                     .map_err(|e| ConfedError::io(format!("reading {path}"), e))?;
                 let file = crate::frontmatter::parse(&content, &path)?;
 
-                let parent_id = self.resolve_parent(ws, &path, &file, created_ids)?;
+                let parent_id = Self::resolve_parent(ws, &path, &file, created_ids)?;
                 let journal = format!("{PENDING_CREATE}{path}");
 
                 if let Some(found) = self
@@ -1384,7 +1460,7 @@ impl SyncEngine {
                     let (mut page, sent) = found;
                     created_ids.insert(path.clone(), page.summary.id.0.clone());
                     page.summary.author = self.author_named(ws, page.summary.author.take()).await?;
-                    self.commit_page(ws, &page, &path, &file, None)?;
+                    Self::commit_page(ws, &page, &path, &file, None)?;
                     // The base is what was sent, not what is on disk now (ADR-0013#d248)
                     if let Some(mut record) = ws.state().get_page(&page.summary.id.0)? {
                         record.markdown_hash = sent.content_hash;
@@ -1451,7 +1527,7 @@ impl SyncEngine {
                 let mut created = created;
                 created.summary.author =
                     self.author_named(ws, created.summary.author.take()).await?;
-                self.commit_page(ws, &created, &path, &file, None)?;
+                Self::commit_page(ws, &created, &path, &file, None)?;
                 ws.state().delete_meta(&journal)?;
                 ws.state().log(
                     "push-create",
@@ -1557,7 +1633,7 @@ impl SyncEngine {
                 updated.summary.author =
                     self.author_named(ws, updated.summary.author.take()).await?;
 
-                self.commit_page(
+                Self::commit_page(
                     ws,
                     &updated,
                     &path,
@@ -1565,7 +1641,7 @@ impl SyncEngine {
                     labels_failed.as_ref().map(|(now, _)| now.as_slice()),
                 )?;
                 if let Some(sent) = sent.filter(|sent| *sent != updated.body_storage) {
-                    self.take_in_server_text(ws, &page_id, &path, &sent, &updated.body_storage)?;
+                    Self::take_in_server_text(ws, &page_id, &path, &sent, &updated.body_storage)?;
                 }
                 if let Some((_, e)) = labels_failed {
                     ws.state().log(
@@ -1838,7 +1914,7 @@ impl SyncEngine {
     /// Where a page a dry run would create goes: its `parent_id`, else the
     /// page of the folder it is in — tracked, or itself still to be created
     /// (then only its title is known) — else the top of the space.
-    fn planned_parent(&self, ws: &Workspace, path: &str) -> Result<ParentRef> {
+    fn planned_parent(ws: &Workspace, path: &str) -> Result<ParentRef> {
         let file = std::fs::read_to_string(ws.absolute(path))
             .ok()
             .and_then(|text| crate::frontmatter::parse(&text, path).ok());
@@ -1890,7 +1966,6 @@ impl SyncEngine {
     }
 
     pub(super) fn resolve_parent(
-        &self,
         ws: &Workspace,
         path: &str,
         file: &MarkdownFile,
@@ -1934,7 +2009,6 @@ impl SyncEngine {
     /// what the server has, so file and base agree and the next edit does not
     /// find an untouched block changed. A file that says more is left as it is.
     fn take_in_server_text(
-        &self,
         ws: &mut Workspace,
         page_id: &str,
         path: &str,
@@ -1985,10 +2059,10 @@ impl SyncEngine {
             .await
             .unwrap_or_else(|_| file.frontmatter.labels.clone());
         let mut written = file.clone();
-        written.frontmatter.labels = labels.clone();
+        written.frontmatter.labels.clone_from(&labels);
         write_atomic(&ws.absolute(&op.path), &written.render()?)?;
         let mut record = base.clone();
-        record.labels = labels.clone();
+        record.labels.clone_from(&labels);
         record.markdown_hash = written.content_hash();
         ws.state().upsert_page(&record)?;
         if let Some(mut remote) = ws.state().get_remote(page_id)? {
@@ -2092,7 +2166,6 @@ impl SyncEngine {
     /// the labels the page has on the server, which the base records instead
     /// of the file's, so the difference is still there for the next push.
     pub(super) fn commit_page(
-        &self,
         ws: &mut Workspace,
         page: &Page,
         path: &str,
@@ -2120,7 +2193,7 @@ impl SyncEngine {
             author: summary.author.clone(),
             attachments: attachments::to_refs(&ws.state().page_attachments(&summary.id.0)?),
         });
-        file.frontmatter.title = summary.title.clone();
+        file.frontmatter.title.clone_from(&summary.title);
 
         // The id is written first: a page no file names is created twice (ADR-0013#d255)
         let on_disk = std::fs::read_to_string(ws.absolute(path))
@@ -2129,7 +2202,10 @@ impl SyncEngine {
             .filter(|now| !now.matches_hash(&local.content_hash()));
         match on_disk {
             Some(mut newer) => {
-                newer.frontmatter.managed = file.frontmatter.managed.clone();
+                newer
+                    .frontmatter
+                    .managed
+                    .clone_from(&file.frontmatter.managed);
                 write_atomic(&ws.absolute(path), &newer.render()?)?;
             }
             None => write_atomic(&ws.absolute(path), &file.render()?)?,
@@ -2138,7 +2214,7 @@ impl SyncEngine {
         if let Some(labels) = server_labels {
             recorded.frontmatter.labels = labels.to_vec();
         }
-        self.write_storage_copy(ws, path, &page.body_storage)?;
+        Self::write_storage_copy(ws, path, &page.body_storage)?;
 
         // Without a block map the next push only regenerates the body (ADR-0013#d256)
         let block_map =

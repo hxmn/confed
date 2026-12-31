@@ -19,6 +19,7 @@ use confed_core::workspace::{self, Workspace};
 use confed_core::worktree;
 use futures::StreamExt;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -161,6 +162,10 @@ struct Found {
 }
 
 /// Every workspace to adopt, checked to be on one instance.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one check after another over what was found"
+)]
 fn survey(root: &Path, dirs: &[PathBuf]) -> Result<Vec<Found>> {
     if root.join(STATE_DB_FILENAME).exists() {
         return Err(ConfedError::state_with_hint(
@@ -238,10 +243,15 @@ fn survey(root: &Path, dirs: &[PathBuf]) -> Result<Vec<Found>> {
         })
         .collect();
     if !odd.is_empty() {
-        let list = found
-            .iter()
-            .map(|f| format!("\n  - {}: {} ({})", f.rel, f.base_url, f.flavor))
-            .collect::<String>();
+        let mut list = String::new();
+        for f in &found {
+            let _ = write!(
+                list,
+                "
+  - {}: {} ({})",
+                f.rel, f.base_url, f.flavor
+            );
+        }
         return Err(ConfedError::state_with_hint(
             format!("these workspaces are not all on one Confluence:{list}"),
             "an instance root is for one instance; adopt the matching ones by name \
@@ -325,20 +335,19 @@ pub fn prepare_adopt(ctx: &mut Context, args: &InstanceAdoptArgs) -> Result<Opti
     Ok(Some(Connection {
         base_url: first.base_url.trim_end_matches('/').to_string(),
         flavor: first.flavor,
-        auth_method: session
-            .as_ref()
-            .map(|s| s.auth_method)
-            .unwrap_or_else(|| session::AuthMethod::default_for(first.flavor)),
+        auth_method: session.as_ref().map_or_else(
+            || session::AuthMethod::default_for(first.flavor),
+            |s| s.auth_method,
+        ),
         username,
         secret,
-        source: source
-            .map(|f| format!("{}/.session.db", f.rel))
-            .unwrap_or_else(|| "--token".into()),
+        source: source.map_or_else(|| "--token".into(), |f| format!("{}/.session.db", f.rel)),
         session,
-        members: Default::default(),
+        members: BTreeMap::default(),
     }))
 }
 
+#[expect(clippy::too_many_lines, reason = "one step after another")]
 pub async fn adopt(
     ctx: &mut Context,
     args: &InstanceAdoptArgs,
@@ -569,8 +578,7 @@ fn credential_plan(ctx: &Context, args: &InstanceAdoptArgs, found: &[Found]) -> 
         Some(_) => SecretBackend::Sqlite,
         None => source_session
             .as_ref()
-            .map(|s| s.secret_backend)
-            .unwrap_or(SecretBackend::Keyring),
+            .map_or(SecretBackend::Keyring, |s| s.secret_backend),
     };
     let shared = source_session.map(|s| Session {
         secret_backend: store,
@@ -606,13 +614,14 @@ fn credential_plan(ctx: &Context, args: &InstanceAdoptArgs, found: &[Found]) -> 
         describe_backend(store)
     );
     if !removed.is_empty() {
-        summary.push_str(&format!("  - remove {}\n", removed.join(", ")));
+        let _ = writeln!(summary, "  - remove {}", removed.join(", "));
     }
     for entry in &keyring_deleted {
-        summary.push_str(&format!(
+        let _ = writeln!(
+            summary,
             "  - delete the keyring entry \"{entry}\" (other copies of these workspaces that \
-             use it would lose their credential)\n"
-        ));
+             use it would lose their credential)"
+        );
     }
     Ok(json!({
         "would_share": true,
@@ -625,6 +634,7 @@ fn credential_plan(ctx: &Context, args: &InstanceAdoptArgs, found: &[Found]) -> 
     }))
 }
 
+#[expect(clippy::too_many_lines, reason = "one report over every space")]
 pub async fn spaces(
     ctx: &mut Context,
     args: &InstanceSpacesArgs,
@@ -753,12 +763,14 @@ pub async fn spaces(
     let num = |row: &Value, k: &str| {
         row[k]
             .as_u64()
-            .map(|n| n.to_string())
-            .unwrap_or_else(|| "-".into())
+            .map_or_else(|| "-".into(), |n| n.to_string())
     };
-    let dir_of = |row: &Value| match row["cloned"].as_bool().unwrap_or(false) {
-        true => text(row, "dir"),
-        false => format!("not cloned ({})", text(row, "dir")),
+    let dir_of = |row: &Value| {
+        if row["cloned"].as_bool().unwrap_or(false) {
+            text(row, "dir")
+        } else {
+            format!("not cloned ({})", text(row, "dir"))
+        }
     };
     let key_w = column(rows.iter().map(|r| text(r, "space_key")), "KEY");
     let name_w = column(rows.iter().map(|r| truncate(&text(r, "name"), 32)), "NAME");
@@ -820,7 +832,7 @@ fn local_row(instance: &Instance, member: &Member) -> Value {
     row["cloned"] = json!(true);
     row["name"] = json!(ws.state().get_meta("space_name").ok().flatten());
     row["last_fetch"] = json!(ws.state().get_meta("last_fetch_at").ok().flatten());
-    row["pages"] = json!(ws.state().all_pages().map(|p| p.len()).unwrap_or(0));
+    row["pages"] = json!(ws.state().all_pages().map_or(0, |p| p.len()));
     if let Ok(scan) = worktree::scan(&ws) {
         let dirty = scan
             .pages
@@ -989,9 +1001,12 @@ pub async fn clone(
     let want_personal = args.space_type.as_deref() == Some("personal");
     let mut chosen: Vec<Space> = listed
         .iter()
-        .filter(|s| match args.all {
-            true => is_personal(s) == want_personal,
-            false => named(&args.keys, &s.id.key),
+        .filter(|s| {
+            if args.all {
+                is_personal(s) == want_personal
+            } else {
+                named(&args.keys, &s.id.key)
+            }
         })
         .filter(|s| !named(&args.exclude, &s.id.key))
         .cloned()
@@ -1019,6 +1034,10 @@ pub async fn clone(
 
 /// Clone `chosen` into the root, and report `unknown` keys as not found: the
 /// second half of `instance clone`, also what `instance create` ends with.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one step after another for each space"
+)]
 pub(crate) async fn clone_spaces(
     ctx: &mut Context,
     args: &InstanceCloneArgs,
@@ -1058,11 +1077,7 @@ pub(crate) async fn clone_spaces(
                 Ok(_) => Plan::Skip("already cloned"),
                 Err(e) => Plan::Fail(e),
             }
-        } else if dir
-            .read_dir()
-            .map(|mut d| d.next().is_some())
-            .unwrap_or(false)
-        {
+        } else if dir.read_dir().is_ok_and(|mut d| d.next().is_some()) {
             Plan::Fail(ConfedError::state_with_hint(
                 format!("{rel} exists and is not empty"),
                 format!("move it, or leave the space out with --exclude {key}"),
@@ -1202,7 +1217,7 @@ pub(crate) async fn clone_spaces(
                     ExitCode::Conflict
                 };
                 codes.push(code);
-                let pages = ws.state().all_pages().map(|p| p.len()).unwrap_or(0);
+                let pages = ws.state().all_pages().map_or(0, |p| p.len());
                 let _ = writeln!(
                     human,
                     "  {} {} {rel} ({})",
@@ -1369,6 +1384,7 @@ pub fn add(ctx: &mut Context, args: &InstanceAddArgs) -> Result<Output> {
     ))
 }
 
+#[expect(clippy::too_many_lines, reason = "one step after another")]
 pub fn remove(ctx: &mut Context, args: &InstanceRemoveArgs) -> Result<Output> {
     let instance = ctx.instance()?;
     let member = instance.member(&args.key)?.ok_or_else(|| {

@@ -5,6 +5,7 @@ use confed_core::config::{Prompter, ValueSpec};
 use confed_core::error::{ConfedError, Result};
 use std::io::{BufRead, Write};
 
+/// Asks its questions on the terminal.
 pub struct TtyPrompter;
 
 impl Prompter for TtyPrompter {
@@ -17,6 +18,10 @@ impl Prompter for TtyPrompter {
 }
 
 /// Prompt on stderr so stdout stays clean for piping.
+///
+/// # Errors
+///
+/// Returns an error when the terminal cannot be read, or the input ends.
 pub fn read_line(prompt: &str) -> Result<String> {
     let mut stderr = std::io::stderr();
     let _ = write!(stderr, "{prompt}");
@@ -32,6 +37,10 @@ pub fn read_line(prompt: &str) -> Result<String> {
 
 /// Read without echoing. Falls back to an echoing read if the terminal will not
 /// go into raw mode, so confed still works over odd transports.
+///
+/// # Errors
+///
+/// Returns an error when the terminal cannot be read, or the input ends.
 pub fn read_secret(prompt: &str) -> Result<String> {
     let mut stderr = std::io::stderr();
     let _ = write!(stderr, "{prompt}");
@@ -85,6 +94,10 @@ pub fn read_secret(prompt: &str) -> Result<String> {
 }
 
 /// Yes/no confirmation. `default_yes` is what an empty answer means.
+///
+/// # Errors
+///
+/// Returns an error when the terminal cannot be read, or the input ends.
 pub fn confirm(question: &str, default_yes: bool) -> Result<bool> {
     let suffix = if default_yes { "[Y/n]" } else { "[y/N]" };
     let answer = read_line(&format!("{question} {suffix} "))?;
@@ -96,6 +109,10 @@ pub fn confirm(question: &str, default_yes: bool) -> Result<bool> {
 }
 
 /// Pick one item from a list, by number.
+///
+/// # Errors
+///
+/// Returns an error when the terminal cannot be read, or the input ends.
 pub fn select(prompt: &str, options: &[String]) -> Result<usize> {
     let mut stderr = std::io::stderr();
     let _ = writeln!(stderr, "{prompt}");

@@ -37,6 +37,8 @@ impl Progress for NoProgress {
 /// A shared handle, so the engine can hold one without caring which kind it is.
 pub type ProgressRef = Arc<dyn Progress>;
 
+/// Progress that goes nowhere.
+#[must_use]
 pub fn none() -> ProgressRef {
     Arc::new(NoProgress)
 }
@@ -50,22 +52,42 @@ pub struct RecordingProgress {
 }
 
 impl RecordingProgress {
+    /// A recorder that has seen nothing.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// The stages that were started, each with its size when it was known.
+    #[expect(
+        clippy::missing_panics_doc,
+        reason = "nothing panics while holding the progress"
+    )]
     pub fn stages(&self) -> Vec<(String, Option<usize>)> {
-        self.stages.lock().expect("progress poisoned").clone()
+        self.stages
+            .lock()
+            .expect("nothing panics while holding the progress")
+            .clone()
     }
 
+    /// The names of the stages, in order.
     pub fn stage_names(&self) -> Vec<String> {
         self.stages().into_iter().map(|(name, _)| name).collect()
     }
 
+    /// The items that were reported, in order.
+    #[expect(
+        clippy::missing_panics_doc,
+        reason = "nothing panics while holding the progress"
+    )]
     pub fn items(&self) -> Vec<String> {
-        self.items.lock().expect("progress poisoned").clone()
+        self.items
+            .lock()
+            .expect("nothing panics while holding the progress")
+            .clone()
     }
 
+    /// How many stages were finished.
     pub fn finish_count(&self) -> usize {
         self.finishes.load(Ordering::SeqCst)
     }
@@ -75,14 +97,14 @@ impl Progress for RecordingProgress {
     fn stage(&self, name: &str, total: Option<usize>) {
         self.stages
             .lock()
-            .expect("progress poisoned")
+            .expect("nothing panics while holding the progress")
             .push((name.to_string(), total));
     }
 
     fn item(&self, detail: &str) {
         self.items
             .lock()
-            .expect("progress poisoned")
+            .expect("nothing panics while holding the progress")
             .push(detail.to_string());
     }
 

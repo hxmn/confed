@@ -45,7 +45,7 @@ pub type PagePicker = fn(&Workspace, Option<&str>) -> Result<Option<String>>;
 pub fn main(views: Views) -> std::process::ExitCode {
     let mut cli = match Cli::try_parse() {
         Ok(cli) => cli,
-        Err(error) => return usage_error(error),
+        Err(error) => return usage_error(&error),
     };
     init_tracing(&cli.global);
     if let Some(path) = &cli.global.select {
@@ -57,7 +57,7 @@ pub fn main(views: Views) -> std::process::ExitCode {
                  keep the elements that match: 'permissions[subject.name=writers].operation'",
             );
             output::emit_error(cli.command.name(), &error, true, 0);
-            return std::process::ExitCode::from(error.exit_code().as_i32() as u8);
+            return std::process::ExitCode::from(error.exit_code().as_u8());
         }
     }
 
@@ -88,14 +88,14 @@ pub fn main(views: Views) -> std::process::ExitCode {
             e.exit_code()
         }
     };
-    std::process::ExitCode::from(exit.as_i32() as u8)
+    std::process::ExitCode::from(exit.as_u8())
 }
 
 /// A command line clap could not read. Asked for JSON — `--json`,
 /// `--select`, or `CONFED_JSON` — it is answered with the error envelope like
 /// every other failure, so a script reading stdout gets JSON whatever it
 /// typed; otherwise clap reports it, as it does help and the version.
-fn usage_error(error: clap::Error) -> std::process::ExitCode {
+fn usage_error(error: &clap::Error) -> std::process::ExitCode {
     use clap::error::ErrorKind;
     let args: Vec<String> = std::env::args().skip(1).collect();
     let json_flag = args
@@ -128,7 +128,7 @@ fn usage_error(error: clap::Error) -> std::process::ExitCode {
         "run `confed --help` for the commands and their flags",
     );
     output::emit_error(&command, &error, true, 0);
-    std::process::ExitCode::from(error.exit_code().as_i32() as u8)
+    std::process::ExitCode::from(error.exit_code().as_u8())
 }
 
 fn run(cli: Cli, views: Views) -> Result<Output> {
@@ -355,14 +355,17 @@ fn needs_credentials(command: &Command) -> bool {
 fn stops_between_pages(command: &Command) -> bool {
     use cli::InstanceCommand as I;
     match command {
-        Command::Fetch(_) | Command::Pull(_) | Command::Push(_) | Command::Clone(_) => true,
+        Command::Fetch(_)
+        | Command::Pull(_)
+        | Command::Push(_)
+        | Command::Clone(_)
+        | Command::Comment(_)
+        | Command::Instance(I::Fetch(_) | I::Pull(_) | I::Push(_) | I::Clone(_)) => true,
         Command::Status(args) => args.fetch,
         Command::Diff(args) => args.remote,
         Command::New(args) => args.push,
         Command::Mv(args) => args.push,
         Command::Rm(args) => args.push,
-        Command::Comment(_) => true,
-        Command::Instance(I::Fetch(_) | I::Pull(_) | I::Push(_) | I::Clone(_)) => true,
         _ => false,
     }
 }
@@ -394,13 +397,28 @@ async fn dispatch(
 ) -> Result<Output> {
     match command {
         Command::Instance(cmd) => {
-            commands::instance::run(&mut ctx, cmd, prepared_instance.expect("prepared above")).await
+            commands::instance::run(
+                &mut ctx,
+                cmd,
+                prepared_instance.expect("this command is always prepared"),
+            )
+            .await
         }
         Command::Init(args) => {
-            commands::init::run(&mut ctx, &args, prepared_init.expect("prepared above")).await
+            commands::init::run(
+                &mut ctx,
+                &args,
+                prepared_init.expect("this command is always prepared"),
+            )
+            .await
         }
         Command::Clone(args) => {
-            commands::clone::run(&mut ctx, &args, prepared_init.expect("prepared above")).await
+            commands::clone::run(
+                &mut ctx,
+                &args,
+                prepared_init.expect("this command is always prepared"),
+            )
+            .await
         }
         Command::Fetch(args) => commands::fetch::run(&mut ctx, &args).await,
         Command::Pull(args) => commands::pull::run(&mut ctx, &args).await,
@@ -414,7 +432,7 @@ async fn dispatch(
         Command::Comment(args) => commands::comment::run(&mut ctx, &args).await,
         Command::Log(args) => commands::log::run(&mut ctx, &args).await,
         Command::Restore(args) => commands::restore::run(&mut ctx, &args).await,
-        Command::Open(args) => commands::open::run(&mut ctx, &args).await,
+        Command::Open(args) => commands::open::run(&mut ctx, &args),
         Command::Search(args) => commands::search::run(&mut ctx, &args).await,
         Command::Spaces(args) => commands::spaces::run(&mut ctx, &args).await,
         Command::Space(args) => commands::space::run(&mut ctx, &args).await,
@@ -422,7 +440,7 @@ async fn dispatch(
         Command::Admin(args) => commands::admin::run(&mut ctx, &args).await,
         Command::Whoami(args) => commands::whoami::run(&mut ctx, &args).await,
         Command::Doctor(args) => commands::doctor::run(&mut ctx, &args).await,
-        Command::Export(args) => commands::export::run(&mut ctx, &args).await,
+        Command::Export(args) => commands::export::run(&mut ctx, &args),
         Command::Tree(args) => commands::tree::run_remote(&mut ctx, &args).await,
         Command::Config(_)
         | Command::Resolve(_)
@@ -471,7 +489,7 @@ mod tests {
             ExitCode::Differences,
             ExitCode::Interrupted,
         ] {
-            assert_eq!(code.as_i32() as u8 as i32, code.as_i32());
+            assert_eq!(i32::from(code.as_u8()), code.as_i32());
         }
     }
 }

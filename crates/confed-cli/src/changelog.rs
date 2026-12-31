@@ -21,6 +21,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub struct Release {
     /// `0.1.0`, or `Unreleased` for the section at the top.
     pub version: String,
+    /// The release date, `YYYY-MM-DD`; absent for an unreleased section.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub date: Option<String>,
     /// The section body, heading excluded, trimmed of surrounding blank lines.
@@ -34,17 +35,20 @@ impl Release {
 }
 
 /// Every release section, newest first, in the order the changelog lists them.
+#[must_use]
 pub fn releases() -> Vec<Release> {
     parse(SOURCE)
 }
 
 /// The notes for one version, if the changelog records it.
+#[must_use]
 pub fn for_version(version: &str) -> Option<Release> {
     releases().into_iter().find(|r| r.version == version)
 }
 
 /// Every release newer than `version`, newest first. An `Unreleased` section
 /// counts as newer than everything, but only when it actually says something.
+#[must_use]
 pub fn since(version: &str) -> Vec<Release> {
     newer_than(releases(), version)
 }
@@ -63,6 +67,7 @@ fn newer_than(releases: Vec<Release>, version: &str) -> Vec<Release> {
 }
 
 /// Whether `s` looks like a version number, so `--since` can reject typos.
+#[must_use]
 pub fn is_version(s: &str) -> bool {
     parse_version(s).is_some()
 }
@@ -248,7 +253,11 @@ Not a release.
 
     #[test]
     fn since_an_unknown_version_is_empty_rather_than_everything() {
-        assert!(since("not-a-version").is_empty());
+        assert!(
+            since("not-a-version").is_empty(),
+            "{:?}",
+            since("not-a-version")
+        );
         assert!(!is_version("not-a-version"));
         assert!(is_version("0.1.0"));
     }

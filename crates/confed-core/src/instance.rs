@@ -19,7 +19,9 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+/// The name of the database that marks an instance root.
 pub const INSTANCE_DB_FILENAME: &str = ".confed-instance.db";
+/// The version of the database's schema.
 pub const SCHEMA_VERSION: u32 = 1;
 
 /// What the root's `.gitignore` keeps out of git: the instance's own
@@ -36,7 +38,7 @@ pub const IGNORED_PATTERNS: &[&str] = &[
 const GITIGNORE_HEADER: &str =
     "# confed: instance state, credentials, and each space's local state";
 
-const SCHEMA: &str = r#"
+const SCHEMA: &str = r"
 CREATE TABLE IF NOT EXISTS meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -62,16 +64,20 @@ CREATE TABLE IF NOT EXISTS journal (
   updated_at TEXT NOT NULL,
   error      TEXT
 );
-"#;
+";
 
 /// A registered space.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Member {
+    /// The space key.
     pub space_key: String,
+    /// The numeric id, when known.
     pub space_id: Option<String>,
     /// Relative to the root, with `/` separators.
     pub dir: String,
+    /// When it was registered, in ISO 8601.
     pub added_at: String,
+    /// Whether `confed instance` commands include it.
     pub enabled: bool,
 }
 
@@ -81,17 +87,25 @@ pub struct Member {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Step {
+    /// The plan is recorded and nothing has changed.
     Planned,
+    /// The pages are in the destination on the server.
     ServerMoved,
+    /// The files are in the destination workspace.
     LocalDstWritten,
+    /// The files are gone from the source workspace.
     LocalSrcRemoved,
+    /// The links to the moved pages are rewritten.
     LinksRewritten,
+    /// Everything is done.
     Done,
     /// Rolled back with `confed instance abort`, before the server was touched.
     Aborted,
 }
 
 impl Step {
+    /// The name stored in the journal.
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Step::Planned => "planned",
@@ -104,6 +118,11 @@ impl Step {
         }
     }
 
+    /// Read the name stored in the journal.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `s` is not the name of a step.
     pub fn parse(s: &str) -> Result<Self> {
         Ok(match s {
             "planned" => Step::Planned,
@@ -122,22 +141,32 @@ impl Step {
     }
 
     /// Nothing is left to do.
+    #[must_use]
     pub fn is_final(self) -> bool {
         matches!(self, Step::Done | Step::Aborted)
     }
 }
 
+/// One cross-space operation, as the journal records it.
 #[derive(Clone, Debug, Serialize)]
 pub struct JournalEntry {
+    /// The entry's id.
     pub id: String,
+    /// The name of the operation.
     pub op: String,
+    /// The last step that finished.
     pub state: Step,
+    /// What the operation needs to go on, in its own format.
     pub plan: serde_json::Value,
+    /// When it was started, in ISO 8601.
     pub created_at: String,
+    /// When it was last changed, in ISO 8601.
     pub updated_at: String,
+    /// Why it stopped, when it did.
     pub error: Option<String>,
 }
 
+/// A directory that holds the workspaces of several spaces of one server.
 #[derive(Debug)]
 pub struct Instance {
     root: PathBuf,
@@ -147,6 +176,11 @@ pub struct Instance {
 impl Instance {
     /// Make `root` an instance root for `base_url`. Refuses a directory that
     /// is itself a workspace, or a root for another instance.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the directory is a workspace or another server's instance,
+    /// or the database cannot be created.
     pub fn create(root: &Path, base_url: &str, flavor: Flavor) -> Result<Self> {
         if root.join(crate::state::STATE_DB_FILENAME).exists() {
             return Err(ConfedError::state_with_hint(
@@ -179,6 +213,12 @@ impl Instance {
         Ok(instance)
     }
 
+    /// Open the instance rooted at `root`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the directory is not an instance root, or its database
+    /// cannot be read.
     pub fn open(root: &Path) -> Result<Self> {
         let path = root.join(INSTANCE_DB_FILENAME);
         let conn = Connection::open(&path)
@@ -206,6 +246,11 @@ impl Instance {
 
     /// Walk up from `start` looking for `.confed-instance.db`, like git looks
     /// for `.git`. `None` when no directory above is a root.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the directory is not an instance root, or its database
+    /// cannot be read.
     pub fn discover(start: &Path) -> Result<Option<Self>> {
         Ok(match find_root(start) {
             Some(root) => Some(Self::open(&root)?),
@@ -213,10 +258,16 @@ impl Instance {
         })
     }
 
+    /// The directory of the instance.
     pub fn root(&self) -> &Path {
         &self.root
     }
 
+    /// A stored setting of the instance.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the instance database cannot be read.
     pub fn get_meta(&self, key: &str) -> Result<Option<String>> {
         Ok(self
             .conn
@@ -224,6 +275,11 @@ impl Instance {
             .optional()?)
     }
 
+    /// Store a setting of the instance.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the instance database cannot be written.
     pub fn set_meta(&self, key: &str, value: &str) -> Result<()> {
         self.conn.execute(
             "INSERT INTO meta (key, value) VALUES (?1, ?2)
@@ -233,15 +289,29 @@ impl Instance {
         Ok(())
     }
 
+    /// The address of the server every space is on.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the instance database cannot be read.
     pub fn base_url(&self) -> Result<Option<String>> {
         self.get_meta("base_url")
     }
 
+    /// The kind of Confluence the server is.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the instance database cannot be read.
     pub fn flavor(&self) -> Result<Option<Flavor>> {
         Ok(self.get_meta("flavor")?.and_then(|f| f.parse().ok()))
     }
 
     /// Every registered space, by key.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the instance database cannot be read.
     pub fn members(&self) -> Result<Vec<Member>> {
         let mut stmt = self.conn.prepare(
             "SELECT space_key, space_id, dir, added_at, enabled FROM spaces ORDER BY space_key",
@@ -251,10 +321,19 @@ impl Instance {
     }
 
     /// The registered spaces that fan-out commands visit.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the instance database cannot be read.
     pub fn enabled_members(&self) -> Result<Vec<Member>> {
         Ok(self.members()?.into_iter().filter(|m| m.enabled).collect())
     }
 
+    /// The space with this key, when it is registered.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the instance database cannot be read.
     pub fn member(&self, space_key: &str) -> Result<Option<Member>> {
         Ok(self
             .conn
@@ -268,6 +347,11 @@ impl Instance {
     }
 
     /// Register a space in `dir` (relative to the root), or update where it is.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the directory belongs to another space, or the database
+    /// cannot be written.
     pub fn add_member(&self, space_key: &str, space_id: Option<&str>, dir: &str) -> Result<Member> {
         if let Some(other) = self.members()?.into_iter().find(|m| m.dir == dir) {
             if other.space_key != space_key {
@@ -291,6 +375,11 @@ impl Instance {
             .ok_or_else(|| ConfedError::Other("registration vanished".into()))
     }
 
+    /// Unregister a space; returns whether it was registered.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the instance database cannot be written.
     pub fn remove_member(&self, space_key: &str) -> Result<bool> {
         Ok(self.conn.execute(
             "DELETE FROM spaces WHERE space_key = ?1 COLLATE NOCASE",
@@ -298,6 +387,11 @@ impl Instance {
         )? > 0)
     }
 
+    /// Include a space in `confed instance` commands, or leave it out.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be written.
     pub fn set_enabled(&self, space_key: &str, enabled: bool) -> Result<()> {
         self.conn.execute(
             "UPDATE spaces SET enabled = ?2 WHERE space_key = ?1 COLLATE NOCASE",
@@ -311,6 +405,11 @@ impl Instance {
         self.root.join(&member.dir)
     }
 
+    /// Open the workspace of a registered space.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the workspace cannot be opened.
     pub fn open_workspace(&self, member: &Member) -> Result<Workspace> {
         let dir = self.member_dir(member);
         if !dir.join(crate::state::STATE_DB_FILENAME).exists() {
@@ -330,6 +429,10 @@ impl Instance {
     }
 
     /// The member whose directory holds `path`, if any.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the instance database cannot be read.
     pub fn member_for_path(&self, path: &Path) -> Result<Option<Member>> {
         let root = canonicalize_existing(&self.root);
         let path = canonicalize_existing(path);
@@ -345,6 +448,10 @@ impl Instance {
     }
 
     /// Record a new operation at [`Step::Planned`]. Returns its id.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the journal cannot be written.
     pub fn journal_begin(&self, op: &str, plan: &serde_json::Value) -> Result<String> {
         let id = format!("{op}-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
         let now = crate::state::now();
@@ -357,6 +464,10 @@ impl Instance {
     }
 
     /// Record that `step` finished, with the plan as it now stands.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the journal cannot be written.
     pub fn journal_advance(&self, id: &str, step: Step, plan: &serde_json::Value) -> Result<()> {
         self.conn.execute(
             "UPDATE journal SET state = ?2, plan = ?3, updated_at = ?4, error = NULL WHERE id = ?1",
@@ -367,6 +478,10 @@ impl Instance {
 
     /// Save the plan as it now stands, leaving its step as it was: progress
     /// inside a step that a resume must not repeat.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the journal cannot be written.
     pub fn journal_save(&self, id: &str, plan: &serde_json::Value) -> Result<()> {
         self.conn.execute(
             "UPDATE journal SET plan = ?2, updated_at = ?3 WHERE id = ?1",
@@ -376,6 +491,10 @@ impl Instance {
     }
 
     /// Note why the operation stopped, leaving its step as it was.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the journal cannot be written.
     pub fn journal_fail(&self, id: &str, error: &str) -> Result<()> {
         self.conn.execute(
             "UPDATE journal SET error = ?2, updated_at = ?3 WHERE id = ?1",
@@ -385,6 +504,10 @@ impl Instance {
     }
 
     /// [`Self::journal_fail`], also saving the plan as it now stands.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the journal cannot be written.
     pub fn journal_fail_with_plan(
         &self,
         id: &str,
@@ -398,6 +521,11 @@ impl Instance {
         Ok(())
     }
 
+    /// The journal entry with this id.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the journal cannot be read.
     pub fn journal_entry(&self, id: &str) -> Result<Option<JournalEntry>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, op, state, plan, created_at, updated_at, error FROM journal WHERE id = ?1",
@@ -408,6 +536,10 @@ impl Instance {
 
     /// Drop an entry from the journal. Nothing else is touched: the server
     /// and the workspaces stay as the entry left them.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the journal cannot be written.
     pub fn journal_discard(&self, id: &str) -> Result<bool> {
         Ok(self
             .conn
@@ -416,6 +548,10 @@ impl Instance {
     }
 
     /// Entries that have neither finished nor been aborted, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the journal cannot be read.
     pub fn journal_unfinished(&self) -> Result<Vec<JournalEntry>> {
         Ok(self
             .journal_all()?
@@ -424,6 +560,11 @@ impl Instance {
             .collect())
     }
 
+    /// Every journal entry, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the journal cannot be read.
     pub fn journal_all(&self) -> Result<Vec<JournalEntry>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, op, state, plan, created_at, updated_at, error FROM journal
@@ -483,6 +624,7 @@ fn member_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
 }
 
 /// The nearest directory at or above `start` holding `.confed-instance.db`.
+#[must_use]
 pub fn find_root(start: &Path) -> Option<PathBuf> {
     let mut dir = start.canonicalize().ok()?;
     loop {
@@ -500,6 +642,7 @@ pub fn find_root(start: &Path) -> Option<PathBuf> {
 /// A personal space's key starts with `~`, which a shell expands to a home
 /// directory, so `~alice` goes to `@alice` instead — a name no space key can
 /// have, and that never needs quoting.
+#[must_use]
 pub fn default_dir(space_key: &str) -> String {
     match space_key.strip_prefix('~') {
         Some(user) => format!("@{user}"),
@@ -509,6 +652,7 @@ pub fn default_dir(space_key: &str) -> String {
 
 /// Whether two base URLs name the same Confluence: scheme, host, port and
 /// path, ignoring case in the host and a trailing slash.
+#[must_use]
 pub fn same_instance(a: &str, b: &str) -> bool {
     fn normalize(raw: &str) -> String {
         let raw = raw.trim().trim_end_matches('/');
@@ -527,6 +671,10 @@ pub fn same_instance(a: &str, b: &str) -> bool {
 }
 
 /// Create or extend the root's `.gitignore`. Returns the lines added.
+///
+/// # Errors
+///
+/// Returns an error when the file cannot be written.
 pub fn ensure_gitignore(root: &Path) -> Result<Vec<String>> {
     let path = root.join(".gitignore");
     let existing = std::fs::read_to_string(&path).unwrap_or_default();
@@ -538,7 +686,7 @@ pub fn ensure_gitignore(root: &Path) -> Result<Vec<String>> {
                 .iter()
                 .any(|line| line == *p || line.trim_start_matches('/') == **p)
         })
-        .map(|p| p.to_string())
+        .map(ToString::to_string)
         .collect();
     if missing.is_empty() {
         return Ok(Vec::new());
@@ -569,6 +717,7 @@ pub fn ensure_gitignore(root: &Path) -> Result<Vec<String>> {
 /// canonicalized itself, and comparing it as typed with a canonical root
 /// fails where the two differ in form: `/var` against `/private/var` on
 /// macOS, a verbatim `\\?\` prefix on Windows.
+#[must_use]
 pub fn canonicalize_existing(path: &Path) -> std::path::PathBuf {
     let mut missing = Vec::new();
     let mut existing = path;
@@ -713,7 +862,11 @@ mod tests {
         assert_eq!(entry.error.as_deref(), Some("network down"));
 
         instance.journal_advance(&id, Step::Done, &plan).unwrap();
-        assert!(instance.journal_unfinished().unwrap().is_empty());
+        assert!(
+            instance.journal_unfinished().unwrap().is_empty(),
+            "{:?}",
+            instance.journal_unfinished().unwrap()
+        );
         assert!(instance
             .journal_entry(&id)
             .unwrap()
@@ -738,6 +891,10 @@ mod tests {
         let text = std::fs::read_to_string(dir.path().join(".gitignore")).unwrap();
         assert!(text.starts_with("site/\n"));
         assert!(text.contains("*/.session.db"));
-        assert!(ensure_gitignore(dir.path()).unwrap().is_empty());
+        assert!(
+            ensure_gitignore(dir.path()).unwrap().is_empty(),
+            "{:?}",
+            ensure_gitignore(dir.path()).unwrap()
+        );
     }
 }

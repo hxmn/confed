@@ -4,28 +4,42 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+/// What kind of block a piece of a page is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BlockKind {
+    /// A paragraph.
     Paragraph,
+    /// A heading of any level.
     Heading,
+    /// A bulleted or numbered list.
     List,
+    /// A list of tasks with checkboxes.
     TaskList,
+    /// A table.
     Table,
+    /// A code block.
     Code,
+    /// An info, tip, note or warning panel.
     Admonition,
+    /// An image.
     Image,
+    /// A block quote.
     Quote,
+    /// A horizontal rule.
     Rule,
+    /// A section that opens and closes.
     Expand,
     /// An element confed does not model: kept verbatim in a `confluence` fence.
     Preserved,
+    /// Anything else.
     Other,
 }
 
 impl BlockKind {
     /// Blocks whose Markdown must never be re-parsed into storage — they carry
     /// raw storage bytes and are copied through untouched.
+    #[must_use]
     pub fn is_verbatim(self) -> bool {
         matches!(self, BlockKind::Preserved)
     }
@@ -35,6 +49,7 @@ impl BlockKind {
 /// rendered Markdown.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BlockEntry {
+    /// What kind of block it is.
     pub kind: BlockKind,
     /// Byte range in the storage body: `storage[start..end]` is this block.
     pub storage_span: (usize, usize),
@@ -45,20 +60,26 @@ pub struct BlockEntry {
 }
 
 impl BlockEntry {
+    /// How many lines of Markdown it covers.
+    #[must_use]
     pub fn md_line_count(&self) -> usize {
         self.md_span.1.saturating_sub(self.md_span.0)
     }
 }
 
+/// Where each block of a page is, in storage and in Markdown.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct BlockMap {
+    /// The blocks, in page order.
     pub blocks: Vec<BlockEntry>,
 }
 
 /// Which of a block's two spans: bytes of storage, or lines of Markdown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
+    /// The storage format.
     Storage,
+    /// The Markdown.
     Markdown,
 }
 
@@ -74,33 +95,55 @@ impl std::fmt::Display for Side {
 /// How a block map fails to describe the body it is checked against.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SpanError {
+    /// A span ends before it starts.
     #[error("block {block}: inverted {side} span {}..{}", span.0, span.1)]
     Inverted {
+        /// The index of the block.
         block: usize,
+        /// Which text the span is in.
         side: Side,
+        /// The span, as start and end.
         span: (usize, usize),
     },
+    /// A span ends after the storage does.
     #[error("block {block}: storage span {}..{} exceeds body length {len}", span.0, span.1)]
     PastEnd {
+        /// The index of the block.
         block: usize,
+        /// The span, as start and end bytes.
         span: (usize, usize),
+        /// The length of the storage in bytes.
         len: usize,
     },
+    /// A span starts or ends inside a character.
     #[error("block {block}: storage span {}..{} falls inside a character", span.0, span.1)]
-    InsideCharacter { block: usize, span: (usize, usize) },
+    InsideCharacter {
+        /// The index of the block.
+        block: usize,
+        /// The span, as start and end bytes.
+        span: (usize, usize),
+    },
+    /// A span starts before the one before it ends.
     #[error("block {block}: {side} span {}..{} overlaps the previous block", span.0, span.1)]
     Overlapping {
+        /// The index of the block.
         block: usize,
+        /// Which text the span is in.
         side: Side,
+        /// The span, as start and end.
         span: (usize, usize),
     },
 }
 
 impl BlockMap {
+    /// Whether the page has no blocks.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.blocks.is_empty()
     }
 
+    /// How many blocks the page has.
+    #[must_use]
     pub fn len(&self) -> usize {
         self.blocks.len()
     }
@@ -109,6 +152,11 @@ impl BlockMap {
     /// and start and end on character boundaries: a map recorded against
     /// another body can point into the middle of a Cyrillic letter, and
     /// slicing there would panic rather than fall back.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a span is inverted, out of bounds, inside a character, or
+    /// overlaps another. The first such span is reported.
     pub fn validate_spans(&self, storage: &str) -> Result<(), SpanError> {
         let mut prev_end = 0usize;
         for (block, b) in self.blocks.iter().enumerate() {
@@ -144,6 +192,11 @@ impl BlockMap {
     }
 
     /// Markdown line ranges must be ordered and non-overlapping.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a span is inverted, out of bounds, inside a character, or
+    /// overlaps another. The first such span is reported.
     pub fn validate_md_spans(&self) -> Result<(), SpanError> {
         let mut prev_end = 0usize;
         for (block, b) in self.blocks.iter().enumerate() {
@@ -169,6 +222,7 @@ impl BlockMap {
     }
 
     /// The Markdown text of a block, given the full Markdown body.
+    #[must_use]
     pub fn block_markdown(&self, index: usize, markdown: &str) -> Option<String> {
         let entry = self.blocks.get(index)?;
         Some(slice_lines(markdown, entry.md_span.0, entry.md_span.1))

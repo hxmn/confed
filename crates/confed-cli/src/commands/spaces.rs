@@ -7,6 +7,11 @@ use confed_core::error::Result;
 use serde_json::json;
 use std::fmt::Write;
 
+/// Run `confed spaces`.
+///
+/// # Errors
+///
+/// Returns an error when the server cannot be reached, or it refuses the credential.
 pub async fn run(ctx: &mut Context, args: &SpacesArgs) -> Result<Output> {
     let client = ctx.build_client()?;
     let spaces = client.list_spaces(Some(args.limit)).await?;

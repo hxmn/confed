@@ -19,6 +19,7 @@ const RESERVED: &[&str] = &[
 ];
 
 /// Turn a page title into a filesystem-safe component (no extension).
+#[must_use]
 pub fn slugify(title: &str) -> String {
     let normalized: String = title.nfc().collect();
 
@@ -77,6 +78,7 @@ fn truncate_bytes(s: &str, max: usize) -> &str {
 
 /// Disambiguate two sibling pages whose titles slug to the same string.
 /// Deterministic in the page id, so it survives re-pulls.
+#[must_use]
 pub fn disambiguate(slug: &str, page_id: &str) -> String {
     let tail: String = page_id
         .chars()
@@ -102,6 +104,8 @@ pub struct SlugAllocator {
 }
 
 impl SlugAllocator {
+    /// An allocator with every name free.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -141,6 +145,7 @@ fn fs_key(slug: &str) -> String {
 
 /// The hidden sidecar directory that holds a page's attachments and comments:
 /// `Onboarding.md` → `.Onboarding`.
+#[must_use]
 pub fn sidecar_dir_name(slug: &str) -> String {
     format!(".{slug}")
 }

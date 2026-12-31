@@ -14,6 +14,7 @@ use confed_core::sync::{FetchOptions, PullOptions, PushOptions, PushPlan, SyncEn
 use confed_core::workspace::Workspace;
 use confed_core::worktree::{self, PageState};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
@@ -261,10 +262,8 @@ impl App {
             KeyCode::Char('?') => self.mode = Mode::Help,
             KeyCode::Char('j') | KeyCode::Down => self.move_cursor(1),
             KeyCode::Char('k') | KeyCode::Up => self.move_cursor(-1),
-            KeyCode::Home => self.set_cursor(0),
-            KeyCode::End => self.set_cursor(isize::MAX),
-            KeyCode::Char('g') => self.set_cursor(0),
-            KeyCode::Char('G') => self.set_cursor(isize::MAX),
+            KeyCode::Home | KeyCode::Char('g') => self.set_cursor(0),
+            KeyCode::End | KeyCode::Char('G') => self.set_cursor(usize::MAX),
             KeyCode::Enter | KeyCode::Char(' ') => self.toggle_expand(),
             KeyCode::Right | KeyCode::Char('l') => self.set_expanded(true),
             KeyCode::Left | KeyCode::Char('h') => self.set_expanded(false),
@@ -291,8 +290,8 @@ impl App {
                 self.view = View::Diff;
                 self.refresh_content();
             }
-            KeyCode::PageDown => self.scroll_content(self.page_height as i32),
-            KeyCode::PageUp => self.scroll_content(-(self.page_height as i32)),
+            KeyCode::PageDown => self.scroll_content(i32::from(self.page_height)),
+            KeyCode::PageUp => self.scroll_content(-i32::from(self.page_height)),
             KeyCode::Char('n') => self.jump_hunk(true),
             KeyCode::Char('N') => self.jump_hunk(false),
             KeyCode::Char('R') => self.status = self.reload_status(),
@@ -342,7 +341,7 @@ impl App {
             }
             KeyCode::PageDown => self.plan_scroll = self.plan_scroll.saturating_add(10),
             KeyCode::PageUp => self.plan_scroll = self.plan_scroll.saturating_sub(10),
-            KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('q') => {
+            KeyCode::Esc | KeyCode::Char('n' | 'q') => {
                 self.plan = None;
                 self.mode = Mode::Browse;
                 self.status = "Push cancelled.".into();
@@ -362,8 +361,8 @@ impl App {
                 self.mode = Mode::Browse;
                 self.status = "Left the resolver; nothing was written.".into();
             }
-            KeyCode::Char('u') | KeyCode::Char('1') => resolver.choose(Choice::Ours),
-            KeyCode::Char('t') | KeyCode::Char('2') => resolver.choose(Choice::Theirs),
+            KeyCode::Char('u' | '1') => resolver.choose(Choice::Ours),
+            KeyCode::Char('t' | '2') => resolver.choose(Choice::Theirs),
             KeyCode::Char('U') => resolver.choose_all(Choice::Ours),
             KeyCode::Char('T') => resolver.choose_all(Choice::Theirs),
             KeyCode::Char('n') | KeyCode::Tab => resolver.next(),
@@ -379,21 +378,22 @@ impl App {
     }
 
     fn move_cursor(&mut self, delta: isize) {
-        self.set_cursor(self.cursor as isize + delta);
+        self.set_cursor(self.cursor.saturating_add_signed(delta));
     }
 
-    fn set_cursor(&mut self, target: isize) {
-        let len = self.rows().len() as isize;
+    fn set_cursor(&mut self, target: usize) {
+        let len = self.rows().len();
         if len == 0 {
             return;
         }
-        self.cursor = target.clamp(0, len - 1) as usize;
+        self.cursor = target.min(len - 1);
         self.refresh_content();
     }
 
     fn scroll_content(&mut self, delta: i32) {
-        let max = self.content.len().saturating_sub(1) as i32;
-        self.scroll = (self.scroll as i32 + delta).clamp(0, max.max(0)) as u16;
+        let max = u16::try_from(self.content.len().saturating_sub(1)).unwrap_or(u16::MAX);
+        let target = (i32::from(self.scroll) + delta).max(0);
+        self.scroll = u16::try_from(target).unwrap_or(u16::MAX).min(max);
     }
 
     /// Scroll to the next `@@` header, wrapping at the end of the diff.
@@ -403,7 +403,7 @@ impl App {
             .iter()
             .enumerate()
             .filter(|(_, line)| line.kind == LineKind::Hunk)
-            .map(|(index, _)| index as u16)
+            .filter_map(|(index, _)| u16::try_from(index).ok())
             .collect();
         let (Some(&first), Some(&last)) = (headers.first(), headers.last()) else {
             self.status = "No hunks here — press d for the diff.".into();
@@ -516,7 +516,7 @@ impl App {
             );
             return;
         }
-        let resolved = resolver.render();
+        let merged = resolver.render();
         let (page_id, path, original) = (
             resolver.page_id.clone(),
             resolver.path.clone(),
@@ -536,7 +536,7 @@ impl App {
             }
         };
 
-        match confed_core::resolve::finish_resolution(ws, &record, &original, &resolved) {
+        match confed_core::resolve::finish_resolution(ws, &record, &original, &merged) {
             Ok(markers) if markers.is_empty() => {
                 self.resolver = None;
                 self.mode = Mode::Browse;
@@ -612,8 +612,8 @@ impl App {
     }
 
     fn spawn(&mut self, label: &'static str, work: Work) {
-        if self.busy() {
-            self.status = format!("Already running {}.", self.job.as_ref().unwrap().label);
+        if let Some(job) = &self.job {
+            self.status = format!("Already running {}.", job.label);
             return;
         }
         let (Some(engine), Some(runtime)) = (self.engine.clone(), self.runtime.clone()) else {
@@ -700,13 +700,16 @@ impl App {
                 if let Some(ws) = &self.ws {
                     match confed_core::agent_docs::sync_rules(ws) {
                         Ok(sync) if sync.written.is_empty() => {}
-                        Ok(sync) => self.status.push_str(&format!(
-                            " The rules in {} were updated.",
-                            sync.written.join(" and ")
-                        )),
-                        Err(e) => self
-                            .status
-                            .push_str(&format!(" (rules not refreshed: {e})")),
+                        Ok(sync) => {
+                            let _ = write!(
+                                self.status,
+                                " The rules in {} were updated.",
+                                sync.written.join(" and ")
+                            );
+                        }
+                        Err(e) => {
+                            let _ = write!(self.status, " (rules not refreshed: {e})");
+                        }
                     }
                 }
                 if let Err(e) = self.reload() {
@@ -1006,7 +1009,7 @@ mod tests {
         let mut harness = Harness::new();
         let file = harness.path("Runbook/Failover.md");
         let content = std::fs::read_to_string(&file).unwrap();
-        let body: String = (0..40).map(|i| format!("line {i}\n")).collect();
+        let body = (0..40).fold(String::new(), |all, i| all + &format!("line {i}\n"));
         std::fs::write(&file, format!("{content}{body}")).unwrap();
         harness.app.reload().unwrap();
         harness.select("Runbook/Failover.md");
@@ -1337,7 +1340,7 @@ mod tests {
         );
         harness.press(KeyCode::Esc);
         assert_eq!(harness.app.mode, Mode::Browse);
-        assert!(harness.app.filter.is_empty());
+        assert!(harness.app.filter.is_empty(), "{:?}", harness.app.filter);
 
         harness.press(KeyCode::Char('?'));
         assert_eq!(harness.app.mode, Mode::Help);

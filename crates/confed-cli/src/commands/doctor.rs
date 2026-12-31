@@ -4,6 +4,7 @@
 //! `--fix` applies the ones that are safe to automate.
 
 use crate::cli::DoctorArgs;
+use crate::commands::agent_docs;
 use crate::context::Context;
 use crate::output::Output;
 use confed_core::error::{ExitCode, Result};
@@ -15,19 +16,28 @@ use serde::Serialize;
 use serde_json::json;
 use std::fmt::Write;
 
+/// How a check came out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CheckStatus {
+    /// Nothing is wrong.
     Pass,
+    /// Something deserves attention.
     Warn,
+    /// Something is broken.
     Fail,
 }
 
+/// One check of `confed doctor` and how it came out.
 #[derive(Serialize)]
 pub struct Check {
+    /// What was checked, as it is named in the JSON output.
     pub name: &'static str,
+    /// How it came out.
     pub status: CheckStatus,
+    /// What was found.
     pub detail: String,
+    /// Whether `--fix` repaired it.
     pub fix_applied: bool,
 }
 
@@ -63,6 +73,15 @@ impl Check {
     }
 }
 
+/// Run `confed doctor`.
+///
+/// # Errors
+///
+/// Returns an error when a repair asked for with `--fix` cannot be made.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one step after another, sharing the report"
+)]
 pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
     let mut checks = Vec::new();
 
@@ -71,7 +90,7 @@ pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
             "workspace",
             "no .state.db here; run `confed init` or `confed clone <space>`",
         ));
-        return Ok(report(ctx, checks));
+        return Ok(report(ctx, &checks));
     }
     let root = ctx.workspace()?.root().to_path_buf();
     checks.push(Check::pass("workspace", format!("{}", root.display())));
@@ -218,13 +237,11 @@ pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
 
     match ctx.workspace()?.state().get_meta("last_fetch_at")? {
         Some(ts) => {
-            let age = chrono::DateTime::parse_from_rfc3339(&ts)
-                .map(|t| {
-                    chrono::Utc::now()
-                        .signed_duration_since(t.with_timezone(&chrono::Utc))
-                        .num_days()
-                })
-                .unwrap_or(0);
+            let age = chrono::DateTime::parse_from_rfc3339(&ts).map_or(0, |t| {
+                chrono::Utc::now()
+                    .signed_duration_since(t.with_timezone(&chrono::Utc))
+                    .num_days()
+            });
             checks.push(if age >= 7 {
                 Check::warn("last fetch", format!("{age} days ago; run `confed fetch`"))
             } else {
@@ -237,7 +254,6 @@ pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
         )),
     }
 
-    use crate::commands::agent_docs;
     let (missing_docs, stale_docs) = agent_docs::audit(&root);
     if missing_docs.is_empty() && stale_docs.is_empty() {
         checks.push(Check::pass(
@@ -308,7 +324,7 @@ pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
     checks.push(converter_self_test());
 
     if args.offline {
-        return Ok(report(ctx, checks));
+        return Ok(report(ctx, &checks));
     }
     let mut server_failure: Option<ExitCode> = None;
     match ctx.build_client() {
@@ -344,7 +360,7 @@ pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
         },
     }
 
-    let mut output = report(ctx, checks);
+    let mut output = report(ctx, &checks);
     let only_the_server = output.result["checks"].as_array().is_some_and(|c| {
         c.iter()
             .filter(|c| c["status"] == "fail")
@@ -473,13 +489,13 @@ fn agent_rules_check(ws: &Workspace, fix: bool) -> Option<Check> {
         ),
     };
 
-    Some(if !fix {
-        Check::warn(NAME, format!("{detail} (run with --fix)"))
-    } else {
+    Some(if fix {
         match agent_docs::sync_rules(ws) {
             Ok(_) => Check::warn(NAME, detail).fixed(),
             Err(e) => Check::fail(NAME, format!("{detail}; rewriting them failed: {e}")),
         }
+    } else {
+        Check::warn(NAME, format!("{detail} (run with --fix)"))
     })
 }
 
@@ -513,11 +529,11 @@ fn yes_no(value: bool) -> &'static str {
     }
 }
 
-pub(crate) fn report(ctx: &Context, checks: Vec<Check>) -> Output {
+pub(crate) fn report(ctx: &Context, checks: &[Check]) -> Output {
     let style = &ctx.style;
     let mut human = String::new();
 
-    for check in &checks {
+    for check in checks {
         let marker = match check.status {
             CheckStatus::Pass => style.green("ok  "),
             CheckStatus::Warn => style.yellow("warn"),

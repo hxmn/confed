@@ -99,7 +99,7 @@ impl<'a> Picker<'a> {
     pub fn on_key(&mut self, key: KeyEvent) {
         self.status.clear();
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let page = self.list_height.max(1) as isize;
+        let page = isize::try_from(self.list_height.max(1)).unwrap_or(isize::MAX);
         match key.code {
             KeyCode::Char('c') if ctrl => self.outcome = Some(Outcome::Cancelled),
             KeyCode::Char('u') if ctrl => self.set_query(String::new()),
@@ -111,7 +111,7 @@ impl<'a> Picker<'a> {
             KeyCode::PageUp => self.move_cursor(-page),
             KeyCode::PageDown => self.move_cursor(page),
             KeyCode::Home => self.set_cursor(0),
-            KeyCode::End => self.set_cursor(isize::MAX),
+            KeyCode::End => self.set_cursor(usize::MAX),
             KeyCode::Backspace => {
                 let mut query = self.query.clone();
                 query.pop();
@@ -140,15 +140,15 @@ impl<'a> Picker<'a> {
     }
 
     fn move_cursor(&mut self, delta: isize) {
-        self.set_cursor((self.cursor as isize).saturating_add(delta));
+        self.set_cursor(self.cursor.saturating_add_signed(delta));
     }
 
-    fn set_cursor(&mut self, target: isize) {
-        let len = self.rows().len() as isize;
+    fn set_cursor(&mut self, target: usize) {
+        let len = self.rows().len();
         if len == 0 {
             return;
         }
-        self.cursor = target.clamp(0, len - 1) as usize;
+        self.cursor = target.min(len - 1);
         self.refresh_preview();
     }
 
@@ -241,9 +241,7 @@ pub fn draw(frame: &mut Frame<'_>, picker: &mut Picker<'_>) {
     draw_list(frame, picker, left[1]);
     draw_preview(frame, picker, panes[1]);
 
-    let footer = if !picker.status.is_empty() {
-        Span::raw(format!(" {}", picker.status))
-    } else {
+    let footer = if picker.status.is_empty() {
         let esc = if picker.query.is_empty() {
             "cancel"
         } else {
@@ -253,6 +251,8 @@ pub fn draw(frame: &mut Frame<'_>, picker: &mut Picker<'_>) {
             format!(" type to search by title  ↑ ↓ move  Enter choose  Esc {esc}"),
             Style::default().fg(Color::DarkGray),
         )
+    } else {
+        Span::raw(format!(" {}", picker.status))
     };
     frame.render_widget(Paragraph::new(Line::from(footer)), chunks[2]);
 }
@@ -262,7 +262,7 @@ fn draw_search(frame: &mut Frame<'_>, picker: &Picker<'_>, area: Rect) {
     let column = area
         .x
         .saturating_add(1)
-        .saturating_add(query.width() as u16);
+        .saturating_add(u16::try_from(query.width()).unwrap_or(u16::MAX));
     frame.set_cursor_position(Position::new(
         column.min(area.right().saturating_sub(2)),
         area.y.saturating_add(1),
@@ -453,7 +453,7 @@ mod tests {
         type_text(&mut picker, "jq");
         assert_eq!(picker.query, "jq");
         assert_eq!(picker.outcome, None, "q types a q; it does not quit");
-        assert!(titles(&picker).is_empty());
+        assert!(titles(&picker).is_empty(), "{:?}", titles(&picker));
 
         press(&mut picker, KeyCode::Enter);
         assert_eq!(picker.outcome, None);
@@ -473,7 +473,7 @@ mod tests {
 
         press(&mut picker, KeyCode::Esc);
         assert_eq!(picker.outcome, None);
-        assert!(picker.query.is_empty());
+        assert!(picker.query.is_empty(), "{:?}", picker.query);
         let selected = picker.selected().expect("a row");
         assert_eq!(
             picker.tree.nodes[selected.node].label(),

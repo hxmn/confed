@@ -8,19 +8,25 @@
 //! file renders cleanly anywhere while staying machine-parseable. Users add new
 //! comments under a `confed:new` marker and resolve with `confed:resolve`.
 
-use crate::error::Result;
 use crate::state::CommentRecord;
 use confed_api::InlineAnchor;
+use std::fmt::Write as _;
 
+/// The name of the comments file in a sidecar directory.
 pub const COMMENTS_FILENAME: &str = "comments.md";
 
+/// Where on the page a comment in the sidecar belongs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SidecarKind {
+    /// Under the page.
     Footer,
+    /// On a piece of the page's text.
     Inline,
 }
 
 impl SidecarKind {
+    /// The name written in the sidecar.
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             SidecarKind::Footer => "footer",
@@ -29,43 +35,60 @@ impl SidecarKind {
     }
 }
 
+/// A comment in the sidecar: one from the server, or a draft.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SidecarComment {
     /// `None` for a draft that has not been pushed yet.
     pub id: Option<String>,
+    /// Where on the page it belongs.
     pub kind: SidecarKind,
+    /// The id of the comment it replies to.
     pub reply_to: Option<String>,
+    /// Who wrote it.
     pub author: Option<String>,
+    /// When it was written.
     pub date: Option<String>,
+    /// Whether its thread is resolved.
     pub resolved: bool,
+    /// The text an inline comment is on.
     pub anchor: Option<InlineAnchor>,
+    /// The comment, as Markdown.
     pub body: String,
 }
 
 impl SidecarComment {
+    /// Whether it has not been posted yet.
+    #[must_use]
     pub fn is_draft(&self) -> bool {
         self.id.is_none()
     }
 }
 
+/// The comments file of one page.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Sidecar {
+    /// The page the comments are on.
     pub page_id: String,
+    /// The page's title.
     pub title: String,
+    /// The comments, each thread followed by its replies.
     pub comments: Vec<SidecarComment>,
     /// Ids the user asked to resolve, via `<!-- confed:resolve id=… -->`.
     pub resolve_requests: Vec<String>,
 }
 
 impl Sidecar {
+    /// The comments that have not been posted.
     pub fn drafts(&self) -> impl Iterator<Item = &SidecarComment> {
         self.comments.iter().filter(|c| c.is_draft())
     }
 
+    /// The comments whose thread is still open.
     pub fn unresolved(&self) -> impl Iterator<Item = &SidecarComment> {
         self.comments.iter().filter(|c| !c.resolved)
     }
 
+    /// The inline comments whose text is no longer in the page.
     pub fn orphaned(&self) -> impl Iterator<Item = &SidecarComment> {
         self.comments
             .iter()
@@ -79,6 +102,7 @@ impl Sidecar {
 /// This is what tells a pull that a page's comments changed. It compares what
 /// a reader sees, not bytes: anchor context and layout are confed's own, and
 /// drafts and resolve requests are local work, not the server's.
+#[must_use]
 pub fn is_current(sidecar: &Sidecar, records: &[CommentRecord]) -> bool {
     let text = |body: &str| body.lines().map(str::trim).collect::<Vec<_>>().join("\n");
     let mut shown: Vec<_> = sidecar
@@ -121,6 +145,7 @@ pub fn is_current(sidecar: &Sidecar, records: &[CommentRecord]) -> bool {
 ///
 /// `drafts` are unpushed local entries, appended after the server threads so a
 /// refresh from `pull` never loses them.
+#[must_use]
 pub fn render(
     page_id: &str,
     title: &str,
@@ -128,7 +153,7 @@ pub fn render(
     drafts: &[SidecarComment],
 ) -> String {
     let mut out = String::new();
-    out.push_str(&format!("# Comments — {title} (page {page_id})\n"));
+    let _ = writeln!(out, "# Comments — {title} (page {page_id})");
 
     if comments.is_empty() && drafts.is_empty() {
         out.push_str("\nNo comments yet. Add one under a `confed:new` marker, or run\n");
@@ -168,6 +193,7 @@ pub fn render(
 /// [`render`], followed by the resolve requests still waiting to be pushed.
 /// Every rewrite of a sidecar goes through here, so queued work is never
 /// dropped by one.
+#[must_use]
 pub fn render_with_requests(
     page_id: &str,
     title: &str,
@@ -177,7 +203,7 @@ pub fn render_with_requests(
 ) -> String {
     let mut out = render(page_id, title, comments, drafts);
     for id in resolve_requests {
-        out.push_str(&format!("\n<!-- confed:resolve id={id} -->\n"));
+        let _ = writeln!(out, "\n<!-- confed:resolve id={id} -->");
     }
     out
 }
@@ -227,7 +253,7 @@ fn write_record(out: &mut String, record: &CommentRecord, depth: usize) {
         }
     }
 
-    out.push_str(&format!("{indent}<!-- {tag} {} -->\n", attrs.join(" ")));
+    let _ = writeln!(out, "{indent}<!-- {tag} {} -->", attrs.join(" "));
     for line in record.body_markdown.trim().lines() {
         out.push_str(indent.as_str());
         out.push_str(line);
@@ -251,7 +277,7 @@ fn write_draft(out: &mut String, draft: &SidecarComment) {
     } else {
         format!(" {}", attrs.join(" "))
     };
-    out.push_str(&format!("<!-- confed:new{suffix} -->\n"));
+    let _ = writeln!(out, "<!-- confed:new{suffix} -->");
     out.push_str(draft.body.trim());
     out.push('\n');
 }
@@ -272,7 +298,8 @@ fn quote(value: &str) -> String {
 }
 
 /// Parse a sidecar file back into structured comments.
-pub fn parse(text: &str) -> Result<Sidecar> {
+#[must_use]
+pub fn parse(text: &str) -> Sidecar {
     let mut sidecar = Sidecar::default();
 
     if let Some(header) = text.lines().find(|l| l.starts_with("# Comments")) {
@@ -316,7 +343,7 @@ pub fn parse(text: &str) -> Result<Sidecar> {
     sidecar
         .comments
         .retain(|c| !(c.is_draft() && c.body.is_empty()));
-    Ok(sidecar)
+    sidecar
 }
 
 enum Marker {
@@ -342,7 +369,7 @@ fn parse_marker(line: &str) -> Option<Marker> {
                 context_before: attrs.get("context-before").cloned().unwrap_or_default(),
                 context_after: attrs.get("context-after").cloned().unwrap_or_default(),
                 marker_ref: attrs.get("marker-ref").cloned(),
-                orphaned: attrs.get("orphaned").map(|v| v == "true").unwrap_or(false),
+                orphaned: attrs.get("orphaned").is_some_and(|v| v == "true"),
                 match_index: attrs
                     .get("occurrence")
                     .and_then(|n| n.parse::<usize>().ok())
@@ -359,7 +386,7 @@ fn parse_marker(line: &str) -> Option<Marker> {
                 reply_to: attrs.get("reply-to").cloned(),
                 author: attrs.get("author").cloned(),
                 date: attrs.get("date").cloned(),
-                resolved: attrs.get("resolved").map(|v| v == "true").unwrap_or(false),
+                resolved: attrs.get("resolved").is_some_and(|v| v == "true"),
                 anchor,
                 body: String::new(),
             })))
@@ -466,7 +493,7 @@ mod tests {
             record("98211", None, "Question?", "footer"),
             record("98230", Some("98211"), "Answer.", "footer"),
         ];
-        let parsed = parse(&render("163842", "Onboarding", &comments, &[])).unwrap();
+        let parsed = parse(&render("163842", "Onboarding", &comments, &[]));
 
         assert_eq!(parsed.page_id, "163842");
         assert_eq!(parsed.title, "Onboarding");
@@ -496,7 +523,7 @@ mod tests {
         assert!(text.contains("<!-- confed:inline id=77120"));
         assert!(text.contains(r#"anchor="first week checklist""#));
 
-        let parsed = parse(&text).unwrap();
+        let parsed = parse(&text);
         let anchor = parsed.comments[0].anchor.as_ref().unwrap();
         assert_eq!(anchor.text, "first week checklist");
         assert_eq!(anchor.context_before, "during your ");
@@ -525,7 +552,7 @@ mod tests {
             "{text}"
         );
 
-        let parsed = parse(&text).unwrap();
+        let parsed = parse(&text);
         assert_eq!(
             parsed.comments.len(),
             1,
@@ -550,7 +577,7 @@ mod tests {
             })
             .unwrap(),
         );
-        let parsed = parse(&render("1", "P", &[inline], &[])).unwrap();
+        let parsed = parse(&render("1", "P", &[inline], &[]));
         assert_eq!(parsed.orphaned().count(), 1);
     }
 
@@ -558,7 +585,7 @@ mod tests {
     fn drafts_are_recognized_and_have_no_id() {
         let text = "# Comments — Onboarding (page 163842)\n\n\
                     <!-- confed:new -->\nReviewed for Q3.\n";
-        let parsed = parse(text).unwrap();
+        let parsed = parse(text);
         assert_eq!(parsed.comments.len(), 1);
         assert!(parsed.comments[0].is_draft());
         assert_eq!(parsed.comments[0].body, "Reviewed for Q3.");
@@ -568,13 +595,13 @@ mod tests {
     #[test]
     fn a_draft_reply_records_its_parent() {
         let text = "<!-- confed:new reply-to=98211 -->\nYes, agreed.\n";
-        let parsed = parse(text).unwrap();
+        let parsed = parse(text);
         assert_eq!(parsed.comments[0].reply_to.as_deref(), Some("98211"));
     }
 
     #[test]
     fn an_empty_draft_marker_is_ignored() {
-        let parsed = parse("<!-- confed:new -->\n\n").unwrap();
+        let parsed = parse("<!-- confed:new -->\n\n");
         assert!(
             parsed.comments.is_empty(),
             "an empty draft must not be posted"
@@ -585,7 +612,7 @@ mod tests {
     fn resolve_requests_are_collected() {
         let text = "<!-- confed:comment id=1 author=\"A\" -->\nbody\n\n\
                     <!-- confed:resolve id=1 -->\n";
-        let parsed = parse(text).unwrap();
+        let parsed = parse(text);
         assert_eq!(parsed.resolve_requests, ["1"]);
         assert_eq!(parsed.comments.len(), 1);
     }
@@ -594,7 +621,7 @@ mod tests {
     fn resolved_state_round_trips_as_an_attribute() {
         let mut resolved = record("1", None, "Done.", "footer");
         resolved.resolved = true;
-        let parsed = parse(&render("1", "P", &[resolved], &[])).unwrap();
+        let parsed = parse(&render("1", "P", &[resolved], &[]));
         assert!(parsed.comments[0].resolved);
         assert_eq!(parsed.unresolved().count(), 0);
     }
@@ -617,7 +644,7 @@ mod tests {
             &[record("9", None, "Server comment", "footer")],
             &[draft],
         );
-        let parsed = parse(&text).unwrap();
+        let parsed = parse(&text);
 
         assert_eq!(parsed.comments.len(), 2);
         assert_eq!(parsed.drafts().count(), 1);
@@ -636,7 +663,7 @@ mod tests {
             ),
             record("77120", None, "Inline note.", "inline"),
         ];
-        let sidecar = parse(&render("163842", "Onboarding", &comments, &[])).unwrap();
+        let sidecar = parse(&render("163842", "Onboarding", &comments, &[]));
         assert!(is_current(&sidecar, &comments));
 
         let mut edited = comments.clone();
@@ -656,7 +683,7 @@ mod tests {
             "{}\n<!-- confed:new -->\nMine.\n\n<!-- confed:resolve id=77120 -->\n",
             render("163842", "Onboarding", &comments, &[])
         );
-        assert!(is_current(&parse(&text).unwrap(), &comments));
+        assert!(is_current(&parse(&text), &comments));
 
         assert!(is_current(&Sidecar::default(), &[]));
         assert!(!is_current(&Sidecar::default(), &comments));
@@ -671,7 +698,7 @@ mod tests {
         let text = render("163842", "Onboarding", &comments, &[]);
         assert!(text.contains("A reply to it."), "{text}");
         assert!(
-            is_current(&parse(&text).unwrap(), &comments),
+            is_current(&parse(&text), &comments),
             "every stored comment is shown"
         );
     }
@@ -690,14 +717,18 @@ mod tests {
         let text = render("1", "Onboarding", &[], &[]);
         assert!(text.contains("No comments yet"));
         assert!(text.contains("confed:new"));
-        assert!(parse(&text).unwrap().comments.is_empty());
+        assert!(
+            parse(&text).comments.is_empty(),
+            "{:?}",
+            parse(&text).comments
+        );
     }
 
     #[test]
     fn ordinary_markdown_around_markers_is_ignored() {
         let text = "# Comments — P (page 1)\n\nSome prose nobody asked for.\n\n\
                     <!-- confed:comment id=1 -->\nreal body\n";
-        let parsed = parse(text).unwrap();
+        let parsed = parse(text);
         assert_eq!(parsed.comments.len(), 1);
         assert_eq!(parsed.comments[0].body, "real body");
     }

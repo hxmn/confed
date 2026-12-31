@@ -10,12 +10,14 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+/// The name of the state database, which marks a workspace.
 pub const STATE_DB_FILENAME: &str = ".state.db";
+/// The version of the database's schema.
 pub const SCHEMA_VERSION: u32 = 2;
 
 /// Adds the resolved-people cache and a fingerprint of everything a page's
 /// rendering depended on, so pull can re-render when any of it changes.
-const SCHEMA_V2: &str = r#"
+const SCHEMA_V2: &str = r"
 CREATE TABLE users (
   id            TEXT PRIMARY KEY,
   id_attr       TEXT NOT NULL,
@@ -26,12 +28,12 @@ CREATE TABLE users (
 );
 
 ALTER TABLE pages ADD COLUMN render_key TEXT NOT NULL DEFAULT '';
-"#;
+";
 
 /// Tables added since, in a form any build can live with: created when
 /// missing, and never looked at by a confed that does not know them. That is
 /// what lets them arrive without a schema version of their own.
-const SCHEMA_ADDITIONS: &str = r#"
+const SCHEMA_ADDITIONS: &str = r"
 -- Attachments the server no longer lists, whose local copies a pull has yet to
 -- remove. `sha256` is the copy confed last wrote, so a file changed since is
 -- not taken for it.
@@ -41,9 +43,9 @@ CREATE TABLE IF NOT EXISTS removed_attachments (
   sha256   TEXT,
   PRIMARY KEY (page_id, filename)
 );
-"#;
+";
 
-const SCHEMA_V1: &str = r#"
+const SCHEMA_V1: &str = r"
 CREATE TABLE meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -134,29 +136,46 @@ CREATE TABLE sync_log (
   result       TEXT NOT NULL,
   detail       TEXT
 );
-"#;
+";
 
 /// The base record for a page: what the working file was materialized from.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PageRecord {
+    /// The page's id.
     pub page_id: String,
+    /// The page's title.
     pub title: String,
+    /// The name of its file, without the extension.
     pub slug: String,
+    /// The file, relative to the workspace.
     pub local_path: String,
+    /// The page above it, or `None` for a top-level page.
     pub parent_id: Option<String>,
+    /// Its place among its siblings.
     pub position: Option<i64>,
+    /// The version the file is based on.
     pub version: u32,
+    /// Its state on the server, such as `current`.
     pub status: String,
+    /// Its labels.
     pub labels: Vec<String>,
+    /// Who wrote this version.
     pub author: Option<String>,
+    /// When the page was created.
     pub created_at: Option<String>,
+    /// When this version was saved.
     pub updated_at: Option<String>,
     /// Storage-format body of the base version, uncompressed in memory.
     pub storage_body: String,
+    /// The hash of the storage body at the last sync.
     pub storage_hash: String,
+    /// The hash of the file's content at the last sync.
     pub markdown_hash: String,
+    /// The page's block map, as JSON.
     pub block_map: Option<String>,
+    /// Whether the last merge left conflicts.
     pub sync_state: SyncState,
+    /// When the page was last synced, in ISO 8601.
     pub synced_at: String,
     /// Fingerprint of everything the Markdown on disk was rendered from: the
     /// converter version and the people the page mentions. When it no longer
@@ -165,14 +184,19 @@ pub struct PageRecord {
     pub render_key: String,
 }
 
+/// Whether a page's file is ready to be pushed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SyncState {
+    /// No conflicts are left in it.
     Clean,
+    /// It has conflict markers to resolve.
     Conflicted,
 }
 
 impl SyncState {
+    /// The name stored in the database.
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             SyncState::Clean => "clean",
@@ -191,28 +215,48 @@ impl SyncState {
 /// What `fetch` last saw on the server.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RemotePage {
+    /// The page's id.
     pub page_id: String,
+    /// The page's title.
     pub title: String,
+    /// The page above it, or `None` for a top-level page.
     pub parent_id: Option<String>,
+    /// Its place among its siblings.
     pub position: Option<i64>,
+    /// The version on the server.
     pub version: u32,
+    /// Its state on the server, such as `current`.
     pub status: String,
+    /// Its labels.
     pub labels: Vec<String>,
+    /// Who wrote this version.
     pub author: Option<String>,
+    /// When the page was created.
     pub created_at: Option<String>,
+    /// When this version was saved.
     pub updated_at: Option<String>,
+    /// The body in storage format, when it was fetched.
     pub storage_body: Option<String>,
+    /// The hash of that body.
     pub storage_hash: Option<String>,
+    /// When confed read it from the server, in ISO 8601.
     pub fetched_at: String,
+    /// Whether the page is gone from the server.
     pub deleted: bool,
 }
 
+/// An attachment at the last sync.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AttachmentRecord {
+    /// The attachment's id.
     pub attachment_id: String,
+    /// The page it is attached to.
     pub page_id: String,
+    /// The file name.
     pub filename: String,
+    /// The MIME type.
     pub media_type: Option<String>,
+    /// The size in bytes.
     pub file_size: Option<u64>,
     /// The server's version of the attachment, as last listed.
     pub version: u32,
@@ -227,25 +271,38 @@ pub struct AttachmentRecord {
 /// be in the sidecar.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RemovedAttachment {
+    /// The page it was attached to.
     pub page_id: String,
+    /// The file name.
     pub filename: String,
     /// Hash of the copy confed last wrote, if it ever wrote one.
     pub sha256: Option<String>,
 }
 
+/// A comment at the last sync.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CommentRecord {
+    /// The comment's id.
     pub comment_id: String,
+    /// The page it is on.
     pub page_id: String,
+    /// The comment it replies to, or `None` when it starts a thread.
     pub parent_comment_id: Option<String>,
+    /// `footer` or `inline`.
     pub kind: String,
+    /// Who wrote it.
     pub author: Option<String>,
+    /// When it was written.
     pub created_at: Option<String>,
+    /// The text in storage format.
     pub body_storage: Option<String>,
+    /// The text as Markdown.
     pub body_markdown: String,
+    /// Whether its thread is resolved.
     pub resolved: bool,
     /// JSON-encoded `InlineAnchor` for inline comments.
     pub anchor: Option<String>,
+    /// When it was last synced, in ISO 8601.
     pub synced_at: Option<String>,
 }
 
@@ -256,44 +313,69 @@ pub struct UserRecord {
     pub id: String,
     /// Which `ri:user` attribute carried it.
     pub id_attr: String,
+    /// The username, on Data Center.
     pub username: Option<String>,
+    /// The name shown to people.
     pub display_name: String,
+    /// The address of the profile page.
     pub profile_url: String,
+    /// When confed read it from the server, in ISO 8601.
     pub fetched_at: String,
 }
 
+/// One line of the sync log.
 #[derive(Clone, Debug)]
 pub struct SyncLogEntry {
+    /// The line's number.
     pub id: i64,
+    /// When it was written, in ISO 8601.
     pub ts: String,
+    /// What was done, such as `pull` or `push`.
     pub op: String,
+    /// The page it was done to.
     pub page_id: Option<String>,
+    /// The version before.
     pub from_version: Option<u32>,
+    /// The version after.
     pub to_version: Option<u32>,
+    /// How it came out.
     pub result: String,
+    /// More about it, when there is more to say.
     pub detail: Option<String>,
 }
 
 /// A base page without its body. See [`StateDb::page_index`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct PageEntry {
+    /// The page's id.
     pub page_id: String,
+    /// The page's title.
     pub title: String,
+    /// The file, relative to the workspace.
     pub local_path: String,
+    /// The page above it, or `None` for a top-level page.
     pub parent_id: Option<String>,
+    /// The version the file is based on.
     pub version: u32,
 }
 
 /// A remote page without its body. See [`StateDb::remote_index`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct RemoteEntry {
+    /// The page's id.
     pub page_id: String,
+    /// The page's title.
     pub title: String,
+    /// The page above it, or `None` for a top-level page.
     pub parent_id: Option<String>,
+    /// The version on the server.
     pub version: u32,
+    /// Whether the page is gone from the server.
     pub deleted: bool,
 }
 
+/// The state database: what each page was at the last sync, and what the last fetch
+/// found.
 #[derive(Debug)]
 pub struct StateDb {
     conn: Connection,
@@ -308,6 +390,11 @@ pub struct StateDb {
 
 impl StateDb {
     /// Open an existing state DB, or fail with the "not initialized" error.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the directory is not a workspace, or its database cannot
+    /// be read.
     pub fn open(dir: &Path) -> Result<Self> {
         let path = dir.join(STATE_DB_FILENAME);
         if !path.exists() {
@@ -320,6 +407,10 @@ impl StateDb {
     }
 
     /// Create the state DB, or open it if it already exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be created.
     pub fn create(dir: &Path) -> Result<Self> {
         let path = dir.join(STATE_DB_FILENAME);
         let conn = Connection::open(&path)?;
@@ -330,6 +421,11 @@ impl StateDb {
         Ok(db)
     }
 
+    /// A database in memory, for tests.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be created.
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
         let db = Self::configure(conn, PathBuf::from(":memory:"))?;
@@ -348,14 +444,21 @@ impl StateDb {
         })
     }
 
+    /// The file the database is in.
     pub fn path(&self) -> &Path {
         &self.path
     }
 
+    /// The connection, for queries this type has no method for.
     pub fn conn(&self) -> &Connection {
         &self.conn
     }
 
+    /// Start a transaction; it is rolled back unless it is committed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database refuses the transaction.
     pub fn transaction(&mut self) -> Result<Transaction<'_>> {
         Ok(self.conn.transaction()?)
     }
@@ -363,6 +466,11 @@ impl StateDb {
     /// Run `f` as one transaction: every write it makes lands, or none does.
     /// Inside another, it joins that one, so a function can be atomic on its
     /// own and still part of a larger whole.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `f` fails, or the transaction cannot be committed. Nothing
+    /// is kept then.
     pub fn atomically<T>(&self, f: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
         let began = self.begin()?;
         let result = f(self);
@@ -373,6 +481,10 @@ impl StateDb {
     /// Open a transaction unless one is open already, saying which. Pair it
     /// with [`Self::finish`]; [`Self::atomically`] does both, for code that
     /// does not need the workspace while the transaction is open.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database refuses the transaction.
     pub fn begin(&self) -> Result<bool> {
         if !self.conn.is_autocommit() {
             return Ok(false);
@@ -384,6 +496,10 @@ impl StateDb {
 
     /// Commit what [`Self::begin`] opened when `ok`, roll it back otherwise.
     /// Does nothing when `began` is false: the outer transaction decides.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database refuses the transaction.
     pub fn finish(&self, began: bool, ok: bool) -> Result<()> {
         if !began {
             return Ok(());
@@ -438,12 +554,21 @@ impl StateDb {
     }
 
     /// Cheap corruption check, used by `confed doctor`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be read.
     pub fn integrity_check(&self) -> Result<String> {
         Ok(self
             .conn
             .query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))?)
     }
 
+    /// A stored setting of the workspace.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be read.
     pub fn get_meta(&self, key: &str) -> Result<Option<String>> {
         Ok(self
             .conn
@@ -453,6 +578,11 @@ impl StateDb {
             .optional()?)
     }
 
+    /// Store a setting of the workspace.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be written.
     pub fn set_meta(&self, key: &str, value: &str) -> Result<()> {
         if matches!(key, "base_url" | "flavor" | "space_key") {
             self.touch_index();
@@ -465,6 +595,11 @@ impl StateDb {
         Ok(())
     }
 
+    /// Remove a setting of the workspace.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be written.
     pub fn delete_meta(&self, key: &str) -> Result<()> {
         if matches!(key, "base_url" | "flavor" | "space_key") {
             self.touch_index();
@@ -474,6 +609,11 @@ impl StateDb {
         Ok(())
     }
 
+    /// Every stored setting, by key.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be read.
     pub fn all_meta(&self) -> Result<Vec<(String, String)>> {
         let mut stmt = self
             .conn
@@ -482,6 +622,11 @@ impl StateDb {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
+    /// Record a page as synced, replacing what was recorded.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be written.
     pub fn upsert_page(&self, page: &PageRecord) -> Result<()> {
         let before: Option<(String, String, Option<String>)> = self
             .conn
@@ -512,6 +657,11 @@ impl StateDb {
         self.index_generation.set(self.index_generation.get() + 1);
     }
 
+    /// The synced page with this id.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be read.
     pub fn get_page(&self, page_id: &str) -> Result<Option<PageRecord>> {
         Ok(self
             .conn
@@ -526,6 +676,11 @@ impl StateDb {
             .optional()?)
     }
 
+    /// The synced page whose file is at this path.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be read.
     pub fn get_page_by_path(&self, local_path: &str) -> Result<Option<PageRecord>> {
         Ok(self
             .conn
@@ -540,6 +695,11 @@ impl StateDb {
             .optional()?)
     }
 
+    /// Every synced page, by path.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be read.
     pub fn all_pages(&self) -> Result<Vec<PageRecord>> {
         let mut stmt = self.conn.prepare(
             "SELECT page_id, title, slug, local_path, parent_id, position, version, status,
@@ -554,6 +714,10 @@ impl StateDb {
     /// [`Self::all_pages`] without the bodies and block maps, which are left
     /// empty: for what compares hashes and versions only, such as `status`.
     /// Decompressing every body of a large space costs most of a scan.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be read.
     pub fn all_pages_meta(&self) -> Result<Vec<PageRecord>> {
         let mut stmt = self.conn.prepare(
             "SELECT page_id, title, slug, local_path, parent_id, position, version, status,
@@ -567,6 +731,10 @@ impl StateDb {
 
     /// [`Self::all_remote`] the same way: a stored body reads as `Some("")`,
     /// one still owed as `None`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be read.
     pub fn all_remote_meta(&self) -> Result<Vec<RemotePage>> {
         let mut stmt = self.conn.prepare(
             "SELECT page_id, title, parent_id, position, version, status, labels, author,
@@ -581,6 +749,10 @@ impl StateDb {
 
     /// Every page's identity and place, without its body: for what needs the
     /// whole space but none of its content (links, titles, paths).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be read.
     pub fn page_index(&self) -> Result<Vec<PageEntry>> {
         let mut stmt = self.conn.prepare(
             "SELECT page_id, title, local_path, parent_id, version FROM pages ORDER BY local_path",
@@ -598,6 +770,10 @@ impl StateDb {
     }
 
     /// [`Self::page_index`] for what fetch last saw.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be read.
     pub fn remote_index(&self) -> Result<Vec<RemoteEntry>> {
         let mut stmt = self.conn.prepare(
             "SELECT page_id, title, parent_id, version, deleted FROM remote_pages ORDER BY page_id",
@@ -614,6 +790,11 @@ impl StateDb {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
+    /// Forget a synced page.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be written.
     pub fn delete_page(&self, page_id: &str) -> Result<()> {
         self.touch_index();
         self.atomically(|db| {
@@ -633,6 +814,11 @@ impl StateDb {
         })
     }
 
+    /// Record whether a page's file has conflicts.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be written.
     pub fn set_sync_state(&self, page_id: &str, state: SyncState) -> Result<()> {
         self.conn.execute(
             "UPDATE pages SET sync_state = ?2 WHERE page_id = ?1",
@@ -641,6 +827,11 @@ impl StateDb {
         Ok(())
     }
 
+    /// Record a page as the last fetch found it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be written.
     pub fn upsert_remote(&self, page: &RemotePage) -> Result<()> {
         let before: Option<(String, i32)> = self
             .conn
@@ -650,12 +841,17 @@ impl StateDb {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        if before != Some((page.title.clone(), page.deleted as i32)) {
+        if before != Some((page.title.clone(), i32::from(page.deleted))) {
             self.touch_index();
         }
         upsert_remote_on(&self.conn, page)
     }
 
+    /// The page with this id, as the last fetch found it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be read.
     pub fn get_remote(&self, page_id: &str) -> Result<Option<RemotePage>> {
         Ok(self
             .conn
@@ -669,6 +865,11 @@ impl StateDb {
             .optional()?)
     }
 
+    /// Every page the last fetch found.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be read.
     pub fn all_remote(&self) -> Result<Vec<RemotePage>> {
         let mut stmt = self.conn.prepare(
             "SELECT page_id, title, parent_id, position, version, status, labels, author,
@@ -679,6 +880,11 @@ impl StateDb {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
+    /// Record that a page is gone from the server.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be written.
     pub fn mark_remote_deleted(&self, page_id: &str) -> Result<()> {
         self.touch_index();
         self.conn.execute(
@@ -688,6 +894,11 @@ impl StateDb {
         Ok(())
     }
 
+    /// Forget what the last fetch found of a page.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be written.
     pub fn delete_remote(&self, page_id: &str) -> Result<()> {
         self.touch_index();
         self.conn.execute(
@@ -697,6 +908,11 @@ impl StateDb {
         Ok(())
     }
 
+    /// Record an attachment as synced.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be written.
     pub fn upsert_attachment(&self, a: &AttachmentRecord) -> Result<()> {
         self.conn.execute(
             "INSERT INTO attachments
@@ -712,15 +928,20 @@ impl StateDb {
                 a.page_id,
                 a.filename,
                 a.media_type,
-                a.file_size.map(|v| v as i64),
+                a.file_size.and_then(|v| i64::try_from(v).ok()),
                 a.version,
                 a.sha256,
-                a.downloaded as i32,
+                i32::from(a.downloaded),
             ],
         )?;
         Ok(())
     }
 
+    /// The recorded attachments of a page.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be read.
     pub fn page_attachments(&self, page_id: &str) -> Result<Vec<AttachmentRecord>> {
         let mut stmt = self.conn.prepare(
             "SELECT attachment_id, page_id, filename, media_type, file_size, version, sha256, downloaded
@@ -732,7 +953,9 @@ impl StateDb {
                 page_id: r.get(1)?,
                 filename: r.get(2)?,
                 media_type: r.get(3)?,
-                file_size: r.get::<_, Option<i64>>(4)?.map(|v| v as u64),
+                file_size: r
+                    .get::<_, Option<i64>>(4)?
+                    .and_then(|v| u64::try_from(v).ok()),
                 version: r.get(5)?,
                 sha256: r.get(6)?,
                 downloaded: r.get::<_, i32>(7)? != 0,
@@ -741,6 +964,11 @@ impl StateDb {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
+    /// Forget an attachment.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be written.
     pub fn delete_attachment(&self, attachment_id: &str) -> Result<()> {
         self.conn.execute(
             "DELETE FROM attachments WHERE attachment_id = ?1",
@@ -749,6 +977,11 @@ impl StateDb {
         Ok(())
     }
 
+    /// Forget every attachment of a page.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be written.
     pub fn clear_page_attachments(&self, page_id: &str) -> Result<()> {
         self.conn.execute(
             "DELETE FROM attachments WHERE page_id = ?1",
@@ -759,6 +992,10 @@ impl StateDb {
 
     /// Remember that the server no longer has this attachment, so the next
     /// pull removes the copy in the sidecar and a push does not upload it back.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be written.
     pub fn note_removed_attachment(
         &self,
         page_id: &str,
@@ -773,6 +1010,11 @@ impl StateDb {
         Ok(())
     }
 
+    /// The attachments of a page that are to be deleted on the server.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be read.
     pub fn removed_attachments(&self, page_id: &str) -> Result<Vec<RemovedAttachment>> {
         let mut stmt = self.conn.prepare(
             "SELECT page_id, filename, sha256 FROM removed_attachments
@@ -789,6 +1031,10 @@ impl StateDb {
     }
 
     /// The removal was dealt with, or the name is an attachment again.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be written.
     pub fn forget_removed_attachment(&self, page_id: &str, filename: &str) -> Result<()> {
         self.conn.execute(
             "DELETE FROM removed_attachments WHERE page_id = ?1 AND filename = ?2",
@@ -797,6 +1043,11 @@ impl StateDb {
         Ok(())
     }
 
+    /// Record a comment as synced.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be written.
     pub fn upsert_comment(&self, c: &CommentRecord) -> Result<()> {
         self.conn.execute(
             "INSERT INTO comments
@@ -818,7 +1069,7 @@ impl StateDb {
                 c.created_at,
                 c.body_storage.as_ref().map(|b| compress(b)).transpose()?,
                 c.body_markdown,
-                c.resolved as i32,
+                i32::from(c.resolved),
                 c.anchor,
                 c.synced_at,
             ],
@@ -828,6 +1079,10 @@ impl StateDb {
 
     /// The page a comment is on, by the comment's id: one lookup, where
     /// scanning every page's comments costs the whole space.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be written.
     pub fn comment_page(&self, comment_id: &str) -> Result<Option<String>> {
         Ok(self
             .conn
@@ -839,6 +1094,11 @@ impl StateDb {
             .optional()?)
     }
 
+    /// The recorded comments of a page.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be read.
     pub fn page_comments(&self, page_id: &str) -> Result<Vec<CommentRecord>> {
         let mut stmt = self.conn.prepare(
             "SELECT comment_id, page_id, parent_comment_id, kind, author, created_at,
@@ -864,6 +1124,11 @@ impl StateDb {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
+    /// Forget a comment.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be written.
     pub fn delete_comment(&self, comment_id: &str) -> Result<()> {
         self.conn.execute(
             "DELETE FROM comments WHERE comment_id = ?1",
@@ -872,6 +1137,11 @@ impl StateDb {
         Ok(())
     }
 
+    /// Forget every comment of a page.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be written.
     pub fn clear_page_comments(&self, page_id: &str) -> Result<()> {
         self.conn
             .execute("DELETE FROM comments WHERE page_id = ?1", params![page_id])?;
@@ -879,6 +1149,10 @@ impl StateDb {
     }
 
     /// Remember a person so their mentions render without another lookup.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be written.
     pub fn upsert_user(&self, user: &UserRecord) -> Result<()> {
         self.touch_index();
         self.conn.execute(
@@ -900,6 +1174,11 @@ impl StateDb {
         Ok(())
     }
 
+    /// Every person confed knows.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be read.
     pub fn all_users(&self) -> Result<Vec<UserRecord>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, id_attr, username, display_name, profile_url, fetched_at FROM users",
@@ -917,10 +1196,20 @@ impl StateDb {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
+    /// The person with this id.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be read.
     pub fn get_user(&self, id: &str) -> Result<Option<UserRecord>> {
         Ok(self.all_users()?.into_iter().find(|u| u.id == id))
     }
 
+    /// Remember that a page has to be fetched, and which parts of it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be written.
     pub fn enqueue_fetch(&self, page_id: &str, needs: &[&str]) -> Result<()> {
         self.conn.execute(
             "INSERT INTO fetch_queue (page_id, needs, done) VALUES (?1, ?2, 0)
@@ -931,6 +1220,10 @@ impl StateDb {
     }
 
     /// Ask for more of a page without dropping what is already owed for it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be written.
     pub fn enqueue_fetch_also(&self, page_id: &str, needs: &[&str]) -> Result<()> {
         let owed = self.pending_fetch(page_id)?.unwrap_or_default();
         let mut all: Vec<&str> = owed.iter().map(String::as_str).collect();
@@ -938,6 +1231,11 @@ impl StateDb {
         self.enqueue_fetch(page_id, &all)
     }
 
+    /// The pages still to fetch, each with the parts it needs.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be read.
     pub fn pending_fetches(&self) -> Result<Vec<(String, Vec<String>)>> {
         let mut stmt = self
             .conn
@@ -954,6 +1252,11 @@ impl StateDb {
         Ok(out)
     }
 
+    /// Record that a page has been fetched.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be written.
     pub fn mark_fetch_done(&self, page_id: &str) -> Result<()> {
         self.conn.execute(
             "UPDATE fetch_queue SET done = 1 WHERE page_id = ?1",
@@ -963,6 +1266,10 @@ impl StateDb {
     }
 
     /// What is still owed for one page, if anything is.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be read.
     pub fn pending_fetch(&self, page_id: &str) -> Result<Option<Vec<String>>> {
         let needs: Option<String> = self
             .conn
@@ -979,6 +1286,10 @@ impl StateDb {
     /// `comments` — without the page itself: take that off the entry, and
     /// settle it once nothing is left. An entry still waiting for the body
     /// stays whole, or the page would never be fetched.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be written.
     pub fn mark_fetched(&self, page_id: &str, read: &[&str]) -> Result<()> {
         let Some(needs) = self.pending_fetch(page_id)? else {
             return Ok(());
@@ -999,15 +1310,29 @@ impl StateDb {
     }
 
     /// [`Self::mark_fetched`] for a page's comments.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be written.
     pub fn mark_comments_fetched(&self, page_id: &str) -> Result<()> {
         self.mark_fetched(page_id, &["comments"])
     }
 
+    /// Forget every page still to fetch.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be written.
     pub fn clear_fetch_queue(&self) -> Result<()> {
         self.conn.execute("DELETE FROM fetch_queue", [])?;
         Ok(())
     }
 
+    /// How many pages of the queue are done, and how many there are.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be read.
     pub fn fetch_queue_len(&self) -> Result<(usize, usize)> {
         let total: i64 = self
             .conn
@@ -1017,9 +1342,17 @@ impl StateDb {
                 .query_row("SELECT COUNT(*) FROM fetch_queue WHERE done = 1", [], |r| {
                     r.get(0)
                 })?;
-        Ok((done as usize, total as usize))
+        Ok((
+            usize::try_from(done).unwrap_or(0),
+            usize::try_from(total).unwrap_or(0),
+        ))
     }
 
+    /// Add a line to the sync log.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be written.
     pub fn log(
         &self,
         op: &str,
@@ -1037,6 +1370,11 @@ impl StateDb {
         Ok(())
     }
 
+    /// The last `limit` lines of the sync log, newest first, for one page or for all.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be read.
     pub fn recent_log(&self, limit: usize, page_id: Option<&str>) -> Result<Vec<SyncLogEntry>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, ts, op, page_id, from_version, to_version, result, detail
@@ -1044,23 +1382,30 @@ impl StateDb {
              WHERE (?1 IS NULL OR page_id = ?1)
              ORDER BY id DESC LIMIT ?2",
         )?;
-        let rows = stmt.query_map(params![page_id, limit as i64], |r| {
-            Ok(SyncLogEntry {
-                id: r.get(0)?,
-                ts: r.get(1)?,
-                op: r.get(2)?,
-                page_id: r.get(3)?,
-                from_version: r.get(4)?,
-                to_version: r.get(5)?,
-                result: r.get(6)?,
-                detail: r.get(7)?,
-            })
-        })?;
+        let rows = stmt.query_map(
+            params![page_id, i64::try_from(limit).unwrap_or(i64::MAX)],
+            |r| {
+                Ok(SyncLogEntry {
+                    id: r.get(0)?,
+                    ts: r.get(1)?,
+                    op: r.get(2)?,
+                    page_id: r.get(3)?,
+                    from_version: r.get(4)?,
+                    to_version: r.get(5)?,
+                    result: r.get(6)?,
+                    detail: r.get(7)?,
+                })
+            },
+        )?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 }
 
 /// Upsert usable inside a transaction as well as on the connection.
+///
+/// # Errors
+///
+/// Returns an error when the database cannot be written.
 pub fn upsert_page_on(conn: &Connection, page: &PageRecord) -> Result<()> {
     conn.execute(
         "INSERT INTO pages
@@ -1102,6 +1447,11 @@ pub fn upsert_page_on(conn: &Connection, page: &PageRecord) -> Result<()> {
     Ok(())
 }
 
+/// Record a page as the last fetch found it, inside a transaction.
+///
+/// # Errors
+///
+/// Returns an error when the database cannot be written.
 pub fn upsert_remote_on(conn: &Connection, page: &RemotePage) -> Result<()> {
     conn.execute(
         "INSERT INTO remote_pages
@@ -1133,7 +1483,7 @@ pub fn upsert_remote_on(conn: &Connection, page: &RemotePage) -> Result<()> {
                 .transpose()?,
             page.storage_hash,
             page.fetched_at,
-            page.deleted as i32,
+            i32::from(page.deleted),
         ],
     )?;
     Ok(())
@@ -1208,10 +1558,14 @@ fn decompress(bytes: &[u8]) -> Result<String> {
     String::from_utf8(raw).map_err(|e| ConfedError::Other(format!("stored body is not UTF-8: {e}")))
 }
 
+/// The time now, in ISO 8601.
+#[must_use]
 pub fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
+/// The SHA-256 of a text, in hexadecimal.
+#[must_use]
 pub fn hash_str(text: &str) -> String {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
@@ -1406,9 +1760,21 @@ mod tests {
             .unwrap();
 
         db.delete_page("1").unwrap();
-        assert!(db.page_attachments("1").unwrap().is_empty());
-        assert!(db.removed_attachments("1").unwrap().is_empty());
-        assert!(db.page_comments("1").unwrap().is_empty());
+        assert!(
+            db.page_attachments("1").unwrap().is_empty(),
+            "{:?}",
+            db.page_attachments("1").unwrap()
+        );
+        assert!(
+            db.removed_attachments("1").unwrap().is_empty(),
+            "{:?}",
+            db.removed_attachments("1").unwrap()
+        );
+        assert!(
+            db.page_comments("1").unwrap().is_empty(),
+            "{:?}",
+            db.page_comments("1").unwrap()
+        );
     }
 
     #[test]
@@ -1446,7 +1812,11 @@ mod tests {
                 .unwrap();
         }
         let db = StateDb::open(dir.path()).unwrap();
-        assert!(db.removed_attachments("1").unwrap().is_empty());
+        assert!(
+            db.removed_attachments("1").unwrap().is_empty(),
+            "{:?}",
+            db.removed_attachments("1").unwrap()
+        );
         assert_eq!(
             db.get_meta("schema_version").unwrap().as_deref(),
             Some(SCHEMA_VERSION.to_string().as_str()),
@@ -1568,7 +1938,11 @@ mod tests {
         let entries = db.recent_log(10, Some("1")).unwrap();
         assert_eq!(entries[0].op, "push");
         assert_eq!(entries[1].op, "pull");
-        assert!(db.recent_log(10, Some("nope")).unwrap().is_empty());
+        assert!(
+            db.recent_log(10, Some("nope")).unwrap().is_empty(),
+            "{:?}",
+            db.recent_log(10, Some("nope")).unwrap()
+        );
     }
 
     #[test]

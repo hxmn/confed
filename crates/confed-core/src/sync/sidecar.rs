@@ -1,7 +1,9 @@
 //! What a page's sidecar directory holds of its attachments, and whether a
 //! copy there is the one confed wrote.
 
-use super::*;
+use super::{
+    attachments, write_atomic, AttachmentRecord, AttachmentRef, PageRecord, Path, Result, Workspace,
+};
 
 /// What bringing one page's sidecar in line with its attachments did.
 #[derive(Default)]

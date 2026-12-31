@@ -1,7 +1,10 @@
 //! Inline comment marks in page bodies: which threads show, and keeping the
 //! marks in a file in step with the comments.
 
-use super::*;
+use super::{
+    marks, merge, write_atomic, CommentRecord, ConfedError, HashMap, InlineMark, Mark, MarkId,
+    MarkIssue, MarkdownFile, Path, PlacedMark, Result, Workspace,
+};
 
 /// How inline comment marks are written into page bodies (design 06 §7).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,6 +18,8 @@ pub enum MarksMode {
 }
 
 impl MarksMode {
+    /// The mode with this name, or `None` for any other.
+    #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
         match value.trim() {
             "full" => Some(MarksMode::Full),
@@ -24,6 +29,8 @@ impl MarksMode {
         }
     }
 
+    /// The name stored in the configuration.
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             MarksMode::Full => "full",
@@ -36,6 +43,7 @@ impl MarksMode {
 /// Workspace setting that selects the [`MarksMode`].
 pub const MARKS_MODE_KEY: &str = "comments.marks";
 
+/// The mode this workspace is set to.
 pub fn marks_mode(ws: &Workspace) -> MarksMode {
     ws.state()
         .get_meta(MARKS_MODE_KEY)
@@ -47,6 +55,10 @@ pub fn marks_mode(ws: &Workspace) -> MarksMode {
 
 /// A page's open inline comments, keyed by Confluence marker ref, for the
 /// converter to place as marks.
+///
+/// # Errors
+///
+/// Returns an error when the state database cannot be read.
 pub fn inline_marks_for(ws: &Workspace, page_id: &str) -> Result<HashMap<String, InlineMark>> {
     let mode = marks_mode(ws);
     if mode == MarksMode::Off {
@@ -139,6 +151,7 @@ pub(super) fn live_inline(
 /// so a draft on a paragraph's first word is written a character in —
 /// `Ф<!--c new …-->раза 2.` — and still means `Фраза 2.`. Everything that
 /// reports or posts a draft goes through here, so they cannot disagree.
+#[must_use]
 pub fn draft_span(body: &str, draft: &Mark) -> Option<(usize, usize)> {
     let end = draft.end?;
     Some((marks::intended_start(body, draft.start), end))
@@ -146,6 +159,7 @@ pub fn draft_span(body: &str, draft: &Mark) -> Option<(usize, usize)> {
 
 /// The anchor a body draft creates: the span's plain text plus which
 /// occurrence of it on the page is meant, so repeated text is no obstacle.
+#[must_use]
 pub fn draft_anchor(body: &str, start: usize, end: usize) -> confed_api::InlineAnchor {
     let selection = marks::plain_text(&body[start..end]).trim().to_string();
     let before = marks::plain_text(&body[..start]);
@@ -164,6 +178,10 @@ pub fn draft_anchor(body: &str, start: usize, end: usize) -> confed_api::InlineA
 }
 
 /// Refuse to push a page whose `new` marks cannot be posted as written.
+///
+/// # Errors
+///
+/// Returns an error when a draft has no comment, marks no text, or is not closed.
 pub fn validate_drafts(file: &MarkdownFile, path: &str) -> Result<()> {
     for issue in &file.mark_issues {
         if !issue.id().is_new() {
@@ -213,6 +231,10 @@ pub fn validate_drafts(file: &MarkdownFile, path: &str) -> Result<()> {
 /// whose comment is resolved or gone is removed; drafts stay.
 /// Only the body is rewritten, and only when the layer changed. A conflicted
 /// file is left alone.
+///
+/// # Errors
+///
+/// Returns an error when the workspace cannot be read or written.
 pub fn sync_marks(ws: &mut Workspace, page_id: &str, page_path: &str) -> Result<()> {
     let mode = marks_mode(ws);
 

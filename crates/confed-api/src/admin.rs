@@ -10,9 +10,14 @@
 
 use crate::client::ConfluenceClient;
 use crate::error::ApiResult;
-use crate::types::*;
+use crate::types::{
+    Group, NewUser, RoleAssignment, RoleMode, SpaceOperation, SpacePermission, SpaceRole, Subject,
+    User, UserUpdate,
+};
 use async_trait::async_trait;
 
+/// What an administrator can ask of a Confluence server beyond reading and writing
+/// pages: spaces, users, groups and permissions.
 #[async_trait]
 pub trait AdminClient: ConfluenceClient {
     /// Create a user in the server's own directory.
@@ -24,6 +29,7 @@ pub trait AdminClient: ConfluenceClient {
         ))
     }
 
+    /// Change a user's full name or email address.
     async fn update_user(&self, username: &str, update: &UserUpdate) -> ApiResult<()> {
         let _ = (username, update);
         Err(crate::error::ApiError::unsupported(
@@ -42,6 +48,7 @@ pub trait AdminClient: ConfluenceClient {
         ))
     }
 
+    /// Delete a user.
     async fn delete_user(&self, username: &str) -> ApiResult<()> {
         let _ = username;
         Err(crate::error::ApiError::unsupported(
@@ -59,6 +66,7 @@ pub trait AdminClient: ConfluenceClient {
         ))
     }
 
+    /// The groups of the server, at most `limit` of them.
     async fn list_groups(&self, limit: Option<usize>) -> ApiResult<Vec<Group>> {
         let _ = limit;
         Err(crate::error::ApiError::unsupported(
@@ -67,6 +75,7 @@ pub trait AdminClient: ConfluenceClient {
         ))
     }
 
+    /// Create a group with nobody in it.
     async fn create_group(&self, name: &str) -> ApiResult<Group> {
         let _ = name;
         Err(crate::error::ApiError::unsupported(
@@ -75,6 +84,7 @@ pub trait AdminClient: ConfluenceClient {
         ))
     }
 
+    /// Delete a group; the people in it stay.
     async fn delete_group(&self, name: &str) -> ApiResult<()> {
         let _ = name;
         Err(crate::error::ApiError::unsupported(
@@ -83,6 +93,7 @@ pub trait AdminClient: ConfluenceClient {
         ))
     }
 
+    /// The people in a group, at most `limit` of them.
     async fn group_members(&self, group: &str, limit: Option<usize>) -> ApiResult<Vec<User>> {
         let _ = (group, limit);
         Err(crate::error::ApiError::unsupported(
@@ -91,6 +102,7 @@ pub trait AdminClient: ConfluenceClient {
         ))
     }
 
+    /// Put a user in a group.
     async fn add_group_member(&self, group: &str, user: &str) -> ApiResult<()> {
         let _ = (group, user);
         Err(crate::error::ApiError::unsupported(
@@ -99,6 +111,7 @@ pub trait AdminClient: ConfluenceClient {
         ))
     }
 
+    /// Take a user out of a group.
     async fn remove_group_member(&self, group: &str, user: &str) -> ApiResult<()> {
         let _ = (group, user);
         Err(crate::error::ApiError::unsupported(
@@ -158,6 +171,7 @@ pub trait AdminClient: ConfluenceClient {
         ))
     }
 
+    /// Who has which role in a space.
     async fn space_role_assignments(&self, space_key: &str) -> ApiResult<Vec<RoleAssignment>> {
         let _ = space_key;
         Err(crate::error::ApiError::unsupported(

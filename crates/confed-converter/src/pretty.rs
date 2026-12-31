@@ -125,6 +125,7 @@ fn is_block_level(el: &Element) -> bool {
 /// Lay out a storage fragment across lines, indented two spaces per level.
 ///
 /// Unparseable input is returned unchanged: a printer is not the place to fail.
+#[must_use]
 pub fn format(src: &str) -> String {
     let Ok(nodes) = dom::parse_fragment(src) else {
         return src.to_string();
@@ -148,6 +149,7 @@ pub fn format(src: &str) -> String {
 /// Two fragments with the same `minify` differ only in ways no renderer can
 /// see, which is how "the printer did not change the document" is stated as a
 /// test rather than as a hope.
+#[must_use]
 pub fn minify(src: &str) -> String {
     let Ok(nodes) = dom::parse_fragment(src) else {
         return src.to_string();
