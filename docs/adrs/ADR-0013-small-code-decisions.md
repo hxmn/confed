@@ -2155,3 +2155,20 @@ The plan scrolls; the line saying how to confirm it never does.
 **Drop cannot await, so the deletion gets its own runtime.** (`confed/tests/live/mod.rs`)
 
 Drop cannot await: the deletion runs on a runtime of its own.
+
+## Toolchain
+
+### D275
+
+**Fuzzing runs on nightly.** (`Makefile`)
+
+cargo-fuzz needs the sanitizer flags only nightly accepts. Nothing that is built, tested or
+released uses it: `make fuzz` is run by hand, and its crate is outside the workspace.
+
+### D276
+
+**Cargo features are trimmed to what is used.** (`Cargo.toml`)
+
+chrono, futures, globset, proptest, rusqlite, sha2, tracing and zstd enable features by
+default that confed does not use: WebAssembly clocks and SQLite, forked test processes, the
+instrumentation macros, legacy zstd formats. Each is declared without them.

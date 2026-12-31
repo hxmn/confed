@@ -17,9 +17,6 @@ jobs:
   # is the only place it runs: no push or pull request is checked on GitHub.
   ci:
     uses: ./.github/workflows/ci.yml
-    permissions:
-      contents: read
-      checks: write
 
   verify:
     name: package check and tag
@@ -27,9 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
-        with:
-          toolchain: stable
+      - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # Before the GitHub release is made, not only before the publish.
       - name: The tag names the version in Cargo.toml
@@ -69,10 +64,8 @@ jobs:
           - { os: windows-latest, target: x86_64-pc-windows-msvc }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
-        with:
-          toolchain: stable
-          targets: ${{ matrix.target }}
+      - run: rustup toolchain install
+      - run: rustup target add ${{ matrix.target }}
       - name: musl C compiler, for the bundled SQLite and zstd
         if: contains(matrix.target, 'musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
@@ -171,9 +164,7 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
-        with:
-          toolchain: stable
+      - run: rustup toolchain install
       - name: The tag names the version being published
         run: |
           version=$(cargo metadata --no-deps --format-version 1 \
