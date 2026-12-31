@@ -5,8 +5,9 @@ Rules for anyone — human or agent — changing this repository.
 ## Conventions
 
 [`docs/CONVENTIONS.md`](docs/CONVENTIONS.md) says how code, comments, commits, the Makefile
-and the docs are written here. `make check` enforces what a script can; run it before every
-commit.
+and the docs are written here. Run `make pre-commit` before every commit and `make pre-push`
+before every push: they enforce what a tool can. At the start of a session, apply every
+`changed` choice in `docs/choices/`.
 
 ## Never commit personal, company or project information
 
@@ -91,7 +92,7 @@ Every change that reaches the binary is a release:
 3. `make changelog` — the `confed-cli` crate compiles in its own copy,
    `crates/confed-cli/CHANGELOG.md`, because a published crate can only contain files from
    its own directory. A test fails if the copy is stale.
-4. `make ci`, commit, tag `vX.Y.Z`, push the commit and the tag.
+4. `make pre-release`, commit, tag `vX.Y.Z`, push the commit and the tag.
 
 Pushing the tag runs `.github/workflows/release.yml`, which checks the tagged commit
 (`ci.yml`: the tests on Linux, macOS and Windows, the lints, the minimum Rust version,
@@ -100,10 +101,11 @@ Windows (x86_64), and attaches the archives and their SHA-256 sums to a GitHub r
 whose notes are the version's `CHANGELOG.md` section.
 
 That is the only time GitHub runs the checks: a push to `main` and a pull request are
-not checked there. `make ci` before pushing is all that checks `main`, and it runs on
-one system — a failure that only macOS or Windows shows is first seen at the tag. To
-try a commit on all three before tagging it, run the release workflow by hand (Actions
-→ Release → Run workflow): it checks and builds without releasing.
+not checked there; only the advisories are, daily (`audit.yml`). `make pre-push` before
+pushing is all that checks `main`, and it runs on one system — a failure that only macOS or
+Windows shows is first seen at the tag. To try a commit on all three before tagging it, run
+the release workflow by hand (Actions → Release → Run workflow): it checks and builds
+without releasing.
 
 ### crates.io
 

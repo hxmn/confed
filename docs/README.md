@@ -78,7 +78,8 @@ implementation and say so explicitly. The first command reference draft is in
 replaced it. Decisions are in
 [`adrs/`](adrs/), observed server behaviour in [`specs/`](specs/), finished plans in
 [`plans/`](plans/README.md), end-to-end scenarios in [`scenarios/`](scenarios/), and what is
-still to build in [`backlog/`](backlog/). [TERMS.md](TERMS.md) defines the words used, and
+still to build in [`backlog/`](backlog/). Choices made without the maintainer wait for review
+in [`choices/`](choices/). [TERMS.md](TERMS.md) defines the words used, and
 [CONVENTIONS.md](CONVENTIONS.md) the rules for changing the repository.
 
 ## Reading the space as a website

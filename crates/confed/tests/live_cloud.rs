@@ -1,6 +1,6 @@
 //! Live tests against a real Confluence Cloud site (#110, under #119).
 //!
-//! Every test is `#[ignore]`, so `cargo test` and `make ci` never touch the
+//! Every test is `#[ignore]`, so `cargo test` and `make e2e` never touch the
 //! network. `make test-live-cloud` runs them, serially, and each one skips
 //! with a printed reason unless the site is named in the environment:
 //!

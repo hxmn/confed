@@ -1,7 +1,7 @@
 # Phase 05 — Commands (push + full CRUD)
 
 > **Archived 2026-12-05 — history, not a to-do list.** Done, with the full lifecycle covered across `sync_scenarios.rs`, `crates/confed/tests/cli.rs` and the live suite rather than one chained test; JSON output is validated against `docs/reference/json` schemas instead of archived snapshots. Not built: PDF export, a pty harness for `push --interactive`.
-> Open work lives in [the backlog](../backlog/).
+> Open work lives in [the backlog](../../backlog/).
 
 Depends on: 04. Enables: 06, 07, 08.
 Milestone: the tool is daily-usable headless — push with dry-run/interactive, new/mv/rm,

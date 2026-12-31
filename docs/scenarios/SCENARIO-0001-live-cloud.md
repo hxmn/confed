@@ -73,7 +73,7 @@ Cloud deletes a space in a background task, after the DELETE has answered, and i
 listing keeps showing a deleted space as `current` for minutes after that; the suite asks
 v1 (`rest/api/space/{key}`, 404 once deleted) whether a space is gone.
 
-Without the variables each live test prints `skipped: …` and passes; `make ci` never runs
+Without the variables each live test prints `skipped: …` and passes; `make e2e` never runs
 them. A run prints how many requests its checker made and every `Deprecation`, `Sunset`
 or `Warning` header the server sent — check those against
 `crates/confed-cloud/README.md`'s table of v1 routes.

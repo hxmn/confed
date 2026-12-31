@@ -240,12 +240,13 @@ implementation plans in [docs/plans](https://github.com/hxmn/confed/blob/main/do
 ## 🛠️ Development
 
 ```bash
-make            # list the available tasks
-make setup      # install what development needs
-make check      # formatting, lints and conventions, before every commit
-make test       # the fast unit tests
-make e2e        # the end-to-end tests, against mocked servers
-make ci         # what a release is checked with — run it before you push
+make              # list the available tasks
+make setup        # install what development needs
+make test         # the fast unit tests
+make e2e          # the end-to-end tests, against mocked servers
+make pre-commit   # formatting and conventions, before every commit
+make pre-push     # the same, the lints and the unit tests, before every push
+make pre-release  # every check, before a release
 ```
 
 Eight crates, dependencies flowing one way:

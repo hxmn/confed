@@ -17,6 +17,11 @@ git = local["git"]["-C", str(ROOT)]
 
 PREFIXES = ("is_", "has_", "as_", "to_", "into_", "from_", "with_", "on_", "try_", "set_")
 SUFFIXES = ("_mut", "_ref", "_unchecked")
+ARCHIVES = {
+    "adrs": {"obsolete"}, "plans": {"obsolete"}, "scenarios": {"obsolete"},
+    "backlog": {"done", "rejected"}, "choices": {"done"},
+}
+CHOICE_PARTS = ("Status: ", "Question: ", "Options: ", "Chosen: ", "If changed: ")
 VAGUE = {"util", "utils", "helper", "helpers", "common", "misc", "data", "info", "manager"}
 # Terms docs/TERMS.md defines that hold a vague word.
 VAGUE_TERMS = ("data center", "c data")
@@ -24,10 +29,14 @@ WORD_LIMIT = 4
 # Doc comments on private functions and items. Lower it as they go; never raise it.
 PRIVATE_DOCS = 923
 TARGETS = (
-    "setup build format lint test test-all e2e e2e-all check run install docs docs-build".split()
+    (
+        "setup build format lint test test-all e2e e2e-all pre-commit pre-push pre-release run "
+        "install docs docs-build"
+    ).split()
 )
 NUMBERED = {
     "adrs": "ADR", "specs": "SPEC", "plans": "PLAN", "scenarios": "SCENARIO", "backlog": "BACKLOG",
+    "choices": "CHOICE",
 }
 COMMIT = re.compile(
     r"(build|chore|ci|docs|feat|fix|perf|refactor|release|revert|style|test)(\([\w./-]+\))?!?: \S"
@@ -176,7 +185,7 @@ def check_backlog(files: list[str]) -> Iterator[str]:
             continue
         for number, line in enumerate((ROOT / file).read_text().splitlines(), 1):
             if re.search(r"(#|//).*\b(TODO|FIXME)\b", line):
-                yield f"{file}:{number}: TODO and FIXME go in docs/backlog (rule 37)"
+                yield f"{file}:{number}: TODO and FIXME go in docs/backlog (rule 39)"
 
 
 def check_docs(files: list[str]) -> Iterator[str]:
@@ -191,15 +200,20 @@ def check_docs(files: list[str]) -> Iterator[str]:
         if parts[0] != "docs" or len(parts) < 3 or parts[1] not in NUMBERED or parts[-1] == "README.md":
             continue
         kind = NUMBERED[parts[1]]
-        if parts[1] == "backlog" and len(parts) == 4:
-            kind += "-" + re.escape(parts[2].upper())
+        folders = [f for f in parts[2:-1] if f not in ARCHIVES.get(parts[1], ())]
+        if parts[1] == "backlog" and folders:
+            kind += "-" + re.escape(folders.pop(0).upper())
+        if folders:
+            yield f"{file}: {folders[0]}/ is not a folder docs/{parts[1]} has (rules 33-41)"
         match = re.fullmatch(rf"({kind}-(?!0000)\d{{4}})-[a-z0-9]+(-[a-z0-9]+)*\.md", parts[-1])
         if not match:
-            yield f"{file}: not named {kind}-0000-summary.md (rules 31-38)"
+            yield f"{file}: not named {kind}-0000-summary.md (rules 33-41)"
         elif match[1] in seen:
-            yield f"{file}: {match[1]} is taken by {seen[match[1]]} (rule 38)"
+            yield f"{file}: {match[1]} is taken by {seen[match[1]]} (rule 40)"
         else:
             seen[match[1]] = file
+        if parts[1] == "choices":
+            yield from check_choice(file)
     for file in files:
         if not file.endswith(".md") or not file.startswith(("docs/", "README", "AGENTS")):
             continue
@@ -209,15 +223,27 @@ def check_docs(files: list[str]) -> Iterator[str]:
                 yield f"{file}: links to {link}, which does not exist"
 
 
+def check_choice(file: str) -> Iterator[str]:
+    text = (ROOT / file).read_text()
+    for part in CHOICE_PARTS:
+        if not re.search(rf"^{part}", text, re.M):
+            yield f"{file}: no `{part.strip()}` line (rule 41)"
+    status = re.search(r"^Status: (\w+)", text, re.M)
+    if status and status[1] not in ("pending", "accepted", "changed"):
+        yield f"{file}: `{status[1]}` is not a status (rule 41)"
+    if status and (status[1] == "accepted") != ("/done/" in file):
+        yield f"{file}: accepted choices, and only those, are in docs/choices/done (rule 41)"
+
+
 def check_makefile(files: list[str]) -> Iterator[str]:
     text = (ROOT / "Makefile").read_text()
     targets = set(re.findall(r"^([a-z][\w-]*):(?!=)", text, re.M))
     phony = set(re.sub(r"\\\n", " ", text).split(".PHONY:", 1)[-1].split("\n", 1)[0].split())
     for target in TARGETS:
         if target not in targets:
-            yield f"Makefile: no `{target}` target (rules 12-24)"
+            yield f"Makefile: no `{target}` target (rules 12-26)"
     for target in sorted(targets - phony):
-        yield f"Makefile: `{target}` is not .PHONY (rule 26)"
+        yield f"Makefile: `{target}` is not .PHONY (rule 28)"
     suites = set(re.findall(r"\S+", " ".join(re.findall(r"^\w+_TESTS\s*=(.*)$", text, re.M))))
     for file in files:
         match = re.fullmatch(r"crates/[^/]+/tests/(\w+)\.rs", file)
@@ -232,7 +258,7 @@ def check_scripts(files: list[str]) -> Iterator[str]:
         text = (ROOT / file).read_text()
         for wanted in ("#!/usr/bin/env -S uv run --script\n# /// script\n", '">=3.15"', "plumbum"):
             if wanted not in text:
-                yield f"{file}: no {wanted.splitlines()[0]} (rule 29)"
+                yield f"{file}: no {wanted.splitlines()[0]} (rule 31)"
 
 
 def check_commits() -> Iterator[str]:
