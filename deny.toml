@@ -1,4 +1,4 @@
-# cargo-deny: `make deny`, and the `deny` job in CI.
+# cargo-deny: `make lint` checks bans, licenses and sources, `make audit` advisories.
 # https://embarkstudios.github.io/cargo-deny/
 
 [graph]
@@ -42,10 +42,18 @@ allow = [
 confidence-threshold = 0.9
 
 [bans]
-multiple-versions = "warn"
+multiple-versions = "deny"
+# Older versions something else still asks for. Drop an entry when it stops matching.
+skip = [
+    { crate = "getrandom@0.2", reason = "ring" },
+    { crate = "syn@2", reason = "derive macros not yet on syn 3" },
+    { crate = "walkdir@2", reason = "jni's build script, Android only" },
+    { crate = "windows-link@0.2", reason = "chrono and windows-core, Windows only" },
+    { crate = "windows-sys@0.52", reason = "ring and errno, Windows only" },
+    { crate = "windows-sys@0.61", reason = "tokio and rustix, Windows only" },
+]
 wildcards = "deny"
-# Path dependencies within the workspace carry a version as well, so they are
-# not wildcards.
+# Only crates with `publish = false` may leave the version off a path dependency.
 allow-wildcard-paths = true
 
 [sources]

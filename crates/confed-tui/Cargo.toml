@@ -4,7 +4,6 @@ description = "The interactive terminal views of confed, the offline-first Confl
 readme = "README.md"
 keywords = ["confluence", "markdown", "tui", "terminal"]
 categories = ["command-line-utilities"]
-homepage.workspace = true
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -4,7 +4,6 @@ description = "The Confluence client contract shared by confed's Cloud and Data 
 readme = "README.md"
 keywords = ["confluence", "atlassian", "api", "client", "rest"]
 categories = ["api-bindings", "web-programming::http-client"]
-homepage.workspace = true
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
