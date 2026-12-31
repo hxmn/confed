@@ -13,7 +13,7 @@ use serde_json::json;
 ///
 /// Returns an error when the page is not known, the workspace records no address, or no
 /// browser can be started.
-pub fn run(ctx: &mut Context, args: &OpenArgs) -> Result<Output> {
+pub fn run(ctx: &mut Context, args: &OpenArgs) -> anyhow::Result<Output> {
     let ws = ctx.workspace()?;
     let space_key = ws.space_key()?;
     let base_url = ws.base_url()?.ok_or_else(|| {

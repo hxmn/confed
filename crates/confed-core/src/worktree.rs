@@ -5,7 +5,7 @@
 //! version. Nothing here touches the network, so `status` and `diff` work
 //! offline.
 
-use crate::error::Result;
+use crate::error::{with_causes, Result};
 use crate::frontmatter::{self, MarkdownFile, Tampering};
 use crate::state::{PageRecord, RemotePage, SyncState};
 use crate::workspace::Workspace;
@@ -261,7 +261,7 @@ pub fn read_working_files(ws: &Workspace) -> Result<(Vec<LocalFile>, Scan)> {
                     content_hash,
                 });
             }
-            Err(e) => scan.unreadable.push((relative, e.to_string())),
+            Err(e) => scan.unreadable.push((relative, with_causes(&e))),
         }
     }
 

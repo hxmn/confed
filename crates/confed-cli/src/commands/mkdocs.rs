@@ -33,7 +33,7 @@ use std::path::Path;
 ///
 /// Returns an error when the workspace cannot be read, or the configuration cannot be
 /// written.
-pub fn run(ctx: &mut Context, args: &MkdocsArgs) -> Result<Output> {
+pub fn run(ctx: &mut Context, args: &MkdocsArgs) -> anyhow::Result<Output> {
     let ws = ctx.workspace()?;
     let root = ws.root().to_path_buf();
     let space = ws
@@ -426,7 +426,8 @@ fn link_docs_dir(root: &Path) -> Result<Vec<String>> {
         symlink(&target, &docs.join(&name), entry.path().is_dir()).map_err(|e| {
             ConfedError::io(
                 format!(
-                    "linking {name} into docs/ (on Windows this needs Developer Mode                      or an elevated shell)"
+                    "linking {name} into docs/ (on Windows this needs Developer Mode \
+                     or an elevated shell)"
                 ),
                 e,
             )

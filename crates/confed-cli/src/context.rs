@@ -12,7 +12,7 @@ use confed_api::SpaceId;
 use confed_api::{Auth, ConfluenceClient, Flavor, Secret};
 use confed_cloud::CloudClient;
 use confed_core::config::{self, ConfigResolver, NoPrompt, Resolved};
-use confed_core::error::{ConfedError, Result};
+use confed_core::error::{with_causes, ConfedError, Result};
 use confed_core::instance::Instance;
 use confed_core::session::{AuthMethod, Session, SessionStore};
 use confed_core::sync::SyncEngine;
@@ -65,7 +65,7 @@ impl Context {
             Err(e) if e.is_not_initialized() => (None, None),
             Err(e) => (
                 None,
-                Some((e.exit_code(), e.to_string(), e.hint().map(str::to_string))),
+                Some((e.exit_code(), with_causes(&e), e.hint().map(str::to_string))),
             ),
         };
         let instance_root = match &workspace {

@@ -3,6 +3,8 @@
 //! Every command produces the same envelope shape under `--json`, versioned by
 //! `confed.schema`, so scripts can rely on it across releases.
 
+use confed_api::ApiError;
+use confed_core::error::with_causes;
 use confed_core::{ConfedError, ExitCode};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -128,12 +130,13 @@ pub struct ErrorEntry {
 }
 
 impl ErrorEntry {
-    /// The entry for an error.
+    /// The entry for a typed error.
+    #[must_use]
     pub fn from_error(error: &ConfedError) -> Self {
         Self {
             code: error.code(),
             kind: error.kind(),
-            message: error.to_string(),
+            message: with_causes(error),
             hint: error.hint().map(str::to_string),
         }
     }
@@ -199,21 +202,82 @@ pub fn emit(
     }
 }
 
+/// What a command handler's error comes to: the exit code, and the entry that
+/// says it.
+#[derive(Clone, Debug)]
+pub struct Failure {
+    /// The exit code the process ends with.
+    pub exit: ExitCode,
+    /// The entry of `errors`; its message names every cause.
+    pub entry: ErrorEntry,
+}
+
+impl Failure {
+    /// Classify a handler's error by the [`ConfedError`] in its chain. An
+    /// [`ApiError`] that reached the handler directly counts as the
+    /// [`ConfedError`] it maps to; anything else is an unclassified failure.
+    /// The contexts put around it stay in front of its message (ADR-0013#d277).
+    #[must_use]
+    pub fn of(error: anyhow::Error) -> Self {
+        let typed = |cause: &(dyn std::error::Error + 'static)| {
+            cause.is::<ConfedError>() || cause.is::<ApiError>()
+        };
+        let Some(depth) = error.chain().position(typed) else {
+            return Self {
+                exit: ExitCode::Error,
+                entry: ErrorEntry {
+                    code: ExitCode::Error.name(),
+                    kind: None,
+                    message: format!("{error:#}"),
+                    hint: None,
+                },
+            };
+        };
+        let contexts: Vec<String> = error
+            .chain()
+            .take(depth)
+            .map(|c| format!("{c}: "))
+            .collect();
+        let error = match error.downcast::<ConfedError>() {
+            Ok(error) => error,
+            Err(error) => match error.downcast::<ApiError>() {
+                Ok(error) => ConfedError::from(error),
+                Err(error) => ConfedError::Other(format!("{error:#}")),
+            },
+        };
+        let mut entry = ErrorEntry::from_error(&error);
+        entry.message.insert_str(0, &contexts.concat());
+        Self {
+            exit: error.exit_code(),
+            entry,
+        }
+    }
+}
+
+impl From<ConfedError> for Failure {
+    fn from(error: ConfedError) -> Self {
+        Self {
+            exit: error.exit_code(),
+            entry: ErrorEntry::from_error(&error),
+        }
+    }
+}
+
 /// Print a failed command in the requested format.
-pub fn emit_error(command: &str, error: &ConfedError, json_mode: bool, duration_ms: u128) {
-    emit_error_selected(command, error, json_mode, None, duration_ms);
+pub fn emit_error(command: &str, failure: &Failure, json_mode: bool, duration_ms: u128) {
+    emit_error_selected(command, failure, json_mode, None, duration_ms);
 }
 
 /// [`emit_error`], with `--select` applied to the error envelope as it is to
 /// a success: `--select errors.0.message` reads the message of either.
 pub fn emit_error_selected(
     command: &str,
-    error: &ConfedError,
+    failure: &Failure,
     json_mode: bool,
     select: Option<&str>,
     duration_ms: u128,
 ) {
-    let entry = ErrorEntry::from_error(error);
+    let entry = &failure.entry;
 
     if json_mode {
         let envelope = json!({
@@ -222,7 +286,7 @@ pub fn emit_error_selected(
                 "version": env!("CARGO_PKG_VERSION"),
                 "command": command,
                 "ok": false,
-                "exit_code": error.exit_code().as_i32(),
+                "exit_code": failure.exit.as_i32(),
                 "duration_ms": duration_ms,
             },
             "result": Value::Null,
@@ -239,8 +303,8 @@ pub fn emit_error_selected(
 
     let mut stderr = std::io::stderr();
     let _ = writeln!(stderr, "error: {}", terminal_safe(&entry.message));
-    if let Some(hint) = entry.hint {
-        let _ = writeln!(stderr, "hint: {}", terminal_safe(&hint));
+    if let Some(hint) = &entry.hint {
+        let _ = writeln!(stderr, "hint: {}", terminal_safe(hint));
     }
 }
 
@@ -574,6 +638,56 @@ pub fn plural(count: usize, singular: &str, plural: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failure_is_classified_under_its_contexts() {
+        let typed = ConfedError::refused("key_taken", ExitCode::State, "DOCS is taken", None);
+        let failure = Failure::of(
+            anyhow::Error::from(typed)
+                .context("creating the space")
+                .context("cloning"),
+        );
+        assert_eq!(failure.exit, ExitCode::State);
+        assert_eq!(failure.entry.kind, Some("key_taken"));
+        assert_eq!(
+            failure.entry.message,
+            "cloning: creating the space: DOCS is taken"
+        );
+    }
+
+    #[test]
+    fn an_api_error_is_classified_without_a_conversion() {
+        let refused = ApiError::from_status(403, "no", "GET page 1001");
+        let failure = Failure::of(anyhow::Error::from(refused).context("listing pages"));
+        assert_eq!(failure.exit, ExitCode::State);
+        assert_eq!(failure.entry.kind, Some("no_permission"));
+        assert!(failure.entry.hint.is_some());
+        assert_eq!(
+            failure.entry.message,
+            "listing pages: GET page 1001: HTTP 403: no"
+        );
+
+        let bare = Failure::of(ApiError::from_status(404, "gone", "GET page 1001").into());
+        assert_eq!(bare.exit, ExitCode::NotFound);
+        assert_eq!(bare.entry.message, "not found: GET page 1001: gone");
+    }
+
+    #[test]
+    fn an_unknown_error_names_its_causes() {
+        let e = anyhow::Error::from(std::io::Error::other("disk on fire")).context("starting");
+        let failure = Failure::of(e);
+        assert_eq!(failure.exit, ExitCode::Error);
+        assert_eq!(failure.entry.message, "starting: disk on fire");
+    }
+
+    #[test]
+    fn a_source_is_said_once() {
+        let error = ConfedError::io("reading docs/a.md", std::io::Error::other("denied"));
+        assert_eq!(
+            ErrorEntry::from_error(&error).message,
+            "reading docs/a.md: denied"
+        );
+    }
 
     #[test]
     fn server_text_cannot_drive_the_terminal() {

@@ -14,13 +14,14 @@ pub mod pageref;
 pub mod progress;
 pub mod prompt;
 
+use anyhow::Context as _;
 use clap::{CommandFactory, Parser};
 use cli::{Cli, Command, GlobalArgs};
 use confed_core::error::{ConfedError, Result};
 use confed_core::interrupt::Interrupt;
 use confed_core::workspace::Workspace;
 use context::Context;
-use output::Output;
+use output::{Failure, Output};
 use std::time::Instant;
 
 /// The interactive views, which live in `confed-tui`. The app passes them in;
@@ -35,7 +36,7 @@ pub struct Views {
 }
 
 /// Starts the interactive views for `confed tui`: `confed_tui::run`.
-pub type TuiLauncher = fn(Context) -> Result<Output>;
+pub type TuiLauncher = fn(Context) -> anyhow::Result<Output>;
 
 /// Lets the user choose one page of the workspace's space, starting on the
 /// page with the given id: `confed_tui::pick_page`. Returns the chosen page's
@@ -57,8 +58,9 @@ pub fn main(views: Views) -> std::process::ExitCode {
                 "a path is keys joined by dots, `*` for every element, and [field=value] to \
                  keep the elements that match: 'permissions[subject.name=writers].operation'",
             );
-            output::emit_error(cli.command.name(), &error, true, 0);
-            return std::process::ExitCode::from(error.exit_code().as_u8());
+            let failure = Failure::from(error);
+            output::emit_error(cli.command.name(), &failure, true, 0);
+            return std::process::ExitCode::from(failure.exit.as_u8());
         }
     }
 
@@ -79,14 +81,15 @@ pub fn main(views: Views) -> std::process::ExitCode {
             out.exit
         }
         Err(e) => {
+            let failure = Failure::of(e);
             output::emit_error_selected(
                 command_name,
-                &e,
+                &failure,
                 json,
                 select.as_deref(),
                 started.elapsed().as_millis(),
             );
-            e.exit_code()
+            failure.exit
         }
     };
     std::process::ExitCode::from(exit.as_u8())
@@ -124,15 +127,15 @@ fn usage_error(error: &clap::Error) -> std::process::ExitCode {
         .find(|a| known.find_subcommand(a.as_str()).is_some())
         .cloned()
         .unwrap_or_else(|| "confed".to_string());
-    let error = ConfedError::usage_with_hint(
+    let failure = Failure::from(ConfedError::usage_with_hint(
         message,
         "run `confed --help` for the commands and their flags",
-    );
-    output::emit_error(&command, &error, true, 0);
-    std::process::ExitCode::from(error.exit_code().as_u8())
+    ));
+    output::emit_error(&command, &failure, true, 0);
+    std::process::ExitCode::from(failure.exit.as_u8())
 }
 
-fn run(cli: Cli, views: Views) -> Result<Output> {
+fn run(cli: Cli, views: Views) -> anyhow::Result<Output> {
     let Cli { global, command } = cli;
 
     match &command {
@@ -267,7 +270,7 @@ fn stale_instance_guides(ctx: &Context, command: &cli::InstanceCommand) -> Optio
     ))
 }
 
-fn run_in(mut ctx: Context, command: Command, views: Views) -> Result<Output> {
+fn run_in(mut ctx: Context, command: Command, views: Views) -> anyhow::Result<Output> {
     match &command {
         Command::Config(args) => return commands::config::run(&mut ctx, args, views.pick_page),
         Command::Status(args) if !args.fetch => return commands::status::run(&mut ctx, args),
@@ -316,7 +319,7 @@ fn run_in(mut ctx: Context, command: Command, views: Views) -> Result<Output> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
-        .map_err(|e| ConfedError::io("starting the async runtime", e))?;
+        .context("starting the async runtime")?;
 
     let graceful = stops_between_pages(&command);
     let output = runtime.block_on(async {
@@ -395,7 +398,7 @@ async fn dispatch(
     command: Command,
     prepared_init: Option<commands::init::InitInput>,
     prepared_instance: Option<commands::instance::Prepared>,
-) -> Result<Output> {
+) -> anyhow::Result<Output> {
     match command {
         Command::Instance(cmd) => {
             commands::instance::run(

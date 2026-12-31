@@ -5,6 +5,7 @@
 use crate::cli::TreeArgs;
 use crate::context::Context;
 use crate::output::Output;
+use anyhow::Context as _;
 use confed_api::PageSummary;
 use confed_core::error::{ConfedError, Result};
 use confed_core::workspace::Workspace;
@@ -132,13 +133,14 @@ pub fn render(
     root: Option<&str>,
     depth: Option<usize>,
     space: &str,
-) -> Result<Output> {
+) -> anyhow::Result<Output> {
     if let Some(root) = root {
         if !nodes.iter().any(|n| n.page_id == root) {
             return Err(ConfedError::NotFound(format!(
                 "page {root} is not in space {space}'s listing; `confed fetch` first, or pass \
                  --remote"
-            )));
+            ))
+            .into());
         }
     }
     let style = &ctx.style;
@@ -183,7 +185,7 @@ pub fn render(
 /// # Errors
 ///
 /// Returns an error when the state database cannot be read.
-pub fn run(ctx: &mut Context, args: &TreeArgs) -> Result<Output> {
+pub fn run(ctx: &mut Context, args: &TreeArgs) -> anyhow::Result<Output> {
     let root = args
         .page
         .as_deref()
@@ -199,7 +201,7 @@ pub fn run(ctx: &mut Context, args: &TreeArgs) -> Result<Output> {
 /// # Errors
 ///
 /// Returns an error when the server cannot be reached, or it cannot list the pages.
-pub async fn run_remote(ctx: &mut Context, args: &TreeArgs) -> Result<Output> {
+pub async fn run_remote(ctx: &mut Context, args: &TreeArgs) -> anyhow::Result<Output> {
     let root = args
         .page
         .as_deref()
@@ -211,7 +213,7 @@ pub async fn run_remote(ctx: &mut Context, args: &TreeArgs) -> Result<Output> {
         key: ws.space_key()?,
         numeric: ws.space_numeric_id()?,
     };
-    let listed = client.list_pages(&space).await?;
+    let listed = client.list_pages(&space).await.context("listing pages")?;
     let nodes = from_listing(ws, &listed)?;
     render(ctx, &nodes, root.as_deref(), args.depth, &space.key)
 }

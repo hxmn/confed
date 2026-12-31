@@ -1,7 +1,10 @@
 //! Errors and the exit-code contract. Agents script against these numbers, so
 //! the mapping is part of the public interface and is covered by tests.
 
+use confed_api::error::is_certificate_error;
+pub use confed_api::error::with_causes;
 use confed_api::{ApiError, SpaceRefusal};
+use std::path::PathBuf;
 use thiserror::Error;
 
 /// What a space key may be, on both flavors: said by every refusal of one.
@@ -77,7 +80,7 @@ impl ExitCode {
     }
 }
 
-/// Why an operation failed. The variant decides the exit code.
+/// Why an operation failed. The variant decides the exit code (ADR-0013#d278).
 #[derive(Debug, Error)]
 pub enum ConfedError {
     /// Bad or missing arguments, including a required value that could not be
@@ -99,8 +102,14 @@ pub enum ConfedError {
     Conflict(String),
 
     /// The server could not be reached.
-    #[error("network error: {0}")]
-    Network(String),
+    #[error("network error: {message}")]
+    Network {
+        /// What went wrong.
+        message: String,
+        /// The error from the HTTP client, when there is one.
+        #[source]
+        source: Option<Box<dyn std::error::Error + Send + Sync>>,
+    },
 
     /// There is no such page, space or file.
     #[error("not found: {0}")]
@@ -147,12 +156,22 @@ pub enum ConfedError {
     #[error("{0}")]
     Other(String),
 
+    /// A database file could not be opened.
+    #[error("could not open {}", path.display())]
+    OpenDatabase {
+        /// The database file.
+        path: PathBuf,
+        /// The error from SQLite.
+        #[source]
+        source: rusqlite::Error,
+    },
+
     /// A state database could not be read or written.
-    #[error("database error: {0}")]
+    #[error("the state database failed")]
     Sqlite(#[from] rusqlite::Error),
 
     /// A file could not be read or written.
-    #[error("{context}: {source}")]
+    #[error("{context}")]
     Io {
         /// What was being done.
         context: String,
@@ -162,16 +181,26 @@ pub enum ConfedError {
     },
 
     /// A page could not be converted.
-    #[error("conversion failed: {0}")]
+    #[error("conversion failed")]
     Convert(#[from] confed_converter::ConvertError),
 
     /// The frontmatter of a page is not valid YAML.
-    #[error("could not parse YAML frontmatter: {0}")]
+    #[error("could not parse YAML frontmatter")]
     Yaml(#[from] serde_norway::Error),
 
     /// A value could not be read or written as JSON.
-    #[error("{0}")]
+    #[error("could not read or write JSON")]
     Json(#[from] serde_json::Error),
+
+    /// The server's answer is not what the endpoint promises.
+    #[error("unexpected response from {context}")]
+    Response {
+        /// What was being read.
+        context: String,
+        /// The error from the JSON parser.
+        #[source]
+        source: serde_json::Error,
+    },
 }
 
 impl ConfedError {
@@ -182,7 +211,7 @@ impl ConfedError {
             ConfedError::Usage { .. } => ExitCode::Usage,
             ConfedError::Auth(_) => ExitCode::Auth,
             ConfedError::Conflict(_) => ExitCode::Conflict,
-            ConfedError::Network(_) => ExitCode::Network,
+            ConfedError::Network { .. } => ExitCode::Network,
             ConfedError::NotFound(_) => ExitCode::NotFound,
             ConfedError::State { .. } => ExitCode::State,
             ConfedError::Partial(_) => ExitCode::Partial,
@@ -190,11 +219,13 @@ impl ConfedError {
             ConfedError::Interrupted(_) => ExitCode::Interrupted,
             ConfedError::Refused { exit, .. } => *exit,
             ConfedError::Other(_)
+            | ConfedError::OpenDatabase { .. }
             | ConfedError::Sqlite(_)
             | ConfedError::Io { .. }
             | ConfedError::Convert(_)
             | ConfedError::Yaml(_)
-            | ConfedError::Json(_) => ExitCode::Error,
+            | ConfedError::Json(_)
+            | ConfedError::Response { .. } => ExitCode::Error,
         }
     }
 
@@ -215,7 +246,7 @@ impl ConfedError {
             ConfedError::Auth(_) => {
                 Some("run `confed init` to refresh credentials, or check CONFED_TOKEN")
             }
-            ConfedError::Network(m) if confed_api::error::is_certificate_error(m) => Some(
+            ConfedError::Network { .. } if is_certificate_error(&with_causes(self)) => Some(
                 "the server's certificate is not signed by an authority this machine trusts; \
                  install your organisation's CA in the system certificate store, or point \
                  SSL_CERT_FILE at a PEM bundle that includes it",
@@ -280,6 +311,14 @@ impl ConfedError {
         }
     }
 
+    /// A [`ConfedError::Network`] with nothing beneath it to keep.
+    pub fn network(message: impl Into<String>) -> Self {
+        ConfedError::Network {
+            message: message.into(),
+            source: None,
+        }
+    }
+
     /// A [`ConfedError::Io`] that says what was being done.
     pub fn io(context: impl Into<String>, source: std::io::Error) -> Self {
         ConfedError::Io {
@@ -332,8 +371,8 @@ impl From<ApiError> for ConfedError {
                         .into(),
                 ),
             ),
-            ApiError::Network { message, .. } => ConfedError::Network(message),
-            ApiError::RateLimited(m) => ConfedError::Network(m),
+            ApiError::Network { message, source } => ConfedError::Network { message, source },
+            ApiError::RateLimited(m) => ConfedError::network(m),
             ApiError::NotFound(m) => ConfedError::NotFound(m),
             ApiError::Conflict(m) => ConfedError::Conflict(m),
             ApiError::Unsupported { flavor, operation } => ConfedError::Unsupported(format!(
@@ -372,15 +411,13 @@ impl From<ApiError> for ConfedError {
             ApiError::Server { status, body } => {
                 ConfedError::Other(format!("server returned {status}: {body}"))
             }
-            ApiError::Decode { context, source } => {
-                ConfedError::Other(format!("unexpected response from {context}: {source}"))
-            }
+            ApiError::Decode { context, source } => ConfedError::Response { context, source },
             ApiError::Url(m) => ConfedError::Usage {
                 message: m,
                 hint: None,
             },
             ApiError::Io(e) => ConfedError::Io {
-                context: "api".into(),
+                context: "reading or writing a transferred file".into(),
                 source: e,
             },
         }
@@ -427,7 +464,7 @@ mod tests {
                 ExitCode::State,
             ),
             (ConfedError::Conflict("x".into()), ExitCode::Conflict),
-            (ConfedError::Network("x".into()), ExitCode::Network),
+            (ConfedError::network("x"), ExitCode::Network),
             (ConfedError::NotFound("x".into()), ExitCode::NotFound),
             (ConfedError::state("x"), ExitCode::State),
             (ConfedError::Partial("x".into()), ExitCode::Partial),

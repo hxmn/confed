@@ -674,7 +674,7 @@ impl Http {
                     let delay = self.policy.delay_for(attempt);
                     warn!(
                         target: "confed::http",
-                        context, attempt = attempt + 1, error = %e,
+                        context, attempt = attempt + 1, error = %crate::error::with_causes(&e),
                         delay_ms = whole(delay.as_millis()), "retrying after transport error"
                     );
                     tokio::time::sleep(delay).await;

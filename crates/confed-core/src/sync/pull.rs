@@ -12,6 +12,7 @@ use super::{
     RemoteLabel, RemotePage, Rendering, Result, ScalarMerge, Serialize, SyncEngine, SyncState,
     Workspace,
 };
+use crate::error::with_causes;
 
 /// What a pull should do.
 #[derive(Clone, Debug, Default)]
@@ -1311,7 +1312,7 @@ impl SyncEngine {
                     Err(e) => {
                         tracing::debug!(
                             target: "confed::sync",
-                            page = %page_id, version, error = %e,
+                            page = %page_id, version, error = %with_causes(&e),
                             "version of an untracked file could not be read"
                         );
                         None

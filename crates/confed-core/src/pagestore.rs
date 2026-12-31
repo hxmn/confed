@@ -459,7 +459,7 @@ fn compress(text: &str) -> Result<Vec<u8>> {
 fn decompress(bytes: &[u8]) -> Result<String> {
     let raw = zstd::decode_all(bytes).map_err(|e| ConfedError::io("reading a cached body", e))?;
     String::from_utf8(raw)
-        .map_err(|e| ConfedError::Other(format!("a cached body is not UTF-8: {e}")))
+        .map_err(|e| ConfedError::io("reading a cached body as UTF-8", std::io::Error::other(e)))
 }
 
 #[cfg(test)]

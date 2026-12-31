@@ -705,6 +705,7 @@ dependencies = [
 name = "confed-cli"
 version = "0.25.0"
 dependencies = [
+ "anyhow",
  "chrono",
  "clap",
  "clap_complete",
@@ -807,6 +808,7 @@ dependencies = [
 name = "confed-tui"
 version = "0.25.0"
 dependencies = [
+ "anyhow",
  "confed-api",
  "confed-cli",
  "confed-core",

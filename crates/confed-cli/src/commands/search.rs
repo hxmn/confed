@@ -3,7 +3,7 @@
 use crate::cli::SearchArgs;
 use crate::context::Context;
 use crate::output::Output;
-use confed_core::error::{ConfedError, Result};
+use confed_core::error::ConfedError;
 use serde_json::json;
 use std::fmt::Write;
 
@@ -12,9 +12,9 @@ use std::fmt::Write;
 /// # Errors
 ///
 /// Returns an error when the server cannot be reached, or it refuses the query.
-pub async fn run(ctx: &mut Context, args: &SearchArgs) -> Result<Output> {
+pub async fn run(ctx: &mut Context, args: &SearchArgs) -> anyhow::Result<Output> {
     if args.query.is_empty() {
-        return Err(ConfedError::usage("give a search term or a CQL query"));
+        return Err(ConfedError::usage("give a search term or a CQL query").into());
     }
     let raw = args.query.join(" ");
     let space = ctx.workspace().ok().and_then(|w| w.space_key().ok());
@@ -28,7 +28,8 @@ pub async fn run(ctx: &mut Context, args: &SearchArgs) -> Result<Output> {
                 format!("Confluence could not read the search {cql}: {body}"),
                 "plain words are searched as text; a query with an operator (=, ~, <, >) is \
                  taken as CQL, where each condition names a field, e.g. `text ~ \"failover\"`",
-            ))
+            )
+            .into())
         }
         Err(e) => return Err(e.into()),
     };

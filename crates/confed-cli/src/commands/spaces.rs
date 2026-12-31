@@ -3,7 +3,7 @@
 use crate::cli::SpacesArgs;
 use crate::context::Context;
 use crate::output::Output;
-use confed_core::error::Result;
+use anyhow::Context as _;
 use serde_json::json;
 use std::fmt::Write;
 
@@ -12,9 +12,12 @@ use std::fmt::Write;
 /// # Errors
 ///
 /// Returns an error when the server cannot be reached, or it refuses the credential.
-pub async fn run(ctx: &mut Context, args: &SpacesArgs) -> Result<Output> {
+pub async fn run(ctx: &mut Context, args: &SpacesArgs) -> anyhow::Result<Output> {
     let client = ctx.build_client()?;
-    let spaces = client.list_spaces(Some(args.limit)).await?;
+    let spaces = client
+        .list_spaces(Some(args.limit))
+        .await
+        .context("listing spaces")?;
     let bound = ctx.workspace().ok().and_then(|w| w.space_key().ok());
 
     let mut human = String::new();

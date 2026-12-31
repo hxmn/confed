@@ -9,6 +9,7 @@ use super::{
     FailedPage, Mark, MarkId, MarkdownFile, Page, PageId, PageRecord, PageUpdate, Path, PushKind,
     PushOptions, PushPlan, Result, StoragePreview, SyncEngine, Workspace,
 };
+use crate::error::with_causes;
 
 /// Inline-comment markers in a page's base copy that no comment confed knows
 /// claims, as `(ref, text)` — usually left by deleted comments, which Data
@@ -484,7 +485,7 @@ impl SyncEngine {
                 work.failed.push(FailedPage {
                     page_id: record.page_id.clone(),
                     title: record.title.clone(),
-                    error: e.to_string(),
+                    error: with_causes(&e),
                     path: record.local_path.clone(),
                 });
             }

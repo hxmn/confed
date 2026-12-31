@@ -4,7 +4,7 @@
 //! rendered back to Markdown, then a line diff against the working file — so the
 //! TUI and the CLI can never disagree about what changed.
 
-use confed_core::error::Result;
+use confed_core::error::{with_causes, Result};
 use confed_core::workspace::Workspace;
 use similar::{ChangeTag, TextDiff};
 
@@ -100,7 +100,7 @@ pub fn render_markdown(content: &str) -> Vec<Line> {
 pub fn diff(ws: &Workspace, page_id: &str, path: &str, side: DiffSide) -> Vec<Line> {
     match build_diff(ws, page_id, path, side) {
         Ok(lines) => lines,
-        Err(e) => vec![Line::new(LineKind::Warn, e.to_string())],
+        Err(e) => vec![Line::new(LineKind::Warn, with_causes(&e))],
     }
 }
 

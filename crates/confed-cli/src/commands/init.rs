@@ -7,9 +7,10 @@ use crate::cli::InitArgs;
 use crate::context::Context;
 use crate::output::Output;
 use crate::prompt;
+use anyhow::Context as _;
 use confed_api::{Auth, ConfluenceClient, Flavor, Secret, User};
 use confed_core::config::{self, Source};
-use confed_core::error::{ConfedError, Result};
+use confed_core::error::{with_causes, ConfedError, Result};
 use confed_core::session::{AuthMethod, SecretBackend, Session, SessionStore};
 use confed_core::state::now;
 use confed_core::workspace::{self, Workspace};
@@ -114,7 +115,7 @@ impl Borrowed {
         let problem = match SessionStore::open(&self.root)?.load_secret(&self.session) {
             Ok(Some(secret)) if !secret.is_empty() => return Ok(Some(secret)),
             Ok(_) => "nothing is stored".to_string(),
-            Err(e) => e.to_string(),
+            Err(e) => with_causes(&e),
         };
         if interactive {
             eprintln!("warning: could not read the credential of {root} ({problem})");
@@ -275,7 +276,7 @@ pub fn same_instance(a: &str, b: &str) -> bool {
 ///
 /// Returns an error when the credential is refused, the space does not exist, or the
 /// workspace cannot be written.
-pub async fn run(ctx: &mut Context, args: &InitArgs, input: InitInput) -> Result<Output> {
+pub async fn run(ctx: &mut Context, args: &InitArgs, input: InitInput) -> anyhow::Result<Output> {
     let dir = ctx.cwd.clone();
     let outcome = initialize(ctx, args, input, &dir).await?;
     Ok(outcome)
@@ -292,7 +293,7 @@ pub async fn initialize(
     args: &InitArgs,
     input: InitInput,
     dir: &std::path::Path,
-) -> Result<Output> {
+) -> anyhow::Result<Output> {
     // A directory is never silently bound to a different space (ADR-0013#d39)
     if let Ok(existing) = Workspace::open(dir) {
         if let Ok(bound) = existing.space_key() {
@@ -301,7 +302,8 @@ pub async fn initialize(
                 return Err(ConfedError::state_with_hint(
                     format!("this directory is already bound to space {bound}"),
                     "use --force to re-bind it, or run `confed init` in an empty directory",
-                ));
+                )
+                .into());
             }
         }
     }
@@ -315,7 +317,10 @@ pub async fn initialize(
     } = connect(ctx, &input).await?;
 
     let space_key = resolve_space(ctx, &client, input.space.clone()).await?;
-    let space = client.get_space(&space_key).await?;
+    let space = client
+        .get_space(&space_key)
+        .await
+        .context("looking up the space")?;
 
     let ws = Workspace::create(dir)?;
     let state = ws.state();

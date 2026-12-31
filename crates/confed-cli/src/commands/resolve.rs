@@ -3,7 +3,7 @@
 use crate::cli::ResolveArgs;
 use crate::context::Context;
 use crate::output::Output;
-use confed_core::error::{ConfedError, Result};
+use confed_core::error::ConfedError;
 use confed_core::resolve::{finish_resolution, take_side};
 use confed_core::worktree::{self, PageState};
 use serde_json::json;
@@ -14,7 +14,7 @@ use std::fmt::Write;
 /// # Errors
 ///
 /// Returns an error when a path names no page, or a file still has conflict markers.
-pub fn run(ctx: &mut Context, args: &ResolveArgs) -> Result<Output> {
+pub fn run(ctx: &mut Context, args: &ResolveArgs) -> anyhow::Result<Output> {
     let ws = ctx.workspace()?;
     let scan = worktree::scan(ws)?;
     let conflicted: Vec<_> = scan

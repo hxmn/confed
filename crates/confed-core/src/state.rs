@@ -1555,7 +1555,8 @@ fn decompress(bytes: &[u8]) -> Result<String> {
         return Ok(String::new());
     }
     let raw = zstd::decode_all(bytes).map_err(|e| ConfedError::io("decompressing page body", e))?;
-    String::from_utf8(raw).map_err(|e| ConfedError::Other(format!("stored body is not UTF-8: {e}")))
+    String::from_utf8(raw)
+        .map_err(|e| ConfedError::io("reading a stored body as UTF-8", std::io::Error::other(e)))
 }
 
 /// The time now, in ISO 8601.

@@ -221,8 +221,10 @@ impl Instance {
     /// cannot be read.
     pub fn open(root: &Path) -> Result<Self> {
         let path = root.join(INSTANCE_DB_FILENAME);
-        let conn = Connection::open(&path)
-            .map_err(|e| ConfedError::Other(format!("could not open {}: {e}", path.display())))?;
+        let conn = Connection::open(&path).map_err(|source| ConfedError::OpenDatabase {
+            path: path.clone(),
+            source,
+        })?;
         conn.pragma_update(None, "busy_timeout", 5_000)?;
         conn.execute_batch(SCHEMA)?;
         let instance = Self {

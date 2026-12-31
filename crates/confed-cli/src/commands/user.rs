@@ -3,7 +3,7 @@
 use crate::cli::UserCommand;
 use crate::context::Context;
 use crate::output::Output;
-use confed_core::error::Result;
+use anyhow::Context as _;
 use serde_json::json;
 use std::fmt::Write;
 
@@ -12,10 +12,13 @@ use std::fmt::Write;
 /// # Errors
 ///
 /// Returns an error when the server cannot be reached, or it refuses the credential.
-pub async fn run(ctx: &mut Context, command: &UserCommand) -> Result<Output> {
+pub async fn run(ctx: &mut Context, command: &UserCommand) -> anyhow::Result<Output> {
     let UserCommand::Search { query, limit } = command;
     let client = ctx.build_client()?;
-    let people = client.search_users(query, *limit).await?;
+    let people = client
+        .search_users(query, *limit)
+        .await
+        .context("searching for people")?;
 
     let mut human = String::new();
     let mut entries = Vec::new();

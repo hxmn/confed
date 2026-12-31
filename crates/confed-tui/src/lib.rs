@@ -16,10 +16,11 @@ mod term;
 mod tree;
 mod ui;
 
+use anyhow::Context as _;
 use app::App;
 use confed_cli::context::Context;
 use confed_cli::output::Output;
-use confed_core::error::{ConfedError, Result};
+use confed_core::error::{with_causes, ConfedError, Result};
 use confed_core::workspace::Workspace;
 use crossterm::event::{self, Event, KeyEventKind};
 use serde_json::json;
@@ -36,7 +37,7 @@ const TICK: Duration = Duration::from_millis(100);
 /// # Errors
 ///
 /// Returns an error when the terminal cannot be used, or the state cannot be read.
-pub fn run(mut ctx: Context) -> Result<Output> {
+pub fn run(mut ctx: Context) -> anyhow::Result<Output> {
     require_terminal(
         "`confed tui`",
         "run it from a terminal; every action it offers is also a command \
@@ -48,7 +49,7 @@ pub fn run(mut ctx: Context) -> Result<Output> {
     let (client, engine) = match connect(&mut ctx) {
         Ok(pair) => pair,
         Err(e) => {
-            tracing::debug!(target: "confed::tui", error = %e, "starting offline");
+            tracing::debug!(target: "confed::tui", error = %with_causes(&e), "starting offline");
             (None, None)
         }
     };
@@ -56,7 +57,7 @@ pub fn run(mut ctx: Context) -> Result<Output> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
-        .map_err(|e| ConfedError::io("starting the async runtime", e))?;
+        .context("starting the async runtime")?;
 
     let workspace = ctx.take_workspace()?;
     let mut app = App::new(workspace, engine, client, Some(runtime.handle().clone()))?;

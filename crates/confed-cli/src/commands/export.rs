@@ -13,7 +13,7 @@ use std::fmt::Write;
 /// # Errors
 ///
 /// Returns an error when a page cannot be read, or the output folder cannot be written.
-pub fn run(ctx: &mut Context, args: &ExportArgs) -> Result<Output> {
+pub fn run(ctx: &mut Context, args: &ExportArgs) -> anyhow::Result<Output> {
     let ws = ctx.workspace()?;
     let pages = ws.state().all_pages()?;
     let out_dir = ctx.cwd.join(&args.out);
@@ -29,7 +29,7 @@ pub fn run(ctx: &mut Context, args: &ExportArgs) -> Result<Output> {
             .map(|p| (p.page_id.as_str(), p.local_path.as_str())),
     );
     if !unmatched.is_empty() {
-        return Err(confed_core::sync::no_page_matches(&unmatched));
+        return Err(confed_core::sync::no_page_matches(&unmatched).into());
     }
     for page in &pages {
         if !scope.is_empty()

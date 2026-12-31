@@ -7,7 +7,7 @@
 use crate::cli::{Cli, CommandsArgs};
 use crate::output::Output;
 use clap::{Arg, ArgAction, Command, CommandFactory};
-use confed_core::error::{ConfedError, Result};
+use confed_core::error::ConfedError;
 use serde_json::{json, Value};
 use std::fmt::Write;
 
@@ -16,7 +16,7 @@ use std::fmt::Write;
 /// # Errors
 ///
 /// Returns an error when the path names no command.
-pub fn run(args: &CommandsArgs) -> Result<Output> {
+pub fn run(args: &CommandsArgs) -> anyhow::Result<Output> {
     let mut root = Cli::command();
     root.build();
 
@@ -347,8 +347,10 @@ mod tests {
             path: vec!["admin".into(), "nosuch".into()],
         })
         .unwrap_err();
-        assert_eq!(err.exit_code(), confed_core::ExitCode::Usage);
-        assert!(err.hint().unwrap().contains("perms"), "{:?}", err.hint());
+        let err = crate::output::Failure::of(err);
+        assert_eq!(err.exit, confed_core::ExitCode::Usage);
+        let hint = err.entry.hint.unwrap();
+        assert!(hint.contains("perms"), "{hint}");
     }
 
     #[test]

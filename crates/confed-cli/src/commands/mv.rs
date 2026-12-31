@@ -3,6 +3,7 @@
 use crate::cli::MvArgs;
 use crate::context::Context;
 use crate::output::Output;
+use anyhow::Context as _;
 use confed_core::error::{ConfedError, Result};
 use confed_core::local::{self, LocalMove};
 use confed_core::sync::PushOptions;
@@ -113,7 +114,7 @@ fn result(planned: &Planned, pushed: bool, reordered: bool) -> serde_json::Value
 ///
 /// Returns an error when the page is not known, the destination is taken, or a file
 /// cannot be moved.
-pub fn run(ctx: &mut Context, args: &MvArgs) -> Result<Output> {
+pub fn run(ctx: &mut Context, args: &MvArgs) -> anyhow::Result<Output> {
     let planned = move_locally(ctx, args)?;
     let human = format!(
         "Moved {} -> {}\n{}",
@@ -130,7 +131,7 @@ pub fn run(ctx: &mut Context, args: &MvArgs) -> Result<Output> {
 /// # Errors
 ///
 /// Returns an error when the page cannot be moved here or on the server.
-pub async fn run_and_push(ctx: &mut Context, args: &MvArgs) -> Result<Output> {
+pub async fn run_and_push(ctx: &mut Context, args: &MvArgs) -> anyhow::Result<Output> {
     let planned = move_locally(ctx, args)?;
     let new_path = planned.moved.to.clone();
     let page_id = planned.page_id.clone();
@@ -150,18 +151,13 @@ pub async fn run_and_push(ctx: &mut Context, args: &MvArgs) -> Result<Output> {
                 ..Default::default()
             },
         )
-        .await?;
+        .await
+        .context("pushing changes")?;
     if let Some(refused) = outcome.cross_space.first().or(outcome.skipped.first()) {
-        return Err(ConfedError::state(format!(
-            "{}: {}",
-            refused.path, refused.reason
-        )));
+        return Err(ConfedError::state(format!("{}: {}", refused.path, refused.reason)).into());
     }
     if let Some(failed) = outcome.failed.first() {
-        return Err(ConfedError::Other(format!(
-            "{}: {}",
-            failed.page_id, failed.error
-        )));
+        return Err(ConfedError::Other(format!("{}: {}", failed.page_id, failed.error)).into());
     }
     let pushed = !outcome.pushed.is_empty() || !outcome.created.is_empty();
     let mut reordered = false;
@@ -185,7 +181,8 @@ pub async fn run_and_push(ctx: &mut Context, args: &MvArgs) -> Result<Output> {
                 &target.parent,
                 target.position,
             )
-            .await?;
+            .await
+            .context("moving the page")?;
         reordered = true;
         if client.flavor() == confed_api::Flavor::DataCenter {
             warnings.push(

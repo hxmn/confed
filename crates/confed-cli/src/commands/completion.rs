@@ -3,7 +3,7 @@
 use crate::cli::{Cli, CompletionArgs};
 use crate::output::Output;
 use clap::CommandFactory;
-use confed_core::error::{ConfedError, Result};
+use confed_core::error::ConfedError;
 use serde_json::json;
 
 /// Run `confed completion`.
@@ -11,7 +11,7 @@ use serde_json::json;
 /// # Errors
 ///
 /// Returns an error when the shell is not known.
-pub fn run(args: &CompletionArgs) -> Result<Output> {
+pub fn run(args: &CompletionArgs) -> anyhow::Result<Output> {
     let shell: clap_complete::Shell = args
         .shell
         .parse()
@@ -50,6 +50,7 @@ mod tests {
             shell: "csh".into(),
         })
         .unwrap_err();
-        assert_eq!(err.exit_code(), confed_core::ExitCode::Usage);
+        let err = crate::output::Failure::of(err);
+        assert_eq!(err.exit, confed_core::ExitCode::Usage);
     }
 }

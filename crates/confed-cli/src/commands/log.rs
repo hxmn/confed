@@ -7,6 +7,7 @@
 use crate::cli::LogArgs;
 use crate::context::Context;
 use crate::output::Output;
+use anyhow::Context as _;
 use confed_api::PageId;
 use confed_core::error::{ConfedError, Result};
 use serde_json::json;
@@ -18,7 +19,7 @@ use std::fmt::Write;
 /// # Errors
 ///
 /// Returns an error when the page is not known, or its history cannot be read.
-pub async fn run(ctx: &mut Context, args: &LogArgs) -> Result<Output> {
+pub async fn run(ctx: &mut Context, args: &LogArgs) -> anyhow::Result<Output> {
     if args.local {
         return run_local(ctx, args);
     }
@@ -40,7 +41,7 @@ pub async fn run(ctx: &mut Context, args: &LogArgs) -> Result<Output> {
 /// # Errors
 ///
 /// Returns an error when the sync log cannot be read.
-pub fn run_local(ctx: &mut Context, args: &LogArgs) -> Result<Output> {
+pub fn run_local(ctx: &mut Context, args: &LogArgs) -> anyhow::Result<Output> {
     let page_id = args
         .page
         .as_deref()
@@ -85,7 +86,7 @@ pub fn run_local(ctx: &mut Context, args: &LogArgs) -> Result<Output> {
 }
 
 /// The server's version history for one page.
-async fn page_history(ctx: &mut Context, args: &LogArgs, page_id: &str) -> Result<Output> {
+async fn page_history(ctx: &mut Context, args: &LogArgs, page_id: &str) -> anyhow::Result<Output> {
     let base_version = ctx
         .workspace()?
         .state()
@@ -100,7 +101,8 @@ async fn page_history(ctx: &mut Context, args: &LogArgs, page_id: &str) -> Resul
         Err(confed_api::ApiError::NotFound(_)) => {
             return Err(ConfedError::NotFound(format!(
                 "page {page_id} does not exist on the server (deleted, or never there)"
-            )))
+            ))
+            .into())
         }
         Err(e) => return Err(e.into()),
     };
@@ -156,13 +158,16 @@ async fn page_history(ctx: &mut Context, args: &LogArgs, page_id: &str) -> Resul
 ///
 /// CQL, not a full page listing: the server does the ordering and sends back
 /// only the pages asked for, so this stays one request on a space of any size.
-async fn space_history(ctx: &mut Context, args: &LogArgs) -> Result<Output> {
+async fn space_history(ctx: &mut Context, args: &LogArgs) -> anyhow::Result<Output> {
     let space = ctx.workspace()?.space_key()?;
     let cql = space_cql(&space);
     let paths = local_paths(ctx)?;
 
     let client = ctx.build_client()?;
-    let results = client.search_cql(&cql, args.limit).await?;
+    let results = client
+        .search_cql(&cql, args.limit)
+        .await
+        .context("searching")?;
 
     let names = confed_core::people::author_names(
         client.as_ref(),
@@ -269,7 +274,7 @@ pub(crate) async fn fetch_version(
 }
 
 /// `log <page> --show N`: that version, as Markdown.
-async fn show_version(ctx: &mut Context, page_id: &str, number: u32) -> Result<Output> {
+async fn show_version(ctx: &mut Context, page_id: &str, number: u32) -> anyhow::Result<Output> {
     let Version { page, markdown } = fetch_version(ctx, page_id, number).await?;
     let human = format!(
         "{}\n\n{}",

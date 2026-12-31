@@ -20,12 +20,13 @@ confed stands, not a server answer.
 
 ### D2
 
-**reqwest's own message hides the cause further down the chain.**
+**A message never repeats its source; `with_causes` prints the whole chain.**
 (`confed-api/src/error.rs`)
 
 reqwest's own message is only the outermost layer ("error sending request for url …"); why
 — a refused certificate, a reset, a name that does not resolve — is further down the
-chain.
+chain. So every place that shows or stores an error as text uses `with_causes`, not
+`to_string`. It leaves out a cause whose text is already there.
 
 ### D3
 
@@ -2172,3 +2173,21 @@ released uses it: `make fuzz` is run by hand, and its crate is outside the works
 chrono, futures, globset, proptest, rusqlite, sha2, tracing and zstd enable features by
 default that confed does not use: WebAssembly clocks and SQLite, forked test processes, the
 instrumentation macros, legacy zstd formats. Each is declared without them.
+
+### D277
+
+**Command handlers return `anyhow::Error`; the exit code comes from the typed error in it.**
+(`confed-cli/src/output.rs`)
+
+`anyhow` (MIT or Apache-2.0, already in the lock file, no dependencies of its own) lets a
+handler say what it was attempting with `.context(…)`. `Failure::of` finds the
+`ConfedError`, or the `ApiError` that maps to one, under the contexts: exit code, `kind` and
+hint do not depend on how many there are.
+
+### D278
+
+**`confed-core` has one error type.** (`confed-core/src/error.rs`)
+
+A variant of `ConfedError` stands for an exit code of the public contract, not for a
+module. [CHOICE-0002](../choices/CHOICE-0002-one-error-type-in-core.md) has the
+alternatives.

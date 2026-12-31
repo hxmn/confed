@@ -2,7 +2,7 @@
 
 use crate::context::Context;
 use crate::output::Output;
-use confed_core::error::Result;
+use anyhow::Context as _;
 use serde_json::json;
 use std::fmt::Write;
 
@@ -11,9 +11,12 @@ use std::fmt::Write;
 /// # Errors
 ///
 /// Returns an error when the server cannot be reached, or it refuses the credential.
-pub async fn run(ctx: &mut Context, args: &crate::cli::WhoamiArgs) -> Result<Output> {
+pub async fn run(ctx: &mut Context, args: &crate::cli::WhoamiArgs) -> anyhow::Result<Output> {
     let client = ctx.build_client()?;
-    let user = client.whoami().await?;
+    let user = client
+        .whoami()
+        .await
+        .context("asking who the credential belongs to")?;
     let caps = client.capabilities();
 
     let mut human = String::new();

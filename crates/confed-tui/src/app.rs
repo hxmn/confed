@@ -9,7 +9,7 @@ use crate::conflict::{Choice, Resolver};
 use crate::pane::{self, DiffSide, Line as PaneLine, LineKind};
 use crate::tree::{Row, Tree};
 use confed_api::ConfluenceClient;
-use confed_core::error::{ConfedError, Result};
+use confed_core::error::{with_causes, ConfedError, Result};
 use confed_core::interrupt::Interrupt;
 use confed_core::sync::{FetchOptions, PullOptions, PushOptions, PushPlan, SyncEngine};
 use confed_core::workspace::Workspace;
@@ -449,7 +449,7 @@ impl App {
     fn reload_status(&mut self) -> String {
         match self.reload() {
             Ok(()) => "Refreshed.".to_string(),
-            Err(e) => format!("Refresh failed: {e}"),
+            Err(e) => format!("Refresh failed: {}", with_causes(&e)),
         }
     }
 
@@ -471,7 +471,7 @@ impl App {
         };
         self.status = match open_url(&url) {
             Ok(()) => format!("Opened {url}"),
-            Err(e) => format!("{e}"),
+            Err(e) => with_causes(&e),
         };
     }
 
@@ -532,7 +532,7 @@ impl App {
                 return;
             }
             Err(e) => {
-                self.status = e.to_string();
+                self.status = with_causes(&e);
                 return;
             }
         };
@@ -547,7 +547,7 @@ impl App {
             Ok(markers) => {
                 self.status = format!("Still conflicted at line(s) {markers:?}");
             }
-            Err(e) => self.status = format!("Could not resolve {path}: {e}"),
+            Err(e) => self.status = format!("Could not resolve {path}: {}", with_causes(&e)),
         }
     }
 
@@ -568,7 +568,7 @@ impl App {
                 self.plan_scroll = 0;
                 self.mode = Mode::PushPlan;
             }
-            Err(e) => self.status = format!("Could not plan the push: {e}"),
+            Err(e) => self.status = format!("Could not plan the push: {}", with_causes(&e)),
         }
     }
 
@@ -651,7 +651,7 @@ impl App {
                     }
                     match result {
                         Ok(_) if asked => Ok(format!("Stopped {label} between pages.")),
-                        other => other.map_err(|e| e.to_string()),
+                        other => other.map_err(|e| with_causes(&e)),
                     }
                 });
                 let _ = tx.send(Finished { ws, outcome });
@@ -709,12 +709,13 @@ impl App {
                             );
                         }
                         Err(e) => {
-                            let _ = write!(self.status, " (rules not refreshed: {e})");
+                            let _ =
+                                write!(self.status, " (rules not refreshed: {})", with_causes(&e));
                         }
                     }
                 }
                 if let Err(e) = self.reload() {
-                    self.status = format!("{} (refresh failed: {e})", self.status);
+                    self.status = format!("{} (refresh failed: {})", self.status, with_causes(&e));
                 }
             }
             Err(TryRecvError::Empty) => {}

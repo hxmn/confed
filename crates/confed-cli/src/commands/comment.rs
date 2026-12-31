@@ -6,6 +6,7 @@
 use crate::cli::CommentCommand;
 use crate::context::Context;
 use crate::output::Output;
+use anyhow::Context as _;
 use confed_converter::MarkId;
 use confed_core::comments::{self, SidecarComment, SidecarKind};
 use confed_core::error::{ConfedError, Result};
@@ -21,7 +22,7 @@ use std::fmt::Write;
 ///
 /// Returns an error when the page or comment is not known, the text to anchor to is not
 /// on the page, or the server refuses.
-pub async fn run(ctx: &mut Context, command: &CommentCommand) -> Result<Output> {
+pub async fn run(ctx: &mut Context, command: &CommentCommand) -> anyhow::Result<Output> {
     match command {
         CommentCommand::List {
             page,
@@ -41,7 +42,7 @@ pub async fn run(ctx: &mut Context, command: &CommentCommand) -> Result<Output> 
                 let id = ctx.page_id_arg(page)?;
                 list_live(ctx, &id, *unresolved, *inline).await
             }
-            Err(e) => Err(e),
+            Err(e) => Err(e.into()),
         },
         CommentCommand::Add {
             page,
@@ -92,13 +93,16 @@ async fn prune_markers(
     page: &str,
     dry_run: bool,
     message: Option<String>,
-) -> Result<Output> {
+) -> anyhow::Result<Output> {
     let page_id = ctx.resolve_page(page)?;
     let client = ctx.build_client()?;
     let engine = ctx.engine(client)?;
     let ws = ctx.workspace_mut()?;
     let _lock = ws.lock()?;
-    let pruned = engine.prune_markers(ws, &page_id, dry_run, message).await?;
+    let pruned = engine
+        .prune_markers(ws, &page_id, dry_run, message)
+        .await
+        .context("removing unused comment markers")?;
     let mut human = String::new();
     for (marker, text) in &pruned {
         let verb = if dry_run { "would remove" } else { "removed" };
@@ -170,9 +174,14 @@ fn comment_results(outcome: &confed_core::sync::PushOutcome) -> serde_json::Valu
 
 /// Queue the same reply on each thread, then push them together.
 #[expect(clippy::too_many_lines, reason = "one report over every id")]
-async fn reply(ctx: &mut Context, ids: &[String], body: &str, push: bool) -> Result<Output> {
+async fn reply(
+    ctx: &mut Context,
+    ids: &[String],
+    body: &str,
+    push: bool,
+) -> anyhow::Result<Output> {
     if body.trim().is_empty() {
-        return Err(ConfedError::usage("the comment body is empty"));
+        return Err(ConfedError::usage("the comment body is empty").into());
     }
     let mut queued = Vec::new();
     for id in ids {
@@ -284,15 +293,18 @@ async fn reply(ctx: &mut Context, ids: &[String], body: &str, push: bool) -> Res
 }
 
 /// Edit a posted comment on the server right away.
-async fn edit_comment(ctx: &mut Context, id: &str, body: &str) -> Result<Output> {
+async fn edit_comment(ctx: &mut Context, id: &str, body: &str) -> anyhow::Result<Output> {
     if body.trim().is_empty() {
-        return Err(ConfedError::usage("the comment body is empty"));
+        return Err(ConfedError::usage("the comment body is empty").into());
     }
     let client = ctx.build_client()?;
     let engine = ctx.engine(client)?;
     let ws = ctx.workspace_mut()?;
     let _lock = ws.lock()?;
-    engine.edit_comment(ws, id, body).await?;
+    engine
+        .edit_comment(ws, id, body)
+        .await
+        .context("editing the comment")?;
     Ok(Output::new(
         json!({ "comment_id": id, "edited": true }),
         format!("Edited {id}.\n"),
@@ -300,7 +312,7 @@ async fn edit_comment(ctx: &mut Context, id: &str, body: &str) -> Result<Output>
 }
 
 /// Delete posted comments on the server right away.
-async fn remove(ctx: &mut Context, ids: &[String]) -> Result<Output> {
+async fn remove(ctx: &mut Context, ids: &[String]) -> anyhow::Result<Output> {
     for id in ids {
         page_of_comment(ctx, id)?;
     }
@@ -403,7 +415,7 @@ async fn list_live(
     page_id: &str,
     unresolved: bool,
     inline_only: bool,
-) -> Result<Output> {
+) -> anyhow::Result<Output> {
     let client = ctx.build_client()?;
     let comments = match client
         .list_comments(&confed_api::PageId::new(page_id))
@@ -413,7 +425,8 @@ async fn list_live(
         Err(confed_api::ApiError::NotFound(_)) => {
             return Err(ConfedError::NotFound(format!(
                 "page {page_id} is not in this workspace and does not exist on the server"
-            )))
+            ))
+            .into())
         }
         Err(e) => return Err(e.into()),
     };
@@ -491,7 +504,7 @@ fn list(
     unresolved: bool,
     inline_only: bool,
     refreshed: Option<bool>,
-) -> Result<Output> {
+) -> anyhow::Result<Output> {
     let page_id = ctx.resolve_page(page)?;
     let records = ctx.workspace()?.state().page_comments(&page_id)?;
     let checked_at = match refreshed {
@@ -665,21 +678,20 @@ async fn add(
     placement: AnchorPlacement,
     reply_to: Option<String>,
     push: bool,
-) -> Result<Output> {
+) -> anyhow::Result<Output> {
     let page_id = ctx.resolve_page(page)?;
 
     let body = match body {
         Some(text) => text.to_string(),
         None if ctx.is_interactive() => crate::prompt::read_line("Comment: ")?,
         None => {
-            return Err(ConfedError::usage_with_hint(
-                "no comment body",
-                "pass -m \"your comment\"",
-            ))
+            return Err(
+                ConfedError::usage_with_hint("no comment body", "pass -m \"your comment\"").into(),
+            )
         }
     };
     if body.trim().is_empty() {
-        return Err(ConfedError::usage("the comment body is empty"));
+        return Err(ConfedError::usage("the comment body is empty").into());
     }
 
     let mut sidecar_reason: Option<&str> = None;
@@ -696,7 +708,8 @@ async fn add(
         if !caps.inline_comment_create {
             return Err(ConfedError::Unsupported(format!(
                 "creating inline comments is not available on Confluence {flavor}"
-            )));
+            ))
+            .into());
         }
         let body_draft = if placement.sidecar {
             None
@@ -721,7 +734,8 @@ async fn add(
                 let _lock = ws.lock()?;
                 let outcome = engine
                     .push(ws, &comment_push(vec![page_id.clone()]))
-                    .await?;
+                    .await
+                    .context("pushing changes")?;
                 human = format!("Posted {} comment(s).\n", outcome.comments_added.len());
                 result["posted"] = json!(outcome.comments_added);
                 result["comments"] = posted_details(ctx, &page_id, &outcome.comments_added)?;
@@ -786,7 +800,8 @@ async fn add(
         let _lock = ws.lock()?;
         let outcome = engine
             .push(ws, &comment_push(vec![page_id.clone()]))
-            .await?;
+            .await
+            .context("pushing changes")?;
         human = format!("Posted {} comment(s).\n", outcome.comments_added.len());
         result["posted"] = json!(outcome.comments_added);
         result["comments"] = posted_details(ctx, &page_id, &outcome.comments_added)?;
@@ -805,12 +820,13 @@ async fn resolve(
     ids: &[String],
     all: Option<&str>,
     push: bool,
-) -> Result<Output> {
+) -> anyhow::Result<Output> {
     let (flavor, caps) = ctx.capabilities()?;
     if !caps.comment_resolve {
         return Err(ConfedError::Unsupported(format!(
             "resolving comments is not available on Confluence {flavor}"
-        )));
+        ))
+        .into());
     }
     let data_center = flavor == confed_api::Flavor::DataCenter;
 

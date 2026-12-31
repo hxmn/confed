@@ -7,9 +7,10 @@ use super::Connection;
 use crate::cli::{InstanceJournalArgs, InstanceMvArgs};
 use crate::context::Context;
 use crate::output::{plural, Output};
+use anyhow::Context as _;
 use confed_api::{ConfluenceClient, MovePosition, SpaceId};
 use confed_core::crossmove::{self, MovePlan, MoveRequest, OnConflict, SpaceRef};
-use confed_core::error::{ConfedError, Result};
+use confed_core::error::{with_causes, ConfedError, Result};
 use confed_core::instance::{Instance, JournalEntry, Member, Step};
 use confed_core::lock::WorkspaceLock;
 use confed_core::paths;
@@ -83,7 +84,10 @@ fn require_open(
         }
         return Err(match unopened.get(key) {
             Some(e) => ConfedError::state_with_hint(
-                format!("the workspace of space {key} cannot be opened: {e}"),
+                format!(
+                    "the workspace of space {key} cannot be opened: {}",
+                    with_causes(e)
+                ),
                 e.hint().map_or_else(
                     || format!("run `confed -C <{key} directory> doctor`"),
                     str::to_string,
@@ -123,7 +127,7 @@ pub async fn run(
     ctx: &mut Context,
     args: &InstanceMvArgs,
     connection: Connection,
-) -> Result<Output> {
+) -> anyhow::Result<Output> {
     let instance = ctx.instance()?;
     let client = connection.client(ctx)?;
     let named = args.sources();
@@ -132,12 +136,14 @@ pub async fn run(
             return Err(ConfedError::usage_with_hint(
                 "name the pages to move, then where to",
                 "`confed instance mv SOURCE… DEST`, or `--children-of PAGE DEST`",
-            ))
+            )
+            .into())
         }
         (Some(_), false) => {
             return Err(ConfedError::usage(
                 "with --children-of, give only the destination; the pages are its children",
-            ))
+            )
+            .into())
         }
         _ => {}
     }
@@ -153,7 +159,8 @@ pub async fn run(
                 Found::SpaceTop { member } => {
                     let home = client
                         .get_space(&member.space_key)
-                        .await?
+                        .await
+                        .context("looking up the space")?
                         .homepage_id
                         .ok_or_else(|| {
                             ConfedError::NotFound(format!(
@@ -166,7 +173,8 @@ pub async fn run(
                 Found::LocalOnly { path, .. } | Found::NewPath { path, .. } => {
                     return Err(ConfedError::NotFound(format!(
                         "{path} is no page on the server yet"
-                    )))
+                    ))
+                    .into())
                 }
             },
         ),
@@ -188,13 +196,15 @@ pub async fn run(
                 other.member().space_key
             ),
             "move each space's pages with a `confed instance mv` of its own",
-        ));
+        )
+        .into());
     }
     if src_member.space_key == dest.member().space_key {
         return Err(ConfedError::usage_with_hint(
             format!("both are in space {}", src_member.space_key),
             format!("within a space, use `confed -C {} mv`", src_member.dir),
-        ));
+        )
+        .into());
     }
     if let [Found::LocalOnly { member, path }] = sources.as_slice() {
         return move_local_file(ctx, &instance, member, path, &dest, args.dry_run);
@@ -207,22 +217,25 @@ pub async fn run(
                 return Err(ConfedError::usage_with_hint(
                     format!("{path} has not been pushed, so it cannot move with the others"),
                     "push it first, or move it on its own",
-                ))
+                )
+                .into())
             }
-            _ => return Err(ConfedError::usage(format!("`{reference}` is not a page"))),
+            _ => return Err(ConfedError::usage(format!("`{reference}` is not a page")).into()),
         }
     }
     if let Found::LocalOnly { path, .. } = &dest {
         return Err(ConfedError::state_with_hint(
             format!("{path} has not been pushed, so nothing can be put under it on the server"),
             "push it first",
-        ));
+        )
+        .into());
     }
     let several = root_ids.len() > 1 || children_of.is_some();
     if several && matches!(dest, Found::NewPath { .. }) {
         return Err(ConfedError::usage(
             "a new path names one page; to move several, name the parent they go under",
-        ));
+        )
+        .into());
     }
     // A dry run must not write, and `--push-first` does (ADR-0013#d41)
     if args.push_first && args.dry_run {
@@ -230,10 +243,11 @@ pub async fn run(
             "--push-first pushes before the move, so it cannot be part of a dry run",
             "preview the push with `confed push --dry-run` in the source space, or drop \
              --push-first: the dry run then lists the pages with unpushed edits",
-        ));
+        )
+        .into());
     }
     if args.push_first && args.message.as_deref().is_none_or(str::is_empty) {
-        return Err(ConfedError::usage("--push-first needs -m \"why\""));
+        return Err(ConfedError::usage("--push-first needs -m \"why\"").into());
     }
 
     let concurrency = ctx.concurrency();
@@ -278,7 +292,8 @@ pub async fn run(
                     ..Default::default()
                 },
             )
-            .await?;
+            .await
+            .context("pushing changes")?;
         if !pushed.failed.is_empty() || !pushed.skipped.is_empty() {
             return Err(ConfedError::state(format!(
                 "--push-first could not push everything: {}",
@@ -294,7 +309,8 @@ pub async fn run(
                     )
                     .collect::<Vec<_>>()
                     .join("; ")
-            )));
+            ))
+            .into());
         }
     }
     for key in [&src_ref.key, &dst_ref.key] {
@@ -311,7 +327,8 @@ pub async fn run(
             return Err(ConfedError::NotFound(format!(
                 "page {parent} has no pages under it in space {}",
                 src_ref.key
-            )));
+            ))
+            .into());
         }
     }
 
@@ -343,7 +360,8 @@ pub async fn run(
                     return Err(ConfedError::usage(format!(
                         "`{sibling}` is in space {}, not in {}",
                         member.space_key, dst_ref.key
-                    )));
+                    ))
+                    .into());
                 }
                 named_there.push(page_id);
             }
@@ -436,7 +454,8 @@ pub async fn run(
                 plan.source.key
             ),
             "pass --yes to move it anyway; the source workspace's agent docs lose their rules",
-        ));
+        )
+        .into());
     }
     if !ctx.global.yes {
         if !ctx.is_interactive() {
@@ -447,7 +466,8 @@ pub async fn run(
                     plan.dest.key
                 ),
                 "review it with --dry-run, then pass --yes",
-            ));
+            )
+            .into());
         }
         eprintln!("{}", describe(ctx, &plan, None, true).human.trim_end());
         if !crate::prompt::confirm("Move them?", false)? {
@@ -625,29 +645,18 @@ fn with_resume_hint(e: ConfedError, id: &str) -> ConfedError {
             message,
             hint: Some(next),
         },
-        other => {
-            let code = other.exit_code();
-            let message = other.to_string();
-            match code {
-                confed_core::ExitCode::Unsupported => {
-                    ConfedError::Unsupported(format!("{message} ({next})"))
-                }
-                confed_core::ExitCode::Auth => ConfedError::Auth(format!("{message} ({next})")),
-                confed_core::ExitCode::Conflict => {
-                    ConfedError::Conflict(format!("{message} ({next})"))
-                }
-                confed_core::ExitCode::Network => {
-                    ConfedError::Network(format!("{message} ({next})"))
-                }
-                confed_core::ExitCode::NotFound => {
-                    ConfedError::NotFound(format!("{message} ({next})"))
-                }
-                _ => ConfedError::State {
-                    message,
-                    hint: Some(next),
-                },
-            }
-        }
+        ConfedError::Unsupported(m) => ConfedError::Unsupported(format!("{m} ({next})")),
+        ConfedError::Auth(m) => ConfedError::Auth(format!("{m} ({next})")),
+        ConfedError::Conflict(m) => ConfedError::Conflict(format!("{m} ({next})")),
+        ConfedError::NotFound(m) => ConfedError::NotFound(format!("{m} ({next})")),
+        ConfedError::Network { message, source } => ConfedError::Network {
+            message: format!("{message} ({next})"),
+            source,
+        },
+        other => ConfedError::State {
+            message: with_causes(&other),
+            hint: Some(next),
+        },
     }
 }
 
@@ -759,7 +768,7 @@ fn move_local_file(
     path: &str,
     dest: &Found,
     dry_run: bool,
-) -> Result<Output> {
+) -> anyhow::Result<Output> {
     let src = instance.open_workspace(member)?;
     let dest_member = dest.member().clone();
     let workspace = instance.open_workspace(&dest_member)?;
@@ -777,9 +786,9 @@ fn move_local_file(
         Found::NewPath { path, .. } => path.clone(),
         Found::SpaceTop { .. } => name,
         Found::LocalOnly { path, .. } => {
-            return Err(ConfedError::state(format!(
-                "{path} has not been pushed; push it first"
-            )))
+            return Err(
+                ConfedError::state(format!("{path} has not been pushed; push it first")).into(),
+            )
         }
     };
     let _locks = {
@@ -796,7 +805,8 @@ fn move_local_file(
         return Err(ConfedError::state(format!(
             "{}:{target} already exists",
             dest_member.space_key
-        )));
+        ))
+        .into());
     }
     let report = |dry_run: bool| {
         json!({
@@ -827,7 +837,8 @@ fn move_local_file(
             return Err(ConfedError::usage_with_hint(
                 format!("moving {what} moves files between workspaces; confed asks first"),
                 "review it with --dry-run, then pass --yes",
-            ));
+            )
+            .into());
         }
         if !crate::prompt::confirm(&format!("Move {what}?"), false)? {
             return Ok(Output::new(json!({ "cancelled": true }), "Cancelled.\n"));
@@ -1155,7 +1166,7 @@ pub async fn resume(
     ctx: &mut Context,
     args: &InstanceJournalArgs,
     connection: Connection,
-) -> Result<Output> {
+) -> anyhow::Result<Output> {
     let instance = ctx.instance()?;
     let Some(entry) = pick(&instance, args.id.as_deref())? else {
         return Ok(Output::new(
@@ -1196,7 +1207,7 @@ pub async fn abort(
     ctx: &mut Context,
     args: &InstanceJournalArgs,
     connection: Connection,
-) -> Result<Output> {
+) -> anyhow::Result<Output> {
     let instance = ctx.instance()?;
     let Some(entry) = pick(&instance, args.id.as_deref())? else {
         return Ok(Output::new(
@@ -1214,7 +1225,10 @@ pub async fn abort(
 }
 
 /// `confed instance journal`: every entry, and with `--discard` one dropped.
-pub fn journal(ctx: &mut Context, args: &crate::cli::InstanceJournalListArgs) -> Result<Output> {
+pub fn journal(
+    ctx: &mut Context,
+    args: &crate::cli::InstanceJournalListArgs,
+) -> anyhow::Result<Output> {
     let instance = ctx.instance()?;
     let entries = instance.journal_all()?;
     let describe = |e: &JournalEntry| {
@@ -1269,7 +1283,8 @@ pub fn journal(ctx: &mut Context, args: &crate::cli::InstanceJournalListArgs) ->
                     "move {id} is unfinished (at `{state}`); discarding it forgets it, and {left}"
                 ),
                 "try `confed instance resume` or `abort` first; pass --yes to discard it anyway",
-            ));
+            )
+            .into());
         }
         let question = format!("Discard the unfinished move {id} (at `{state}`)? {left}.");
         if !crate::prompt::confirm(&question, false)? {

@@ -4,6 +4,7 @@
 use crate::cli::DiffArgs;
 use crate::context::Context;
 use crate::output::Output;
+use anyhow::Context as _;
 use confed_converter::ConvertOptions;
 use confed_core::error::{ConfedError, ExitCode, Result};
 use confed_core::state::PageRecord;
@@ -49,7 +50,7 @@ struct DiffLine {
 /// # Errors
 ///
 /// Returns an error when the workspace cannot be read, or a path names no page.
-pub fn run(ctx: &mut Context, args: &DiffArgs) -> Result<Output> {
+pub fn run(ctx: &mut Context, args: &DiffArgs) -> anyhow::Result<Output> {
     let diffs = collect(ctx, args, false)?;
     Ok(render(ctx, args, &diffs))
 }
@@ -60,7 +61,7 @@ pub fn run(ctx: &mut Context, args: &DiffArgs) -> Result<Output> {
 ///
 /// Returns an error when the workspace or the server cannot be read, or a path names no
 /// page.
-pub async fn run_remote(ctx: &mut Context, args: &DiffArgs) -> Result<Output> {
+pub async fn run_remote(ctx: &mut Context, args: &DiffArgs) -> anyhow::Result<Output> {
     if let Some(number) = args.version {
         let diffs = against_version(ctx, args, number).await?;
         return Ok(render(ctx, args, &diffs));
@@ -73,7 +74,8 @@ pub async fn run_remote(ctx: &mut Context, args: &DiffArgs) -> Result<Output> {
         let _lock = ws.lock()?;
         stale = engine
             .fetch(ws, &FetchOptions::default())
-            .await?
+            .await
+            .context("fetching the space")?
             .staleness_warnings();
     }
     let diffs = collect(ctx, args, args.remote)?;

@@ -9,7 +9,8 @@ use crate::cli::RestoreArgs;
 use crate::commands::log::{fetch_version, Version};
 use crate::context::Context;
 use crate::output::Output;
-use confed_core::error::{ConfedError, Result};
+use anyhow::Context as _;
+use confed_core::error::ConfedError;
 use confed_core::sync::{write_atomic, PushOptions};
 use serde_json::json;
 
@@ -19,7 +20,7 @@ use serde_json::json;
 ///
 /// Returns an error when the page is not known, the server has no such version, or a
 /// push fails.
-pub async fn run(ctx: &mut Context, args: &RestoreArgs) -> Result<Output> {
+pub async fn run(ctx: &mut Context, args: &RestoreArgs) -> anyhow::Result<Output> {
     let page_id = ctx.resolve_page(&args.page)?;
     let record = ctx
         .workspace()?
@@ -71,7 +72,8 @@ pub async fn run(ctx: &mut Context, args: &RestoreArgs) -> Result<Output> {
                 ..Default::default()
             },
         )
-        .await?;
+        .await
+        .context("pushing changes")?;
     if let Some(pushed) = outcome.pushed.first() {
         human = format!(
             "Restored version {} of {path} as version {}.\n",
@@ -79,6 +81,6 @@ pub async fn run(ctx: &mut Context, args: &RestoreArgs) -> Result<Output> {
             pushed.to_version.unwrap_or_default()
         );
     }
-    result["push"] = serde_json::to_value(&outcome)?;
+    result["push"] = serde_json::to_value(&outcome).context("writing the result as JSON")?;
     Ok(Output::new(result, human).with_push_outcome(&outcome))
 }

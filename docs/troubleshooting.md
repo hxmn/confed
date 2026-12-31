@@ -113,7 +113,7 @@ will be refused identically, by design.
 
 ## Exit 5 — network
 
-**Symptom.** `error: network error: …` — a connection refused, a TLS failure, a timeout,
+**Symptom.** `network error: …` — a connection refused, a TLS failure, a timeout,
 or `429` after the retries were exhausted.
 
 **Cause.** Connectivity, a proxy, a certificate, or rate limiting. confed already retries

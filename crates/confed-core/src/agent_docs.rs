@@ -6,7 +6,7 @@
 //! directory — Claude Code reads `CLAUDE.md`, Codex reads `AGENTS.md` — starts
 //! with them.
 
-use crate::error::Result;
+use crate::error::{with_causes, Result};
 use crate::workspace::Workspace;
 use crate::{paths, sync};
 use confed_api::Flavor;
@@ -218,8 +218,9 @@ pub fn sync_rules(ws: &Workspace) -> Result<RulesSync> {
 pub fn sync_rules_after(ws: &Workspace) -> Option<String> {
     match sync_rules(ws) {
         Err(e) => Some(format!(
-            "could not refresh the rules in {}: {e}",
-            FILENAMES.join(" and ")
+            "could not refresh the rules in {}: {}",
+            FILENAMES.join(" and "),
+            with_causes(&e)
         )),
         Ok(sync) if sync.written.is_empty() => None,
         Ok(RulesSync {

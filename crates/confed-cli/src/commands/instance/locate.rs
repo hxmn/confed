@@ -9,6 +9,7 @@ use crate::commands::tree;
 use crate::context::{split_space_ref_with, Context};
 use crate::output::{ErrorEntry, Output};
 use crate::pageref::{self, UrlRef};
+use anyhow::Context as _;
 use confed_api::{ApiError, BodyFormat, ConfluenceClient, PageId, SpaceId};
 use confed_core::error::{ConfedError, ExitCode, Result};
 use confed_core::instance::{Instance, Member};
@@ -333,7 +334,7 @@ pub async fn run(
     ctx: &mut Context,
     args: &InstanceLocateArgs,
     connection: Option<Connection>,
-) -> Result<Output> {
+) -> anyhow::Result<Output> {
     let instance = ctx.instance()?;
     let client = connection.map(|c| c.client(ctx)).transpose()?;
     let style = &ctx.style;
@@ -463,7 +464,7 @@ pub async fn tree(
     ctx: &mut Context,
     args: &InstanceTreeArgs,
     connection: Option<Connection>,
-) -> Result<Output> {
+) -> anyhow::Result<Output> {
     let instance = ctx.instance()?;
     let client = connection.map(|c| c.client(ctx)).transpose()?;
     let found = locate(ctx, &instance, client.as_ref(), &args.page, true).await?;
@@ -471,9 +472,9 @@ pub async fn tree(
         Found::Page { member, page_id } => (member.clone(), Some(page_id.clone())),
         Found::SpaceTop { member } => (member.clone(), None),
         Found::LocalOnly { path, .. } | Found::NewPath { path, .. } => {
-            return Err(ConfedError::NotFound(format!(
-                "{path} is no page on the server yet"
-            )))
+            return Err(
+                ConfedError::NotFound(format!("{path} is no page on the server yet")).into(),
+            )
         }
     };
     let ws = instance.open_workspace(&member)?;
@@ -485,7 +486,8 @@ pub async fn tree(
                     key: member.space_key.clone(),
                     numeric,
                 })
-                .await?;
+                .await
+                .context("listing pages")?;
             tree::from_listing(&ws, &listed)?
         }
         None => tree::from_state(&ws)?,

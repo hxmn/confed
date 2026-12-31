@@ -3,6 +3,7 @@
 use crate::cli::RmArgs;
 use crate::context::Context;
 use crate::output::Output;
+use anyhow::Context as _;
 use confed_core::error::{ConfedError, Result};
 use confed_core::local;
 use confed_core::sync::PushOptions;
@@ -67,7 +68,7 @@ fn remove_locally(ctx: &mut Context, args: &RmArgs) -> Result<(Vec<Value>, Strin
 /// # Errors
 ///
 /// Returns an error when a path names no page, or a file cannot be removed.
-pub fn run(ctx: &mut Context, args: &RmArgs) -> Result<Output> {
+pub fn run(ctx: &mut Context, args: &RmArgs) -> anyhow::Result<Output> {
     let (removed, mut human) = remove_locally(ctx, args)?;
     if args.dry_run {
         return Ok(Output::new(
@@ -92,7 +93,7 @@ pub fn run(ctx: &mut Context, args: &RmArgs) -> Result<Output> {
 /// # Errors
 ///
 /// Returns an error when a page cannot be removed here or on the server.
-pub async fn run_and_push(ctx: &mut Context, args: &RmArgs) -> Result<Output> {
+pub async fn run_and_push(ctx: &mut Context, args: &RmArgs) -> anyhow::Result<Output> {
     if args.dry_run {
         return run(ctx, args);
     }
@@ -103,7 +104,8 @@ pub async fn run_and_push(ctx: &mut Context, args: &RmArgs) -> Result<Output> {
             return Err(ConfedError::usage_with_hint(
                 format!("`rm --push` deletes {pages} on the server, and nothing confirmed it"),
                 "add --yes to delete without asking, or drop --push to remove the files only",
-            ));
+            )
+            .into());
         }
         if !crate::prompt::confirm(&format!("Delete {pages} on the server?"), false)? {
             return Ok(Output::new(
@@ -132,7 +134,8 @@ pub async fn run_and_push(ctx: &mut Context, args: &RmArgs) -> Result<Output> {
                 ..Default::default()
             },
         )
-        .await?;
+        .await
+        .context("pushing changes")?;
     for entry in &mut removed {
         let id = entry["page_id"].as_str().unwrap_or_default().to_string();
         entry["server_deleted"] = json!(outcome.deleted.iter().any(|d| d.page_id == id));
@@ -143,6 +146,6 @@ pub async fn run_and_push(ctx: &mut Context, args: &RmArgs) -> Result<Output> {
         outcome.deleted.len()
     );
     output_json["removed"] = json!(removed);
-    output_json["push"] = serde_json::to_value(&outcome)?;
+    output_json["push"] = serde_json::to_value(&outcome).context("writing the result as JSON")?;
     Ok(Output::new(output_json, human).with_push_outcome(&outcome))
 }

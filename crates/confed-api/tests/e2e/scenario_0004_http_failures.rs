@@ -352,7 +352,7 @@ async fn the_credential_never_leaves_the_configured_host() {
 }
 
 /// A transport failure keeps the error beneath it, for whoever walks the
-/// chain, and still names the cause in its own message, for whoever prints it.
+/// chain, and its own message does not repeat it.
 #[tokio::test]
 async fn a_network_error_keeps_its_source() {
     let http = Http::new("http://127.0.0.1:1", Auth::None, 1)
@@ -369,6 +369,8 @@ async fn a_network_error_keeps_its_source() {
         panic!("{err:?}")
     };
     assert!(message.contains("could not connect"), "{message}");
-    assert!(source.is_some(), "the reqwest error is kept");
+    let source = source.as_ref().map(ToString::to_string);
+    let source = source.expect("the reqwest error is kept");
+    assert!(!message.contains(&source), "{message}");
     assert!(std::error::Error::source(&err).is_some());
 }

@@ -19,7 +19,8 @@ use crate::cli::{InstanceCloneArgs, InstanceCreateArgs};
 use crate::commands::{admin, space};
 use crate::context::Context;
 use crate::output::{ErrorEntry, Output};
-use confed_core::error::{ConfedError, ExitCode, Result};
+use anyhow::Context as _;
+use confed_core::error::{with_causes, ConfedError, ExitCode, Result};
 use confed_core::instance;
 use serde_json::{json, Value};
 use std::fmt::Write;
@@ -28,7 +29,7 @@ pub async fn run(
     ctx: &mut Context,
     args: &InstanceCreateArgs,
     connection: Connection,
-) -> Result<Output> {
+) -> anyhow::Result<Output> {
     let instance = ctx.instance()?;
     let client = connection.client(ctx)?;
     let new = space::new_space(ctx, &args.space, connection.flavor)?;
@@ -88,7 +89,7 @@ pub async fn run(
 
     checks.refuse_taken()?;
     if folder_taken {
-        return Err(folder_error());
+        return Err(folder_error().into());
     }
     let question = format!(
         "Create space {key} ({}) on {}?",
@@ -98,7 +99,10 @@ pub async fn run(
         return Ok(space::cancelled());
     }
 
-    let created = client.create_space(&new).await?;
+    let created = client
+        .create_space(&new)
+        .await
+        .context("creating the space")?;
     let granted = match &permissions {
         Some(plan) => Some((
             plan.from(),
@@ -172,7 +176,7 @@ async fn clone(
                 });
             (entry, failure, out.warnings)
         }
-        Err(e) => (Value::Null, Some(e.to_string()), Vec::new()),
+        Err(e) => (Value::Null, Some(format!("{e:#}")), Vec::new()),
     };
 
     if let Some(why) = failure {
@@ -248,7 +252,8 @@ fn with_permissions(
                 ExitCode::Partial,
                 format!(
                     "space {key} was created, but copying the permissions of {source} into it \
-                     failed: {e}"
+                     failed: {}",
+                    with_causes(&e)
                 ),
                 Some(finish.clone()),
             )]

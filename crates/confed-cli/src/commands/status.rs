@@ -3,7 +3,8 @@
 use crate::cli::StatusArgs;
 use crate::context::Context;
 use crate::output::{plural, Output};
-use confed_core::error::{ExitCode, Result};
+use anyhow::Context as _;
+use confed_core::error::ExitCode;
 use confed_core::sync::FetchOptions;
 use confed_core::worktree::{self, PageState, PageStatus, Scan};
 use serde::Serialize;
@@ -98,7 +99,7 @@ fn attachment_count(ws: &confed_core::workspace::Workspace, page: &PageStatus) -
 /// # Errors
 ///
 /// Returns an error when the workspace cannot be read, or a path names no page.
-pub fn run(ctx: &mut Context, args: &StatusArgs) -> Result<Output> {
+pub fn run(ctx: &mut Context, args: &StatusArgs) -> anyhow::Result<Output> {
     let ws = ctx.workspace()?;
     let scan = worktree::scan(ws)?;
     render(ctx, args, &scan)
@@ -109,7 +110,7 @@ pub fn run(ctx: &mut Context, args: &StatusArgs) -> Result<Output> {
 /// # Errors
 ///
 /// Returns an error when the server cannot be read, or the workspace cannot be written.
-pub async fn run_with_fetch(ctx: &mut Context, args: &StatusArgs) -> Result<Output> {
+pub async fn run_with_fetch(ctx: &mut Context, args: &StatusArgs) -> anyhow::Result<Output> {
     let mut stale = Vec::new();
     if args.fetch {
         let client = ctx.build_client()?;
@@ -118,14 +119,15 @@ pub async fn run_with_fetch(ctx: &mut Context, args: &StatusArgs) -> Result<Outp
         let _lock = ws.lock()?;
         stale = engine
             .fetch(ws, &FetchOptions::default())
-            .await?
+            .await
+            .context("fetching the space")?
             .staleness_warnings();
     }
     let scan = worktree::scan(ctx.workspace()?)?;
     Ok(render(ctx, args, &scan)?.warn_all(stale))
 }
 
-fn render(ctx: &Context, args: &StatusArgs, scan: &Scan) -> Result<Output> {
+fn render(ctx: &Context, args: &StatusArgs, scan: &Scan) -> anyhow::Result<Output> {
     let style = &ctx.style;
     let ws = ctx.workspace()?;
     let space = ws.space_key().unwrap_or_default();

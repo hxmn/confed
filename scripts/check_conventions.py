@@ -27,7 +27,11 @@ VAGUE = {"util", "utils", "helper", "helpers", "common", "misc", "data", "info",
 VAGUE_TERMS = ("data center", "c data")
 WORD_LIMIT = 4
 # Doc comments on private functions and items. Lower it as they go; never raise it.
-PRIVATE_DOCS = 881
+PRIVATE_DOCS = 880
+ERROR_MESSAGE = re.compile(
+    r'(?:#\[error\(|ConfedError::(?:usage|state|Other|usage_with_hint|state_with_hint)\()'
+    r'\s*(?:format!\(\s*)?"((?!Confluence)(?:[^"\\]|\\.|\\\n)*)"'
+)
 TARGETS = (
     (
         "setup build format lint test test-all e2e e2e-all pre-commit pre-push pre-release run "
@@ -170,6 +174,10 @@ def check_rust(files: list[str]) -> Iterator[str]:
             if not any("// SAFETY:" in line for line in before):
                 line = text.count("\n", 0, match.start()) + 1
                 yield f"{file}:{line}: unsafe without a SAFETY comment (rule 7)"
+        for match in ERROR_MESSAGE.finditer(text):
+            if match[1].endswith(".") or re.match(r"[A-Z][a-z]", match[1]):
+                line = text.count("\n", 0, match.start()) + 1
+                yield f"{file}:{line}: an error message is lowercase without a period (rule 44)"
         for kind, name, at in names(code):
             line = code.count("\n", 0, at) + 1
             parts = words(name)

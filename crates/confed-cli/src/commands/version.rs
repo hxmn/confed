@@ -15,7 +15,7 @@ use std::fmt::Write as _;
 /// # Errors
 ///
 /// Returns an error when `--since` is not a version number.
-pub fn run(args: &VersionArgs) -> Result<Output> {
+pub fn run(args: &VersionArgs) -> anyhow::Result<Output> {
     let releases = selected_releases(args)?;
 
     let result = json!({
@@ -141,7 +141,8 @@ mod tests {
     #[test]
     fn since_something_that_is_not_a_version_is_a_usage_error() {
         let err = run(&args(true, Some("yesterday"))).unwrap_err();
-        assert_eq!(err.exit_code(), confed_core::ExitCode::Usage);
+        let err = crate::output::Failure::of(err);
+        assert_eq!(err.exit, confed_core::ExitCode::Usage);
     }
 
     #[test]

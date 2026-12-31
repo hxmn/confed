@@ -3,8 +3,9 @@
 use crate::cli::AttachArgs;
 use crate::context::Context;
 use crate::output::Output;
+use anyhow::Context as _;
 use confed_core::attachments;
-use confed_core::error::{ConfedError, Result};
+use confed_core::error::ConfedError;
 use confed_core::paths;
 use confed_core::sync::PushOptions;
 use serde_json::json;
@@ -16,7 +17,7 @@ use std::fmt::Write;
 ///
 /// Returns an error when the page is not in the workspace, a file cannot be read, or a
 /// push fails.
-pub async fn run(ctx: &mut Context, args: &AttachArgs) -> Result<Output> {
+pub async fn run(ctx: &mut Context, args: &AttachArgs) -> anyhow::Result<Output> {
     let page_id = ctx.resolve_page(&args.page)?;
     let ws = ctx.workspace()?;
     let record = ws
@@ -43,9 +44,7 @@ pub async fn run(ctx: &mut Context, args: &AttachArgs) -> Result<Output> {
     }
 
     if args.files.is_empty() {
-        return Err(ConfedError::usage(
-            "give at least one file to attach, or use --list",
-        ));
+        return Err(ConfedError::usage("give at least one file to attach, or use --list").into());
     }
 
     std::fs::create_dir_all(&sidecar)
@@ -62,7 +61,8 @@ pub async fn run(ctx: &mut Context, args: &AttachArgs) -> Result<Output> {
             return Err(ConfedError::usage_with_hint(
                 format!("{name} is a confed scratch name, not an attachment"),
                 "rename the file: push never uploads *.confed-part",
-            ));
+            )
+            .into());
         }
         let dest = sidecar.join(name);
         // Copying a file onto itself would empty it (ADR-0013#d27)
@@ -100,8 +100,9 @@ pub async fn run(ctx: &mut Context, args: &AttachArgs) -> Result<Output> {
                     ..Default::default()
                 },
             )
-            .await?;
-        result["push"] = serde_json::to_value(&outcome)?;
+            .await
+            .context("pushing changes")?;
+        result["push"] = serde_json::to_value(&outcome).context("writing the result as JSON")?;
         return Ok(Output::new(result, human).with_push_outcome(&outcome));
     }
     Ok(Output::new(result, human))
@@ -111,12 +112,13 @@ pub async fn run(ctx: &mut Context, args: &AttachArgs) -> Result<Output> {
 ///
 /// The local answer is only as fresh as the last fetch, so it says so — a
 /// stale listing that reads as authoritative hides server-side drift.
-async fn list(ctx: &mut Context, page_id: &str, remote: bool) -> Result<Output> {
+async fn list(ctx: &mut Context, page_id: &str, remote: bool) -> anyhow::Result<Output> {
     let (rows, source) = if remote {
         let client = ctx.build_client()?;
         let listed = client
             .list_attachments(&confed_api::PageId::new(page_id))
-            .await?;
+            .await
+            .context("listing attachments")?;
         let rows = listed
             .iter()
             .map(|a| {
@@ -192,6 +194,10 @@ async fn list(ctx: &mut Context, page_id: &str, remote: bool) -> Result<Output> 
 /// Reporting "removed" for an attachment that is still live is worse than
 /// refusing, so this either deletes it (`--push`) or says plainly that the
 /// deletion is only staged and what it takes to apply.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one step after another, sharing the report"
+)]
 async fn remove(
     ctx: &mut Context,
     page_id: &str,
@@ -199,7 +205,7 @@ async fn remove(
     sidecar: &std::path::Path,
     filename: &str,
     push: bool,
-) -> Result<Output> {
+) -> anyhow::Result<Output> {
     // A path here could remove a file outside the sidecar (ADR-0013#d28)
     if filename.is_empty()
         || filename == "."
@@ -210,7 +216,8 @@ async fn remove(
         return Err(ConfedError::usage_with_hint(
             format!("`{filename}` is not an attachment's file name"),
             "give the name alone, as `confed attach <page> --list` shows it",
-        ));
+        )
+        .into());
     }
     let recorded = ctx.workspace()?.state().page_attachments(page_id)?;
     let record = recorded.iter().find(|a| a.filename == filename);
@@ -221,13 +228,14 @@ async fn remove(
     if !local && !on_server {
         return Err(ConfedError::NotFound(format!(
             "no attachment {filename} on this page; `confed attach <page> --list --remote` shows what is there"
-        )));
+        )).into());
     }
     if record.is_some_and(|a| !a.downloaded) {
         return Err(ConfedError::state_with_hint(
             format!("{filename} has a version on the server that has not been pulled here"),
             "run `confed pull` on the page first, then remove the attachment",
-        ));
+        )
+        .into());
     }
     if local {
         std::fs::remove_file(&path)
@@ -281,7 +289,8 @@ async fn remove(
                 ..Default::default()
             },
         )
-        .await?;
+        .await
+        .context("pushing changes")?;
 
     let deleted = outcome.attachments_deleted.contains(&expected);
     let human = if deleted {
@@ -293,7 +302,7 @@ async fn remove(
         json!({
             "page_id": page_id, "file": filename,
             "removed_locally": local, "removed_on_server": deleted, "staged": !deleted,
-            "push": serde_json::to_value(&outcome)?,
+            "push": serde_json::to_value(&outcome).context("writing the result as JSON")?,
         }),
         human,
     );

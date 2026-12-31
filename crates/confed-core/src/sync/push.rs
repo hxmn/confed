@@ -10,6 +10,7 @@ use super::{
     PageRecord, PageState, PageUpdate, ParentRef, PlacedMark, RemotePage, Result, Serialize,
     SyncEngine, SyncState, Workspace,
 };
+use crate::error::with_causes;
 
 /// Prefix of the `meta` key that records a page create in flight, by path.
 pub(super) const PENDING_CREATE: &str = "pending_create:";
@@ -1035,7 +1036,7 @@ impl SyncEngine {
                 Err(e) => outcome.failed.push(FailedPage {
                     page_id: op.page_id.clone().unwrap_or_default(),
                     title: op.title.clone(),
-                    error: e.to_string(),
+                    error: with_causes(&e),
                     path: op.path.clone(),
                 }),
             }
@@ -1285,7 +1286,7 @@ impl SyncEngine {
                 Err(e) => outcome.failed.push(FailedPage {
                     page_id: op.page_id.clone(),
                     title: op.path.clone(),
-                    error: format!("{}: {e}", op.file),
+                    error: format!("{}: {}", op.file, with_causes(&e)),
                     path: op.path.clone(),
                 }),
             }
@@ -1396,7 +1397,7 @@ impl SyncEngine {
                 Err(e) => {
                     tracing::debug!(
                         target: "confed::sync",
-                        page = %page_id, error = %e,
+                        page = %page_id, error = %with_causes(&e),
                         "could not list the page's attachments after the push"
                     );
                     ws.state()
@@ -1644,13 +1645,14 @@ impl SyncEngine {
                     Self::take_in_server_text(ws, &page_id, &path, &sent, &updated.body_storage)?;
                 }
                 if let Some((_, e)) = labels_failed {
+                    let e = with_causes(&e);
                     ws.state().log(
                         "push-update",
                         Some(&page_id),
                         Some(base_record.version),
                         Some(updated.summary.version),
                         "labels-failed",
-                        Some(&e.to_string()),
+                        Some(&e),
                     )?;
                     return Err(ConfedError::Other(format!(
                         "{path}: updated to version {}, but its labels could not be changed \
@@ -1710,6 +1712,7 @@ impl SyncEngine {
             )
             .await
             .map_err(|e| {
+                let e = with_causes(&e);
                 ConfedError::Other(format!(
                     "page {page_id}: updated, but it could not be moved to the top of the space \
                      ({e}); the next push tries again"

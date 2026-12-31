@@ -3,6 +3,7 @@
 use crate::cli::NewArgs;
 use crate::context::Context;
 use crate::output::Output;
+use anyhow::Context as _;
 use confed_core::error::{ConfedError, Result};
 use confed_core::frontmatter::{Frontmatter, MarkdownFile};
 use confed_core::slug::slugify;
@@ -15,7 +16,7 @@ use serde_json::json;
 ///
 /// Returns an error when the path is taken, the template cannot be read, or the file
 /// cannot be written.
-pub fn run(ctx: &mut Context, args: &NewArgs) -> Result<Output> {
+pub fn run(ctx: &mut Context, args: &NewArgs) -> anyhow::Result<Output> {
     let (path, file) = scaffold(ctx, args)?;
     let ws = ctx.workspace()?;
     let _lock = ws.lock()?;
@@ -25,7 +26,8 @@ pub fn run(ctx: &mut Context, args: &NewArgs) -> Result<Output> {
         return Err(ConfedError::state_with_hint(
             format!("{path} already exists"),
             "pick another name, or edit the existing file",
-        ));
+        )
+        .into());
     }
     write_atomic(&absolute, &file.render()?)?;
 
@@ -50,7 +52,7 @@ pub fn run(ctx: &mut Context, args: &NewArgs) -> Result<Output> {
 /// # Errors
 ///
 /// Returns an error when the page cannot be created here or on the server.
-pub async fn run_and_push(ctx: &mut Context, args: &NewArgs) -> Result<Output> {
+pub async fn run_and_push(ctx: &mut Context, args: &NewArgs) -> anyhow::Result<Output> {
     let created = run(ctx, args)?;
     if !args.push {
         return Ok(created);
@@ -72,7 +74,8 @@ pub async fn run_and_push(ctx: &mut Context, args: &NewArgs) -> Result<Output> {
                 ..Default::default()
             },
         )
-        .await?;
+        .await
+        .context("pushing changes")?;
 
     let human = format!(
         "{}{}",
@@ -84,7 +87,7 @@ pub async fn run_and_push(ctx: &mut Context, args: &NewArgs) -> Result<Output> {
             .unwrap_or_default()
     );
     let mut result = created.result;
-    result["push"] = serde_json::to_value(&outcome)?;
+    result["push"] = serde_json::to_value(&outcome).context("writing the result as JSON")?;
     Ok(Output::new(result, human).with_push_outcome(&outcome))
 }
 
@@ -224,7 +227,8 @@ mod tests {
         run(&mut ctx, &args("Page")).unwrap();
 
         let err = run(&mut ctx, &args("Page")).unwrap_err();
-        assert_eq!(err.exit_code(), confed_core::ExitCode::State);
+        let err = crate::output::Failure::of(err);
+        assert_eq!(err.exit, confed_core::ExitCode::State);
     }
 
     #[test]

@@ -15,9 +15,10 @@ use crate::commands::{agent_docs, status};
 use crate::commands::{fetch as fetch_cmd, pull as pull_cmd, push as push_cmd};
 use crate::context::Context;
 use crate::output::{plural, Output};
+use anyhow::Context as _;
 use confed_api::{BodyFormat, PageId};
 use confed_core::crossmove;
-use confed_core::error::{ConfedError, ExitCode, Result};
+use confed_core::error::{with_causes, ConfedError, ExitCode};
 use confed_core::instance;
 use confed_core::session::SessionStore;
 use serde_json::{json, Value};
@@ -28,7 +29,7 @@ pub async fn status(
     ctx: &mut Context,
     args: &InstanceStatusArgs,
     connection: Option<Connection>,
-) -> Result<Output> {
+) -> anyhow::Result<Output> {
     let instance = ctx.instance()?;
     let members = selected(ctx, &instance)?;
     let clients = connection.map(|c| c.clients(ctx)).transpose()?;
@@ -60,7 +61,7 @@ pub async fn fetch(
     ctx: &mut Context,
     args: &InstanceFetchArgs,
     connection: Connection,
-) -> Result<Output> {
+) -> anyhow::Result<Output> {
     let instance = ctx.instance()?;
     let members = selected(ctx, &instance)?;
     let clients = connection.clients(ctx)?;
@@ -85,7 +86,7 @@ pub async fn pull(
     ctx: &mut Context,
     args: &InstancePullArgs,
     connection: Connection,
-) -> Result<Output> {
+) -> anyhow::Result<Output> {
     let instance = ctx.instance()?;
     let members = selected(ctx, &instance)?;
     let clients = connection.clients(ctx)?;
@@ -139,13 +140,14 @@ pub async fn push(
     ctx: &mut Context,
     args: &InstancePushArgs,
     connection: Connection,
-) -> Result<Output> {
+) -> anyhow::Result<Output> {
     let message = args.message.clone();
     if message.as_deref().is_none_or(str::is_empty) && !args.dry_run {
         return Err(ConfedError::usage_with_hint(
             "`confed instance push` needs a version comment",
             "pass -m \"why\"; it is recorded on every page it updates, in every space",
-        ));
+        )
+        .into());
     }
     let instance = ctx.instance()?;
     let members = selected(ctx, &instance)?;
@@ -215,7 +217,8 @@ pub async fn push(
                     plural(with_work.len(), "space", "spaces")
                 ),
                 "review with `confed instance push --dry-run`, then pass --yes",
-            ));
+            )
+            .into());
         }
         eprintln!("{}", preview.human.trim_end());
         let question = format!(
@@ -251,7 +254,7 @@ pub async fn doctor(
     ctx: &mut Context,
     args: &InstanceDoctorArgs,
     connection: Option<Connection>,
-) -> Result<Output> {
+) -> anyhow::Result<Output> {
     let instance = ctx.instance()?;
     let members = selected(ctx, &instance)?;
     let root = instance.root().to_path_buf();
@@ -348,7 +351,7 @@ pub async fn doctor(
                 }
                 spaces.insert(member.space_key.clone(), ws);
             }
-            Err(e) => checks.push(Check::fail("registration", e.to_string())),
+            Err(e) => checks.push(Check::fail("registration", with_causes(&e))),
         }
     }
 
@@ -413,7 +416,10 @@ pub async fn doctor(
             {
                 Ok(pages) => pages.into_iter().map(|p| p.id.0).collect(),
                 Err(e) => {
-                    checks.push(Check::warn("page spaces", format!("{key}: {e}")));
+                    checks.push(Check::warn(
+                        "page spaces",
+                        format!("{key}: {}", with_causes(&e)),
+                    ));
                     continue;
                 }
             };
@@ -483,16 +489,19 @@ pub async fn search(
     ctx: &mut Context,
     args: &InstanceSearchArgs,
     connection: Connection,
-) -> Result<Output> {
+) -> anyhow::Result<Output> {
     if args.query.is_empty() {
-        return Err(ConfedError::usage("give a search term or a CQL query"));
+        return Err(ConfedError::usage("give a search term or a CQL query").into());
     }
     let instance = ctx.instance()?;
     let members = selected(ctx, &instance)?;
     let keys: Vec<String> = members.iter().map(|m| m.space_key.clone()).collect();
     let cql = build_cql(&args.query.join(" "), &keys);
     let client = connection.client(ctx)?;
-    let results = client.search_cql(&cql, args.limit).await?;
+    let results = client
+        .search_cql(&cql, args.limit)
+        .await
+        .context("searching")?;
 
     let mut paths: BTreeMap<String, (String, String, String)> = BTreeMap::new();
     for member in &members {

@@ -38,7 +38,11 @@ fn meta_key(key: &str) -> Option<&'static str> {
 ///
 /// Returns an error when the setting is not known, its value is not valid, or it cannot
 /// be stored.
-pub fn run(ctx: &mut Context, args: &ConfigArgs, pick_page: PagePicker) -> Result<Output> {
+#[expect(
+    clippy::too_many_lines,
+    reason = "one step after another, sharing the report"
+)]
+pub fn run(ctx: &mut Context, args: &ConfigArgs, pick_page: PagePicker) -> anyhow::Result<Output> {
     if args.no_keychain || args.force_keychain {
         let target = if args.no_keychain {
             SecretBackend::Sqlite
@@ -73,13 +77,15 @@ pub fn run(ctx: &mut Context, args: &ConfigArgs, pick_page: PagePicker) -> Resul
             return Err(ConfedError::usage_with_hint(
                 format!("`--set {key}` needs a value"),
                 format!("confed config --set {key} <VALUE>"),
-            ));
+            )
+            .into());
         };
         if key == "comments.marks" && confed_core::sync::MarksMode::parse(value).is_none() {
             return Err(ConfedError::usage_with_hint(
                 format!("`{value}` is not a marks mode"),
                 "use `full` (id and preview), `ids` (id only) or `off` (no marks in page bodies)",
-            ));
+            )
+            .into());
         }
         validate(ctx, meta, value, args.force)?;
         ctx.workspace()?.state().set_meta(meta, value)?;
@@ -148,7 +154,11 @@ pub fn run(ctx: &mut Context, args: &ConfigArgs, pick_page: PagePicker) -> Resul
 
 /// Name the page whose content heads `CLAUDE.md` and `AGENTS.md`, and copy it
 /// there. With no `reference`, the user chooses the page from the space.
-fn set_rules_page(ctx: &Context, reference: Option<&str>, pick_page: PagePicker) -> Result<Output> {
+fn set_rules_page(
+    ctx: &Context,
+    reference: Option<&str>,
+    pick_page: PagePicker,
+) -> anyhow::Result<Output> {
     let key = config::RULES_PAGE.key;
     let ws = ctx.workspace()?;
 
@@ -157,7 +167,8 @@ fn set_rules_page(ctx: &Context, reference: Option<&str>, pick_page: PagePicker)
             return Err(ConfedError::usage_with_hint(
                 format!("`--set {key}` was given an empty page id"),
                 format!("to stop using a rules page: confed config --unset {key}"),
-            ))
+            )
+            .into())
         }
         Some(reference) => ctx.resolve_page(reference).map_err(|e| match e {
             ConfedError::NotFound(_) if reference.chars().all(|c| c.is_ascii_digit()) => {
@@ -173,7 +184,8 @@ fn set_rules_page(ctx: &Context, reference: Option<&str>, pick_page: PagePicker)
                 return Err(ConfedError::usage_with_hint(
                     format!("`--set {key}` with no page id opens a picker, which needs a terminal"),
                     format!("pass the page: confed config --set {key} <PAGE ID>"),
-                ));
+                )
+                .into());
             }
             match pick_page(ws, ws.rules_page_id()?.as_deref())? {
                 Some(page_id) => page_id,
@@ -230,7 +242,7 @@ fn set_rules_page(ctx: &Context, reference: Option<&str>, pick_page: PagePicker)
 ///
 /// Reading it may prompt once if it currently lives in the keychain; after a
 /// move to the database, nothing prompts again.
-fn switch_credential_store(ctx: &Context, target: SecretBackend) -> Result<Output> {
+fn switch_credential_store(ctx: &Context, target: SecretBackend) -> anyhow::Result<Output> {
     ctx.workspace()?;
     let none_stored = || {
         ConfedError::state_with_hint(

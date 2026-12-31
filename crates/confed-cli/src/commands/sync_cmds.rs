@@ -12,7 +12,8 @@ use std::fmt::Write;
 
 /// `confed fetch`.
 pub mod fetch {
-    use super::{plural, Context, ExitCode, FetchArgs, FetchOptions, Output, Result, Write};
+    use super::{plural, Context, ExitCode, FetchArgs, FetchOptions, Output, Write};
+    use anyhow::Context as _;
 
     /// Run `confed fetch`.
     ///
@@ -20,7 +21,7 @@ pub mod fetch {
     ///
     /// Returns an error when the server cannot be reached, or the state database cannot
     /// be written.
-    pub async fn run(ctx: &mut Context, args: &FetchArgs) -> Result<Output> {
+    pub async fn run(ctx: &mut Context, args: &FetchArgs) -> anyhow::Result<Output> {
         let client = ctx.build_client()?;
         let engine = ctx.engine(client)?;
 
@@ -28,7 +29,7 @@ pub mod fetch {
             .pages
             .iter()
             .map(|p| ctx.resolve_page(p))
-            .collect::<Result<Vec<_>>>()?;
+            .collect::<std::result::Result<Vec<_>, _>>()?;
 
         let ws = ctx.workspace_mut()?;
         let _lock = ws.lock()?;
@@ -37,7 +38,10 @@ pub mod fetch {
             since: args.since.clone(),
             allow_mass_delete: args.allow_mass_delete,
         };
-        let outcome = engine.fetch(ws, &opts).await?;
+        let outcome = engine
+            .fetch(ws, &opts)
+            .await
+            .context("fetching the space")?;
 
         let style = &ctx.style;
         let mut human = String::new();
@@ -123,6 +127,7 @@ pub mod pull {
     use super::{
         agent_docs, plural, Context, ExitCode, Output, PullArgs, PullOptions, Result, Write,
     };
+    use anyhow::Context as _;
 
     /// Run `confed pull`.
     ///
@@ -134,7 +139,7 @@ pub mod pull {
         clippy::too_many_lines,
         reason = "one step after another, sharing the report"
     )]
-    pub async fn run(ctx: &mut Context, args: &PullArgs) -> Result<Output> {
+    pub async fn run(ctx: &mut Context, args: &PullArgs) -> anyhow::Result<Output> {
         let client = ctx.build_client()?;
         let engine = ctx.engine(client.clone())?;
 
@@ -183,7 +188,7 @@ pub mod pull {
 
         let ws = ctx.workspace_mut()?;
         let _lock = ws.lock()?;
-        let outcome = engine.pull(ws, &opts).await?;
+        let outcome = engine.pull(ws, &opts).await.context("pulling pages")?;
 
         let style = &ctx.style;
         let mut human = String::new();
@@ -314,8 +319,9 @@ pub mod pull {
 pub mod push {
     use super::{
         agent_docs, json, plural, ConfedError, Context, ExitCode, Output, PushArgs, PushOptions,
-        Result, Write,
+        Write,
     };
+    use anyhow::Context as _;
 
     /// Run `confed push`.
     ///
@@ -327,7 +333,7 @@ pub mod push {
         clippy::too_many_lines,
         reason = "one step after another, sharing the report"
     )]
-    pub async fn run(ctx: &mut Context, args: &PushArgs) -> Result<Output> {
+    pub async fn run(ctx: &mut Context, args: &PushArgs) -> anyhow::Result<Output> {
         let client = ctx.build_client()?;
         let engine = ctx.engine(client)?;
 
@@ -350,7 +356,8 @@ pub mod push {
                 return Err(ConfedError::usage_with_hint(
                     "--interactive needs a terminal",
                     "drop --interactive, or use --dry-run to preview instead",
-                ));
+                )
+                .into());
             }
             let plan = engine.plan_push(ctx.workspace()?, &opts)?;
             if plan.is_empty() {
@@ -372,7 +379,7 @@ pub mod push {
 
         let ws = ctx.workspace_mut()?;
         let _lock = ws.lock()?;
-        let outcome = engine.push(ws, &opts).await?;
+        let outcome = engine.push(ws, &opts).await.context("pushing changes")?;
 
         let style = &ctx.style;
         let mut human = String::new();

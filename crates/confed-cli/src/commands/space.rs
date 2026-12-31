@@ -11,6 +11,7 @@
 use crate::cli::{SpaceCommand, SpaceCreateArgs};
 use crate::context::Context;
 use crate::output::{ErrorEntry, Output};
+use anyhow::Context as _;
 use confed_api::{ConfluenceClient, Flavor, NewSpace, Probe, Space};
 use confed_core::error::{ConfedError, ExitCode, Result, SPACE_KEY_RULE};
 use serde_json::{json, Value};
@@ -24,13 +25,13 @@ pub const MAX_KEY_LEN: usize = 255;
 /// # Errors
 ///
 /// Returns an error when the space cannot be read, or cannot be created.
-pub async fn run(ctx: &mut Context, command: &SpaceCommand) -> Result<Output> {
+pub async fn run(ctx: &mut Context, command: &SpaceCommand) -> anyhow::Result<Output> {
     match command {
         SpaceCommand::Create(args) => create(ctx, args).await,
     }
 }
 
-async fn create(ctx: &mut Context, args: &SpaceCreateArgs) -> Result<Output> {
+async fn create(ctx: &mut Context, args: &SpaceCreateArgs) -> anyhow::Result<Output> {
     let client = ctx.build_client()?;
     let new = new_space(ctx, args, client.flavor())?;
     let checks = check(client.as_ref(), &new, args.dry_run).await?;
@@ -50,7 +51,10 @@ async fn create(ctx: &mut Context, args: &SpaceCreateArgs) -> Result<Output> {
     )? {
         return Ok(cancelled());
     }
-    let space = client.create_space(&new).await?;
+    let space = client
+        .create_space(&new)
+        .await
+        .context("creating the space")?;
     let mut human = created_line(ctx, &space, client.as_ref());
     let _ = writeln!(
         human,

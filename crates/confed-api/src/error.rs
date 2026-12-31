@@ -18,8 +18,7 @@ pub enum ApiError {
     Forbidden(String),
 
     /// Transport failure, TLS problem, timeout, or retries exhausted.
-    /// `message` already names the causes, for whoever prints only it;
-    /// `source` keeps the error itself, for whoever walks the chain.
+    /// The causes are beneath `source`: [`with_causes`] prints them all.
     #[error("network error: {message}")]
     Network {
         /// What went wrong, for a person.
@@ -74,7 +73,7 @@ pub enum ApiError {
     },
 
     /// The response did not look like what the endpoint promised.
-    #[error("could not parse response from {context}: {source}")]
+    #[error("could not parse response from {context}")]
     Decode {
         /// What was being read.
         context: String,
@@ -88,7 +87,7 @@ pub enum ApiError {
     Url(String),
 
     /// A local file could not be read or written.
-    #[error("{0}")]
+    #[error(transparent)]
     Io(#[from] std::io::Error),
 }
 
@@ -154,17 +153,15 @@ impl ApiError {
 
 impl From<reqwest::Error> for ApiError {
     fn from(e: reqwest::Error) -> Self {
-        // reqwest's own message hides the cause further down the chain (ADR-0013#d2)
-        let detail = with_causes(&e);
         let message = if e.is_timeout() {
-            format!("request timed out: {detail}")
+            "request timed out"
         } else if e.is_connect() {
-            format!("could not connect: {detail}")
+            "could not connect"
         } else {
-            detail
+            "the exchange with the server failed"
         };
         ApiError::Network {
-            message,
+            message: message.to_string(),
             source: Some(Box::new(e)),
         }
     }
@@ -223,7 +220,10 @@ fn error_messages(body: &str) -> Vec<String> {
     }
 }
 
-/// An error's message followed by each cause beneath it that adds something.
+/// An error's message followed by each cause beneath it that adds something:
+/// no message repeats its source's, so this is what to show a person
+/// (ADR-0013#d2).
+#[must_use]
 pub fn with_causes(e: &(dyn std::error::Error + 'static)) -> String {
     let mut out = e.to_string();
     let mut cause = e.source();

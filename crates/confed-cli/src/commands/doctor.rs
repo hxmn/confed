@@ -7,7 +7,7 @@ use crate::cli::DoctorArgs;
 use crate::commands::agent_docs;
 use crate::context::Context;
 use crate::output::Output;
-use confed_core::error::{ExitCode, Result};
+use confed_core::error::{with_causes, ExitCode};
 use confed_core::session::{keyring_available, SecretBackend};
 use confed_core::state::STATE_DB_FILENAME;
 use confed_core::workspace::{self, Workspace};
@@ -82,7 +82,7 @@ impl Check {
     clippy::too_many_lines,
     reason = "one step after another, sharing the report"
 )]
-pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
+pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> anyhow::Result<Output> {
     let mut checks = Vec::new();
 
     if !ctx.has_workspace() {
@@ -100,7 +100,7 @@ pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
             checks.push(Check::pass("state database", "integrity check passed"));
         }
         Ok(other) => checks.push(Check::fail("state database", format!("corrupt: {other}"))),
-        Err(e) => checks.push(Check::fail("state database", e.to_string())),
+        Err(e) => checks.push(Check::fail("state database", with_causes(&e))),
     }
 
     let schema = ctx
@@ -330,7 +330,7 @@ pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
     match ctx.build_client() {
         Err(e) => {
             server_failure = Some(e.exit_code());
-            checks.push(Check::fail("server", e.to_string()));
+            checks.push(Check::fail("server", with_causes(&e)));
         }
         Ok(client) => match client.whoami().await {
             Ok(user) => {
@@ -355,7 +355,7 @@ pub async fn run(ctx: &mut Context, args: &DoctorArgs) -> Result<Output> {
             Err(e) => {
                 let e = confed_core::ConfedError::from(e);
                 server_failure = Some(e.exit_code());
-                checks.push(Check::fail("server", e.to_string()));
+                checks.push(Check::fail("server", with_causes(&e)));
             }
         },
     }
@@ -432,14 +432,14 @@ fn agent_rules_check(ws: &Workspace, fix: bool) -> Option<Check> {
 
     let page_id = match ws.rules_page_id() {
         Ok(page_id) => page_id,
-        Err(e) => return Some(Check::fail(NAME, e.to_string())),
+        Err(e) => return Some(Check::fail(NAME, with_causes(&e))),
     };
     let rules = match agent_docs::current_rules(ws) {
         Ok(rules) => rules,
         Err(e) => {
             return Some(Check::fail(
                 NAME,
-                format!("could not read the rules page: {e}"),
+                format!("could not read the rules page: {}", with_causes(&e)),
             ))
         }
     };
@@ -492,7 +492,10 @@ fn agent_rules_check(ws: &Workspace, fix: bool) -> Option<Check> {
     Some(if fix {
         match agent_docs::sync_rules(ws) {
             Ok(_) => Check::warn(NAME, detail).fixed(),
-            Err(e) => Check::fail(NAME, format!("{detail}; rewriting them failed: {e}")),
+            Err(e) => Check::fail(
+                NAME,
+                format!("{detail}; rewriting them failed: {}", with_causes(&e)),
+            ),
         }
     } else {
         Check::warn(NAME, format!("{detail} (run with --fix)"))

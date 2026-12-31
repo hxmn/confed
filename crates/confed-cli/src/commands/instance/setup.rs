@@ -9,8 +9,9 @@ use crate::cli::{
 use crate::commands::{agent_docs, init};
 use crate::context::Context;
 use crate::output::{plural, ErrorEntry, Output};
+use anyhow::Context as _;
 use confed_api::{Flavor, Space};
-use confed_core::error::{ConfedError, ExitCode, Result};
+use confed_core::error::{with_causes, ConfedError, ExitCode, Result};
 use confed_core::instance::{self, Instance, Member};
 use confed_core::session::{self, SecretBackend, Session, SessionStore};
 use confed_core::state::{now, STATE_DB_FILENAME};
@@ -37,7 +38,7 @@ pub async fn init(
     ctx: &mut Context,
     args: &InstanceInitArgs,
     input: init::InitInput,
-) -> Result<Output> {
+) -> anyhow::Result<Output> {
     let root = match &args.root {
         Some(dir) => ctx.cwd.join(dir),
         None => ctx.cwd.clone(),
@@ -352,7 +353,7 @@ pub async fn adopt(
     ctx: &mut Context,
     args: &InstanceAdoptArgs,
     connection: Option<Connection>,
-) -> Result<Output> {
+) -> anyhow::Result<Output> {
     let root = ctx
         .cwd
         .canonicalize()
@@ -436,7 +437,7 @@ pub async fn adopt(
                         connection.base_url
                     ),
                     "adopt without --move-credentials, or move that workspace out of the root first",
-                ));
+                ).into());
             }
         }
         let session = Session {
@@ -639,7 +640,7 @@ pub async fn spaces(
     ctx: &mut Context,
     args: &InstanceSpacesArgs,
     connection: Option<Connection>,
-) -> Result<Output> {
+) -> anyhow::Result<Output> {
     let instance = ctx.instance()?;
     let wanted = ctx.global.space.clone();
     let asked = |key: &str| wanted.is_empty() || wanted.iter().any(|w| w.eq_ignore_ascii_case(key));
@@ -665,13 +666,20 @@ pub async fn spaces(
         let client = connection.client(ctx)?;
         let mut listed = if wanted.is_empty() {
             match args.status.as_deref() {
-                Some("archived") => client.list_archived_spaces().await?,
-                _ => client.list_spaces(None).await?,
+                Some("archived") => client
+                    .list_archived_spaces()
+                    .await
+                    .context("listing archived spaces")?,
+                _ => client.list_spaces(None).await.context("listing spaces")?,
             }
         } else {
             let mut found = Vec::new();
             for key in &wanted {
-                match client.find_space(key).await? {
+                match client
+                    .find_space(key)
+                    .await
+                    .context("looking up the space")?
+                {
                     Some(space) => found.push(space),
                     None if rows.iter().any(|r| asked_row(r, key)) => {}
                     None => {
@@ -679,7 +687,8 @@ pub async fn spaces(
                             key,
                             "on the server that this account can see, or registered here",
                             "`confed instance spaces --remote` lists every space".into(),
-                        ))
+                        )
+                        .into())
                     }
                 }
             }
@@ -755,7 +764,8 @@ pub async fn spaces(
             key,
             "is registered in this instance",
             format!("`confed instance spaces --remote --space {key}` asks the server for it"),
-        ));
+        )
+        .into());
     }
 
     let style = &ctx.style;
@@ -981,7 +991,7 @@ pub async fn clone(
     ctx: &mut Context,
     args: &InstanceCloneArgs,
     connection: Connection,
-) -> Result<Output> {
+) -> anyhow::Result<Output> {
     let client = connection.client(ctx)?;
     client.whoami().await.map_err(|e| match e {
         confed_api::ApiError::Auth(m) | confed_api::ApiError::Forbidden(m) => {
@@ -993,9 +1003,14 @@ pub async fn clone(
         other => other.into(),
     })?;
 
-    let mut listed = client.list_spaces(None).await?;
+    let mut listed = client.list_spaces(None).await.context("listing spaces")?;
     if args.include_archived {
-        listed.extend(client.list_archived_spaces().await?);
+        listed.extend(
+            client
+                .list_archived_spaces()
+                .await
+                .context("listing archived spaces")?,
+        );
     }
     let named = |list: &[String], key: &str| list.iter().any(|k| k.eq_ignore_ascii_case(key));
     let want_personal = args.space_type.as_deref() == Some("personal");
@@ -1045,7 +1060,7 @@ pub(crate) async fn clone_spaces(
     client: Arc<dyn confed_api::ConfluenceClient>,
     chosen: Vec<Space>,
     unknown: Vec<String>,
-) -> Result<Output> {
+) -> anyhow::Result<Output> {
     let instance = ctx.instance()?;
     let root = instance.root().to_path_buf();
 
@@ -1126,9 +1141,10 @@ pub(crate) async fn clone_spaces(
                 codes.push(e.exit_code());
                 let _ = writeln!(
                     human,
-                    "  {} {} {e}",
+                    "  {} {} {}",
                     style.red(&label("failed")),
-                    kcol(&key)
+                    kcol(&key),
+                    with_causes(&e)
                 );
                 entries.push(failed_entry(&key, &rel, &e));
                 errors.push(ErrorEntry::from_error(&e).in_space(&key));
@@ -1163,9 +1179,10 @@ pub(crate) async fn clone_spaces(
                     codes.push(e.exit_code());
                     let _ = writeln!(
                         human,
-                        "  {} {} {e}",
+                        "  {} {} {}",
                         style.red(&label("failed")),
-                        kcol(&key)
+                        kcol(&key),
+                        with_causes(&e)
                     );
                     entries.push(failed_entry(&key, &rel, &e));
                     errors.push(ErrorEntry::from_error(&e).in_space(&key));
@@ -1228,16 +1245,17 @@ pub(crate) async fn clone_spaces(
                 entries.push(json!({
                     "space_key": key, "dir": rel, "ok": code == ExitCode::Ok,
                     "exit_code": code.as_i32(), "status": "cloned", "pages": pages,
-                    "result": serde_json::to_value(&pull)?,
+                    "result": serde_json::to_value(&pull).context("writing the result as JSON")?,
                 }));
             }
             Err(e) => {
                 codes.push(e.exit_code());
                 let _ = writeln!(
                     human,
-                    "  {} {} {e}",
+                    "  {} {} {}",
                     style.red(&label("failed")),
-                    kcol(&key)
+                    kcol(&key),
+                    with_causes(&e)
                 );
                 entries.push(failed_entry(&key, &rel, &e));
                 errors.push(ErrorEntry::from_error(&e).in_space(&key));
@@ -1249,9 +1267,10 @@ pub(crate) async fn clone_spaces(
         codes.push(e.exit_code());
         let _ = writeln!(
             human,
-            "  {} {} {e}",
+            "  {} {} {}",
             style.red(&label("failed")),
-            kcol(&key)
+            kcol(&key),
+            with_causes(&e)
         );
         entries.push(failed_entry(&key, &instance::default_dir(&key), &e));
         errors.push(ErrorEntry::from_error(&e).in_space(&key));
@@ -1335,7 +1354,7 @@ fn bind(dir: &Path, connection: &Connection, space: &Space) -> Result<Workspace>
     Ok(ws)
 }
 
-pub fn add(ctx: &mut Context, args: &InstanceAddArgs) -> Result<Output> {
+pub fn add(ctx: &mut Context, args: &InstanceAddArgs) -> anyhow::Result<Output> {
     let instance = ctx.instance()?;
     let rel = match &args.dir {
         Some(dir) => relative_to_root(&instance, &ctx.cwd.join(dir))?,
@@ -1349,7 +1368,8 @@ pub fn add(ctx: &mut Context, args: &InstanceAddArgs) -> Result<Output> {
                 "`confed instance clone {}` clones the space there",
                 args.key
             ),
-        ));
+        )
+        .into());
     }
     let ws = Workspace::open(&dir)?;
     let bound = ws.space_key()?;
@@ -1357,13 +1377,15 @@ pub fn add(ctx: &mut Context, args: &InstanceAddArgs) -> Result<Output> {
         return Err(ConfedError::usage(format!(
             "{rel} is the workspace of space {bound}, not {}",
             args.key
-        )));
+        ))
+        .into());
     }
     if let (Some(url), Some(root_url)) = (ws.base_url()?, instance.base_url()?) {
         if !instance::same_instance(&url, &root_url) {
             return Err(ConfedError::state(format!(
                 "{rel} is a workspace on {url}, and this root is for {root_url}"
-            )));
+            ))
+            .into());
         }
     }
     // The copy already registered may be the one that holds the work (ADR-0013#d44)
@@ -1372,7 +1394,8 @@ pub fn add(ctx: &mut Context, args: &InstanceAddArgs) -> Result<Output> {
             return Err(ConfedError::state_with_hint(
                 format!("space {bound} is already registered in {}", existing.dir),
                 format!("`confed instance add {bound} {rel} --force` points it at {rel} instead"),
-            ));
+            )
+            .into());
         }
     }
     let member = instance.add_member(&bound, ws.space_numeric_id()?.as_deref(), &rel)?;
@@ -1385,7 +1408,7 @@ pub fn add(ctx: &mut Context, args: &InstanceAddArgs) -> Result<Output> {
 }
 
 #[expect(clippy::too_many_lines, reason = "one step after another")]
-pub fn remove(ctx: &mut Context, args: &InstanceRemoveArgs) -> Result<Output> {
+pub fn remove(ctx: &mut Context, args: &InstanceRemoveArgs) -> anyhow::Result<Output> {
     let instance = ctx.instance()?;
     let member = instance.member(&args.key)?.ok_or_else(|| {
         ConfedError::NotFound(format!(
@@ -1449,7 +1472,8 @@ pub fn remove(ctx: &mut Context, args: &InstanceRemoveArgs) -> Result<Output> {
                         "push them (`confed -C {} push`), or remove it without --delete-files",
                         member.dir
                     ),
-                ));
+                )
+                .into());
             }
             let _lock = ws.lock()?;
         }
@@ -1460,10 +1484,9 @@ pub fn remove(ctx: &mut Context, args: &InstanceRemoveArgs) -> Result<Output> {
             .unwrap_or_else(|_| instance.root().to_path_buf());
         let target = dir.canonicalize().unwrap_or_else(|_| dir.clone());
         if target == root || !target.starts_with(&root) {
-            return Err(ConfedError::state(format!(
-                "refusing to delete {}",
-                target.display()
-            )));
+            return Err(
+                ConfedError::state(format!("refusing to delete {}", target.display())).into(),
+            );
         }
     }
 

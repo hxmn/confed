@@ -15,10 +15,10 @@ mod setup;
 
 use crate::cli::InstanceCommand;
 use crate::context::Context;
-use crate::output::{ErrorEntry, Output};
+use crate::output::{ErrorEntry, Failure, Output};
 use confed_api::{Auth, ConfluenceClient, Flavor, Secret};
 use confed_core::config;
-use confed_core::error::{ConfedError, ExitCode, Result};
+use confed_core::error::{with_causes, ConfedError, ExitCode, Result};
 use confed_core::instance::{Instance, Member};
 use confed_core::session::{AuthMethod, Session, SessionStore};
 use futures::StreamExt;
@@ -165,7 +165,7 @@ pub async fn run(
     ctx: &mut Context,
     command: InstanceCommand,
     prepared: Prepared,
-) -> Result<Output> {
+) -> anyhow::Result<Output> {
     use InstanceCommand as I;
     let action = command.name();
     let connection = match prepared {
@@ -322,7 +322,7 @@ pub fn connection(ctx: &Context, instance: &Instance) -> Result<Connection> {
                 }
                 Ok(None) => {}
                 Err(e) => {
-                    members.insert(member.space_key, Err(e.to_string()));
+                    members.insert(member.space_key, Err(with_causes(&e)));
                 }
             }
         }
@@ -395,7 +395,7 @@ pub struct SpaceRun {
     /// The space it ran for.
     pub member: Member,
     /// What came of it.
-    pub outcome: Result<Output>,
+    pub outcome: std::result::Result<Output, Failure>,
 }
 
 /// Run a single-space command in each member, `parallel` at a time, each in
@@ -409,7 +409,7 @@ pub async fn each_space<F, Fut>(
 ) -> Vec<SpaceRun>
 where
     F: Fn(Context) -> Fut,
-    Fut: std::future::Future<Output = Result<Output>>,
+    Fut: std::future::Future<Output = anyhow::Result<Output>>,
 {
     let parallel = parallelism(ctx, clients.map(|c| c.shared.as_ref()), members.len());
     let run = &run;
@@ -423,7 +423,8 @@ where
                 let child = Context::for_member(ctx, ws, client)?;
                 run(child).await
             }
-            .await;
+            .await
+            .map_err(Failure::of);
             SpaceRun { member, outcome }
         })
         .buffer_unordered(parallel)
@@ -519,20 +520,21 @@ pub fn report(ctx: &Context, runs: Vec<SpaceRun>, extra: Value) -> Output {
                 let _ = writeln!(human);
             }
             Err(e) => {
-                codes.push(e.exit_code());
-                let entry = ErrorEntry::from_error(&e);
+                codes.push(e.exit);
+                let entry = e.entry;
                 spaces.push(json!({
                     "space_key": key,
                     "dir": run.member.dir,
                     "ok": false,
-                    "exit_code": e.exit_code().as_i32(),
+                    "exit_code": e.exit.as_i32(),
                     "errors": [entry],
                 }));
                 let _ = writeln!(
                     human,
-                    "{} {} {e}\n",
+                    "{} {} {}\n",
                     style.red(&key),
-                    style.dim(&format!("({})", run.member.dir))
+                    style.dim(&format!("({})", run.member.dir)),
+                    entry.message
                 );
                 errors.push(entry.in_space(&key));
             }

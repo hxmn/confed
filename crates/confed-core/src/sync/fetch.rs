@@ -6,6 +6,7 @@ use super::{
     Comment, CommentKind, CommentRecord, ConfedError, FuturesUnordered, HashMap, Page, PageId,
     RemotePage, Result, Serialize, SyncEngine, Workspace,
 };
+use crate::error::with_causes;
 use futures::StreamExt;
 
 /// Workspace setting holding when the stored comments were last known to be
@@ -591,7 +592,7 @@ impl SyncEngine {
                     Ok(None) => {}
                     Err(e) => tracing::warn!(
                         target: "confed::sync",
-                        container = %container, error = %e,
+                        container = %container, error = %with_causes(&e),
                         "could not tell what a folder sits under; its pages are left out"
                     ),
                 }
@@ -717,7 +718,7 @@ impl SyncEngine {
                 Err(e) => {
                     tracing::debug!(
                         target: "confed::sync",
-                        page = %page_id, error = %e,
+                        page = %page_id, error = %with_causes(&e),
                         "a page missing from the listing could not be looked up"
                     );
                     false
@@ -895,7 +896,7 @@ impl SyncEngine {
                     Ok(confed_api::ContentActivity::Unbounded) => again.extend(&check.covered),
                     Err(e) => {
                         check.checked = false;
-                        check.failed = Some(e.to_string());
+                        check.failed = Some(with_causes(&e));
                     }
                 }
             }
@@ -1102,7 +1103,7 @@ impl SyncEngine {
                     tally.failed.push(FailedPage {
                         page_id: item.page_id,
                         title,
-                        error: e.to_string(),
+                        error: with_causes(&e),
                         path: String::new(),
                     });
                 }
@@ -1116,7 +1117,7 @@ impl SyncEngine {
             if let Err(e) = self.adopt_server_markers(ws, id).await {
                 tracing::warn!(
                     target: "confed::sync",
-                    page = %id, error = %e,
+                    page = %id, error = %with_causes(&e),
                     "could not check the page body for new comment markers"
                 );
             }
@@ -1209,7 +1210,7 @@ impl SyncEngine {
                 Err(e) => warnings.push(format!(
                     "page {id}: its labels could not be read again (the ones known are kept): \
                      {}",
-                    ConfedError::from(e)
+                    with_causes(&ConfedError::from(e))
                 )),
             }
         }
@@ -1221,7 +1222,7 @@ impl SyncEngine {
         item: FetchWork,
     ) -> std::result::Result<(String, Fetched), (FetchWork, ConfedError)> {
         let page_id = PageId::new(&item.page_id);
-        let said = |e: confed_api::ApiError| ConfedError::from(e).to_string();
+        let said = |e: confed_api::ApiError| with_causes(&ConfedError::from(e));
         let attachments = async { self.client.list_attachments(&page_id).await.map_err(said) };
         let comments = async { self.client.list_comments(&page_id).await.map_err(said) };
 
@@ -1571,7 +1572,7 @@ impl SyncEngine {
                 }
                 Err(e) => tracing::debug!(
                     target: "confed::sync",
-                    user = %id, error = %e,
+                    user = %id, error = %with_causes(&e),
                     "could not resolve a mention; its block stays as Confluence markup"
                 ),
             }

@@ -8,8 +8,9 @@
 use crate::cli::CloneArgs;
 use crate::commands::init::{self, Borrowed, Connected, InitInput, Known};
 use crate::context::Context;
-use crate::output::{plural, Output};
+use crate::output::{plural, Failure, Output};
 use crate::prompt;
+use anyhow::Context as _;
 use confed_api::Space;
 use confed_core::config::{self, Source};
 use confed_core::error::{ConfedError, ExitCode, Result};
@@ -130,7 +131,7 @@ fn all_root(ctx: &Context, args: &CloneArgs) -> PathBuf {
 /// # Errors
 ///
 /// Returns an error when the credential is refused, or the space cannot be downloaded.
-pub async fn run(ctx: &mut Context, args: &CloneArgs, input: InitInput) -> Result<Output> {
+pub async fn run(ctx: &mut Context, args: &CloneArgs, input: InitInput) -> anyhow::Result<Output> {
     if args.all {
         return run_all(ctx, args, input).await;
     }
@@ -140,7 +141,8 @@ pub async fn run(ctx: &mut Context, args: &CloneArgs, input: InitInput) -> Resul
         return Err(ConfedError::state_with_hint(
             format!("{} already exists and is not empty", dir.display()),
             "choose another directory, or run `confed init` inside the existing one",
-        ));
+        )
+        .into());
     }
 
     let init_output = init::initialize(ctx, &args.init, input, &dir).await?;
@@ -150,7 +152,10 @@ pub async fn run(ctx: &mut Context, args: &CloneArgs, input: InitInput) -> Resul
     let engine = ctx.engine(client)?;
     let ws = ctx.workspace_mut()?;
     let _lock = ws.lock()?;
-    let pull = engine.pull(ws, &PullOptions::everything()).await?;
+    let pull = engine
+        .pull(ws, &PullOptions::everything())
+        .await
+        .context("pulling pages")?;
 
     let mut human = init_output.human.clone();
     let _ = writeln!(
@@ -161,7 +166,7 @@ pub async fn run(ctx: &mut Context, args: &CloneArgs, input: InitInput) -> Resul
     );
 
     Ok(Output::new(
-        json!({ "init": init_output.result, "scope": scope, "pull": serde_json::to_value(&pull)? }),
+        json!({ "init": init_output.result, "scope": scope, "pull": serde_json::to_value(&pull).context("writing the result as JSON")? }),
         human,
     )
     .warn_all(init_output.warnings)
@@ -214,7 +219,7 @@ struct Entry {
     key: String,
     name: String,
     dir: PathBuf,
-    outcome: Result<(Status, usize)>,
+    outcome: std::result::Result<(Status, usize), Failure>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -241,12 +246,23 @@ impl Status {
     clippy::too_many_lines,
     reason = "one step after another, each undone by the next failure"
 )]
-async fn run_all(ctx: &mut Context, args: &CloneArgs, mut input: InitInput) -> Result<Output> {
+async fn run_all(
+    ctx: &mut Context,
+    args: &CloneArgs,
+    mut input: InitInput,
+) -> anyhow::Result<Output> {
     let root = all_root(ctx, args);
 
     let connected = init::connect(ctx, &input).await?;
     input.flavor_hint = Some(connected.flavor);
-    let (chosen, unknown) = choose(connected.client.list_spaces(None).await?, args);
+    let (chosen, unknown) = choose(
+        connected
+            .client
+            .list_spaces(None)
+            .await
+            .context("listing spaces")?,
+        args,
+    );
 
     let announce = crate::progress::TerminalProgress::should_show(
         ctx.global.silent,
@@ -261,7 +277,9 @@ async fn run_all(ctx: &mut Context, args: &CloneArgs, mut input: InitInput) -> R
         if announce {
             eprintln!("[{}/{}] {key}", index + 1, chosen.len());
         }
-        let outcome = clone_one(ctx, args, &input, &connected, &key, &dir, &mut warnings).await;
+        let outcome = clone_one(ctx, args, &input, &connected, &key, &dir, &mut warnings)
+            .await
+            .map_err(Failure::of);
         entries.push(Entry {
             key,
             name: space.name.clone(),
@@ -273,9 +291,9 @@ async fn run_all(ctx: &mut Context, args: &CloneArgs, mut input: InitInput) -> R
         entries.push(Entry {
             dir: root.join(confed_core::instance::default_dir(&key)),
             name: String::new(),
-            outcome: Err(ConfedError::NotFound(format!(
+            outcome: Err(Failure::from(ConfedError::NotFound(format!(
                 "space {key} is not visible to this account"
-            ))),
+            )))),
             key,
         });
     }
@@ -324,7 +342,7 @@ async fn run_all(ctx: &mut Context, args: &CloneArgs, mut input: InitInput) -> R
         .map(|entry| {
             let (status, pages, error, code) = match &entry.outcome {
                 Ok((status, pages)) => (status.as_str(), Some(*pages), None, None),
-                Err(e) => ("failed", None, Some(error_text(e)), Some(e.code())),
+                Err(e) => ("failed", None, Some(error_text(e)), Some(e.entry.code)),
             };
             json!({
                 "key": entry.key,
@@ -400,7 +418,7 @@ async fn clone_one(
     key: &str,
     dir: &Path,
     warnings: &mut Vec<String>,
-) -> Result<(Status, usize)> {
+) -> anyhow::Result<(Status, usize)> {
     let elsewhere = format!("move it, or leave the space out with --exclude {key}");
     let status = if dir.join(STATE_DB_FILENAME).exists() {
         let ws = Workspace::open(dir)?;
@@ -409,14 +427,16 @@ async fn clone_one(
             return Err(ConfedError::state_with_hint(
                 format!("{} is already a workspace for space {bound}", dir.display()),
                 elsewhere,
-            ));
+            )
+            .into());
         }
         if let Some(url) = ws.base_url()? {
             if !init::same_instance(&url, &input.base_url) {
                 return Err(ConfedError::state_with_hint(
                     format!("{} is a workspace on {url}", dir.display()),
                     elsewhere,
-                ));
+                )
+                .into());
             }
         }
         if !args.pull {
@@ -428,7 +448,8 @@ async fn clone_one(
         return Err(ConfedError::state_with_hint(
             format!("{} exists and is not empty", dir.display()),
             elsewhere,
-        ));
+        )
+        .into());
     } else {
         let mut input = input.clone();
         input.space = Some(key.to_string());
@@ -444,7 +465,10 @@ async fn clone_one(
     let engine = ctx.engine(connected.client.clone())?;
     let ws = ctx.workspace_mut()?;
     let _lock = ws.lock()?;
-    let pull = engine.pull(ws, &PullOptions::everything()).await?;
+    let pull = engine
+        .pull(ws, &PullOptions::everything())
+        .await
+        .context("pulling pages")?;
     warnings.extend(pull.warnings.iter().map(|w| format!("{key}: {w}")));
     if status == Status::Pulled {
         let rules = crate::commands::agent_docs::sync_rules_after(ctx.workspace()?);
@@ -455,7 +479,8 @@ async fn clone_one(
             "{} left conflict markers; edit them in {}, then run `confed resolve <page>`",
             plural(pull.conflicted.len(), "page", "pages"),
             dir.display()
-        )));
+        ))
+        .into());
     }
     Ok((status, ctx.workspace()?.state().all_pages()?.len()))
 }
@@ -465,10 +490,11 @@ fn is_occupied(dir: &Path) -> bool {
 }
 
 /// A failure as one line: the message, and what to do about it.
-fn error_text(e: &ConfedError) -> String {
-    match e.hint() {
-        Some(hint) => format!("{e} ({hint})"),
-        None => e.to_string(),
+fn error_text(e: &Failure) -> String {
+    let message = e.entry.message.clone();
+    match &e.entry.hint {
+        Some(hint) => format!("{message} ({hint})"),
+        None => message,
     }
 }
 

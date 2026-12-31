@@ -9,7 +9,7 @@
 //! These functions are synchronous and call into the platform keyring, so they
 //! must run *before* the async runtime is entered.
 
-use crate::error::{ConfedError, Result};
+use crate::error::{with_causes, ConfedError, Result};
 use confed_api::{Auth, Flavor, Secret};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::fmt::Write as _;
@@ -180,8 +180,10 @@ impl SessionStore {
         } else {
             create_private(&path)?;
         }
-        let conn = Connection::open(&path)
-            .map_err(|e| ConfedError::Other(format!("could not open {}: {e}", path.display())))?;
+        let conn = Connection::open(&path).map_err(|source| ConfedError::OpenDatabase {
+            path: path.clone(),
+            source,
+        })?;
         conn.execute_batch(SCHEMA)?;
         // A token without a user has its own keyring entry (ADR-0013#d186)
         let has_account = conn
@@ -342,9 +344,10 @@ impl SessionStore {
             Ok(Some(secret)) => secret,
             other => fallback_secret.ok_or_else(|| {
                 ConfedError::Auth(format!(
-                    "the stored credential could not be read ({}), so there is nothing to move;                      pass --token or set CONFED_TOKEN to supply it",
+                    "the stored credential could not be read ({}), so there is nothing to move; \
+                     pass --token or set CONFED_TOKEN to supply it",
                     match other {
-                        Err(e) => e.to_string(),
+                        Err(e) => with_causes(&e),
                         _ => "nothing was stored".to_string(),
                     }
                 ))

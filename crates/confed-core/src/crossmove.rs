@@ -23,7 +23,7 @@
 //!   step asking the server or the disk what is already done rather than
 //!   assuming.
 
-use crate::error::{ConfedError, Result};
+use crate::error::{with_causes, ConfedError, Result};
 use crate::frontmatter;
 use crate::instance::{Instance, Step};
 use crate::paths;
@@ -1450,13 +1450,13 @@ pub async fn execute(
             _ => Ok(()),
         };
         if let Err(e) = result {
+            let said = with_causes(&e);
             let plan_now = serde_json::to_value(&*plan).unwrap_or_default();
-            if let Err(journal) =
-                instance.journal_fail_with_plan(journal_id, &e.to_string(), &plan_now)
-            {
+            if let Err(journal) = instance.journal_fail_with_plan(journal_id, &said, &plan_now) {
                 return Err(ConfedError::Other(format!(
-                    "{e}; and the move journal could not record it ({journal}), so `confed \
-                     instance resume` may not know how far the move got"
+                    "{said}; and the move journal could not record it ({}), so `confed \
+                     instance resume` may not know how far the move got",
+                    with_causes(&journal)
                 )));
             }
             return Err(e);

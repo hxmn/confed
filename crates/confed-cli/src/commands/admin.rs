@@ -14,12 +14,13 @@ use crate::cli::{AdminCommand, AdminGroupCommand, AdminPermsCommand, AdminUserCo
 use crate::context::Context;
 use crate::output::{ErrorEntry, Output};
 use crate::pageref::{self, UrlRef};
+use anyhow::Context as _;
 use confed_api::{
     AdminClient, ConfluenceClient, Group, NewUser, Principal, PrincipalKind, RoleAssignment,
     RoleMode, Secret, SpaceOperation, SpacePermission, Subject, User, UserUpdate,
 };
 use confed_core::config;
-use confed_core::error::{ConfedError, ExitCode, Result};
+use confed_core::error::{with_causes, ConfedError, ExitCode, Result};
 use serde_json::{json, Value};
 use std::fmt::Write;
 use std::sync::Arc;
@@ -53,7 +54,7 @@ pub fn prepare(ctx: &mut Context) -> Result<()> {
 ///
 /// Returns an error when the server cannot be reached, refuses, or its flavor has no
 /// such operation.
-pub async fn run(ctx: &mut Context, command: &AdminCommand) -> Result<Output> {
+pub async fn run(ctx: &mut Context, command: &AdminCommand) -> anyhow::Result<Output> {
     let action = command.action();
     match command {
         AdminCommand::User(c) => user(ctx, action, c).await,
@@ -63,7 +64,11 @@ pub async fn run(ctx: &mut Context, command: &AdminCommand) -> Result<Output> {
 }
 
 #[expect(clippy::too_many_lines, reason = "one arm per subcommand")]
-async fn user(ctx: &mut Context, action: &str, command: &AdminUserCommand) -> Result<Output> {
+async fn user(
+    ctx: &mut Context,
+    action: &str,
+    command: &AdminUserCommand,
+) -> anyhow::Result<Output> {
     match command {
         AdminUserCommand::Create {
             username,
@@ -88,7 +93,7 @@ async fn user(ctx: &mut Context, action: &str, command: &AdminUserCommand) -> Re
                 return Err(ConfedError::usage_with_hint(
                     format!("no password for {username}"),
                     "pass --password-stdin and the password on stdin, or --notify to e-mail a link to set one",
-                ));
+                ).into());
             };
             let new = NewUser {
                 username: username.clone(),
@@ -104,7 +109,10 @@ async fn user(ctx: &mut Context, action: &str, command: &AdminUserCommand) -> Re
                     &[format!("create user {username} ({full_name}, {email})")],
                 ));
             }
-            let created = admin(&client)?.create_user(&new).await?;
+            let created = admin(&client)?
+                .create_user(&new)
+                .await
+                .context("creating the user")?;
             let mut human = format!("Created user {username}.\n");
             if *notify {
                 let _ = writeln!(human, "{email} gets a link to set a password.");
@@ -137,7 +145,10 @@ async fn user(ctx: &mut Context, action: &str, command: &AdminUserCommand) -> Re
                 full_name: full_name.clone(),
                 email: email.clone(),
             };
-            admin(&client)?.update_user(username, &update).await?;
+            admin(&client)?
+                .update_user(username, &update)
+                .await
+                .context("changing the user")?;
             Ok(done(
                 action,
                 json!({ "username": username }),
@@ -153,7 +164,10 @@ async fn user(ctx: &mut Context, action: &str, command: &AdminUserCommand) -> Re
                 cloud_refuses_users(&client, "disable or enable a user")?;
                 return Ok(planned(action, &[format!("{verb} user {username}")]));
             }
-            admin(&client)?.set_user_enabled(username, enable).await?;
+            admin(&client)?
+                .set_user_enabled(username, enable)
+                .await
+                .context("enabling or disabling the user")?;
             Ok(done(
                 action,
                 json!({ "username": username }),
@@ -169,7 +183,10 @@ async fn user(ctx: &mut Context, action: &str, command: &AdminUserCommand) -> Re
             if !confirmed(ctx, &format!("Delete user {username}?"))? {
                 return Ok(cancelled(action));
             }
-            admin(&client)?.delete_user(username).await?;
+            admin(&client)?
+                .delete_user(username)
+                .await
+                .context("deleting the user")?;
             Ok(done(
                 action,
                 json!({ "username": username }),
@@ -216,12 +233,19 @@ fn read_password_line() -> Result<Secret> {
 }
 
 #[expect(clippy::too_many_lines, reason = "one arm per subcommand")]
-async fn group(ctx: &mut Context, action: &str, command: &AdminGroupCommand) -> Result<Output> {
+async fn group(
+    ctx: &mut Context,
+    action: &str,
+    command: &AdminGroupCommand,
+) -> anyhow::Result<Output> {
     let client = ctx.build_client()?;
     match command {
         AdminGroupCommand::List { matching, limit } => {
             let fetch = if matching.is_some() { None } else { *limit };
-            let mut groups = admin(&client)?.list_groups(fetch).await?;
+            let mut groups = admin(&client)?
+                .list_groups(fetch)
+                .await
+                .context("listing groups")?;
             if let Some(text) = matching {
                 let wanted = text.to_lowercase();
                 groups.retain(|g| g.name.to_lowercase().contains(&wanted));
@@ -269,7 +293,7 @@ async fn group(ctx: &mut Context, action: &str, command: &AdminGroupCommand) -> 
             if *dry_run {
                 // A member listing answers only for a group that exists (SPEC-0001#s14)
                 match admin(&client)?.group_members(name, Some(1)).await {
-                    Ok(_) => return Err(exists(name)),
+                    Ok(_) => return Err(exists(name).into()),
                     Err(confed_api::ApiError::NotFound(_)) => {}
                     Err(e) => return Err(e.into()),
                 }
@@ -288,7 +312,7 @@ async fn group(ctx: &mut Context, action: &str, command: &AdminGroupCommand) -> 
             }
             let created = match admin(&client)?.create_group(name).await {
                 Ok(created) => created,
-                Err(confed_api::ApiError::Conflict(_)) => return Err(exists(name)),
+                Err(confed_api::ApiError::Conflict(_)) => return Err(exists(name).into()),
                 Err(e) => return Err(e.into()),
             };
             let mut result =
@@ -313,7 +337,10 @@ async fn group(ctx: &mut Context, action: &str, command: &AdminGroupCommand) -> 
             )? {
                 return Ok(cancelled(action));
             }
-            admin(&client)?.delete_group(name).await?;
+            admin(&client)?
+                .delete_group(name)
+                .await
+                .context("deleting the group")?;
             Ok(done(
                 action,
                 json!({ "group": { "name": name } }),
@@ -321,7 +348,10 @@ async fn group(ctx: &mut Context, action: &str, command: &AdminGroupCommand) -> 
             ))
         }
         AdminGroupCommand::Members { name, limit } => {
-            let members = admin(&client)?.group_members(name, *limit).await?;
+            let members = admin(&client)?
+                .group_members(name, *limit)
+                .await
+                .context("listing the members of the group")?;
             let mut human = String::new();
             for m in &members {
                 let _ = writeln!(
@@ -569,7 +599,7 @@ impl Membership {
             let _ = writeln!(human, "kept    {user} ({why})");
         }
         for (user, e) in &self.failed {
-            let _ = writeln!(human, "failed  {user}: {e}");
+            let _ = writeln!(human, "failed  {user}: {}", with_causes(e));
         }
         let names: Vec<String> = self.members.iter().filter_map(user_arg).collect();
         let _ = match names.len() {
@@ -607,10 +637,10 @@ async fn membership(
     group: &str,
     users: &[String],
     add: bool,
-) -> Result<Output> {
+) -> anyhow::Result<Output> {
     let mut done = change_members(&client, group, users, add, None).await?;
     if users.len() == 1 && !done.failed.is_empty() {
-        return Err(done.failed.remove(0).1);
+        return Err(done.failed.remove(0).1.into());
     }
     let mut result = json!({ "action": action, "dry_run": false, "group": group });
     done.report(&mut result, add);
@@ -620,7 +650,11 @@ async fn membership(
 }
 
 #[expect(clippy::too_many_lines, reason = "one arm per subcommand")]
-async fn perms(ctx: &mut Context, action: &str, command: &AdminPermsCommand) -> Result<Output> {
+async fn perms(
+    ctx: &mut Context,
+    action: &str,
+    command: &AdminPermsCommand,
+) -> anyhow::Result<Output> {
     let (subject, target) = match command {
         AdminPermsCommand::Copy {
             from,
@@ -646,14 +680,20 @@ async fn perms(ctx: &mut Context, action: &str, command: &AdminPermsCommand) -> 
     };
     let space = perms_space(ctx, target)?;
     let client = ctx.build_client()?;
-    let mode = admin(&client)?.space_role_mode().await?;
+    let mode = admin(&client)?
+        .space_role_mode()
+        .await
+        .context("asking how the site grants access")?;
     match command {
         AdminPermsCommand::List { only, compact, .. } => {
             let only = only.as_deref().map(parse_subject).transpose()?;
             let (mut permissions, mut assignments) =
                 space_grants(admin(&client)?, mode, &space).await?;
             let roles = if mode.assigns_roles() {
-                admin(&client)?.space_roles(&space).await?
+                admin(&client)?
+                    .space_roles(&space)
+                    .await
+                    .context("listing the roles of the space")?
             } else {
                 Vec::new()
             };
@@ -722,7 +762,10 @@ async fn perms(ctx: &mut Context, action: &str, command: &AdminPermsCommand) -> 
         }
         AdminPermsCommand::Roles { .. } => {
             require_roles(mode, "list space roles")?;
-            let roles = admin(&client)?.space_roles(&space).await?;
+            let roles = admin(&client)?
+                .space_roles(&space)
+                .await
+                .context("listing the roles of the space")?;
             let mut human = String::new();
             for r in &roles {
                 let _ = writeln!(
@@ -749,7 +792,10 @@ async fn perms(ctx: &mut Context, action: &str, command: &AdminPermsCommand) -> 
             let who = parse_subject(subject)?;
             if let Some(role) = role {
                 require_roles(mode, "assign a space role")?;
-                let roles = admin(&client)?.space_roles(&space).await?;
+                let roles = admin(&client)?
+                    .space_roles(&space)
+                    .await
+                    .context("listing the roles of the space")?;
                 let found = roles
                     .iter()
                     .find(|r| r.id == *role || r.name.eq_ignore_ascii_case(role))
@@ -833,7 +879,8 @@ async fn perms(ctx: &mut Context, action: &str, command: &AdminPermsCommand) -> 
                 require_roles(mode, "take a space role away")?;
                 let holds = admin(&client)?
                     .space_role_assignments(&space)
-                    .await?
+                    .await
+                    .context("listing who holds a role in the space")?
                     .iter()
                     .any(|a| is_subject(&a.principal, &who) && !a.role_id.is_empty());
                 if !holds {
@@ -852,7 +899,10 @@ async fn perms(ctx: &mut Context, action: &str, command: &AdminPermsCommand) -> 
                 if !confirmed(ctx, &format!("Take {who}'s role in {space} away?"))? {
                     return Ok(cancelled(action));
                 }
-                admin(&client)?.set_space_role(&space, &who, None).await?;
+                admin(&client)?
+                    .set_space_role(&space, &who, None)
+                    .await
+                    .context("removing the role")?;
                 return Ok(done(
                     action,
                     json!({ "space": space, "subject": subject, "role": Value::Null }),
@@ -873,7 +923,8 @@ async fn perms(ctx: &mut Context, action: &str, command: &AdminPermsCommand) -> 
             }
             admin(&client)?
                 .revoke_space_permissions(&space, &who, &operations)
-                .await?;
+                .await
+                .context("revoking permissions")?;
             let held = held_now(&client, &space, &who).await?;
             Ok(done(
                 action,
@@ -902,12 +953,13 @@ async fn copy(
     only: Option<Subject>,
     grantee: Option<Subject>,
     dry_run: bool,
-) -> Result<Output> {
+) -> anyhow::Result<Output> {
     if from.eq_ignore_ascii_case(to) && grantee.is_none() {
         return Err(ConfedError::usage_with_hint(
             format!("--from and --to both name {from}: every subject holds there what it holds"),
             "name another space, or one subject with --subject and another with --as",
-        ));
+        )
+        .into());
     }
     let client = ctx.build_client()?;
     if let Some(subject) = &grantee {
@@ -924,7 +976,7 @@ async fn copy(
     };
     let mut copied = copy_permissions(&client, &request).await?;
     if only.is_some() && !copied.failed.is_empty() {
-        return Err(copied.failed.remove(0));
+        return Err(copied.failed.remove(0).into());
     }
 
     let mut result = json!({ "action": action, "dry_run": dry_run });
@@ -1385,7 +1437,7 @@ pub(crate) async fn copy_permissions(
             let _ = writeln!(human, "  now holds: {}", list_operations(&held));
         }
         if let Some(e) = item.error {
-            let _ = writeln!(human, "  failed: {e}");
+            let _ = writeln!(human, "  failed: {}", with_causes(&e));
             failed.push(e);
         }
         copied.push(entry);
