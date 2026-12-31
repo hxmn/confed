@@ -9,22 +9,45 @@ use std::path::PathBuf;
 #[command(
     name = "confed",
     version,
+    long_version = crate::build::VERSION_TEXT.as_str(),
     about = "Offline-first Confluence editor: sync a space to Markdown files",
     long_about = "confed mirrors a Confluence space into Markdown files and moves changes \
                   between disk and server with a git-like command model.\n\n\
                   Every parameter resolves in this order: CLI flag, CONFED_* environment \
                   variable, stored config from `confed init`, then an interactive prompt \
                   (only when stdin is a terminal).",
-    propagate_version = true
+    propagate_version = true,
+    arg_required_else_help = true
 )]
 pub struct Cli {
+    /// Questions about confed itself, asked without a command.
+    #[command(flatten)]
+    pub about: AboutArgs,
+
     /// The options every command takes.
     #[command(flatten)]
     pub global: GlobalArgs,
 
     /// What to do.
     #[command(subcommand)]
-    pub command: Command,
+    pub command: Option<Command>,
+}
+
+/// Flags that ask about confed itself and stand in for a command.
+#[derive(Args, Debug, Clone, Copy, Default)]
+pub struct AboutArgs {
+    /// Print the release notes of this version.
+    #[arg(long)]
+    pub changelog: bool,
+
+    /// Print the release notes of every version.
+    #[arg(long, conflicts_with = "changelog")]
+    pub full_changelog: bool,
+
+    /// Print the whole specification for agents: the rules of a workspace,
+    /// then every command with its flags.
+    #[arg(long, conflicts_with_all = ["changelog", "full_changelog"])]
+    pub agents_help: bool,
 }
 
 /// The options every command takes.
@@ -1825,7 +1848,7 @@ mod tests {
         let cli = Cli::try_parse_from(["confed", "status", "--json", "--space", "DOCS"]).unwrap();
         assert!(cli.global.json);
         assert_eq!(cli.global.space_flag(), Some("DOCS"));
-        assert_eq!(cli.command.name(), "status");
+        assert_eq!(cli.command.unwrap().name(), "status");
     }
 
     #[test]
@@ -1837,7 +1860,7 @@ mod tests {
     #[test]
     fn push_preview_is_an_alias_for_dry_run() {
         let cli = Cli::try_parse_from(["confed", "push", "--preview"]).unwrap();
-        match cli.command {
+        match cli.command.unwrap() {
             Command::Push(args) => assert!(args.dry_run),
             other => panic!("expected push, got {other:?}"),
         }
@@ -1847,7 +1870,7 @@ mod tests {
     fn pull_takes_paths_and_scope_filters() {
         let cli =
             Cli::try_parse_from(["confed", "pull", "Handbook/**", "--label", "runbook"]).unwrap();
-        match cli.command {
+        match cli.command.unwrap() {
             Command::Pull(args) => {
                 assert_eq!(args.paths, ["Handbook/**"]);
                 assert_eq!(args.label.as_deref(), Some("runbook"));
@@ -1864,7 +1887,7 @@ mod tests {
     #[test]
     fn the_tui_is_a_subcommand_like_any_other() {
         let cli = Cli::try_parse_from(["confed", "tui"]).unwrap();
-        assert_eq!(cli.command.name(), "tui");
+        assert_eq!(cli.command.unwrap().name(), "tui");
     }
 
     #[test]
@@ -1881,10 +1904,10 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(cli.global.space, ["DOCS", "ENG", "OPS"]);
-        assert_eq!(cli.command.name(), "instance");
+        assert_eq!(cli.command.unwrap().name(), "instance");
         let cli = Cli::try_parse_from(["confed", "instance", "mv", "DOCS:a.md", "ENG:", "--root"])
             .unwrap();
-        match cli.command {
+        match cli.command.unwrap() {
             Command::Instance(InstanceCommand::Mv(args)) => {
                 assert_eq!(args.destination(), "ENG:");
                 assert_eq!(args.sources(), ["DOCS:a.md"]);
@@ -1903,7 +1926,7 @@ mod tests {
         let cli = Cli::try_parse_from(["confed", "admin", "perms", "list", "--space", "DOCS"]);
         assert_eq!(cli.unwrap().global.space_flag(), Some("DOCS"));
         let cli = Cli::try_parse_from(["confed", "admin", "perms", "list", "DOCS:"]).unwrap();
-        match cli.command {
+        match cli.command.unwrap() {
             Command::Admin(AdminCommand::Perms(AdminPermsCommand::List { target, .. })) => {
                 assert_eq!(target.as_deref(), Some("DOCS:"));
             }
@@ -1976,7 +1999,7 @@ mod tests {
             "group:a=group:b",
             "--create-groups",
         ];
-        match parse(&all).unwrap().command {
+        match parse(&all).unwrap().command.unwrap() {
             Command::Instance(InstanceCommand::Create(args)) => {
                 assert_eq!(args.permissions_from.as_deref(), Some("DOCS"));
                 assert_eq!(args.map, ["group:a=group:b"]);

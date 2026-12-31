@@ -5,6 +5,7 @@
 //! live in `confed-tui` and build on the [`context`], [`output`] and
 //! [`commands`] here.
 
+pub mod build;
 pub mod changelog;
 pub mod cli;
 pub mod commands;
@@ -16,7 +17,7 @@ pub mod prompt;
 
 use anyhow::Context as _;
 use clap::{CommandFactory, Parser};
-use cli::{Cli, Command, GlobalArgs};
+use cli::{AboutArgs, Cli, Command, GlobalArgs};
 use confed_core::error::{ConfedError, Result};
 use confed_core::interrupt::Interrupt;
 use confed_core::workspace::Workspace;
@@ -59,13 +60,13 @@ pub fn main(views: Views) -> std::process::ExitCode {
                  keep the elements that match: 'permissions[subject.name=writers].operation'",
             );
             let failure = Failure::from(error);
-            output::emit_error(cli.command.name(), &failure, true, 0);
+            output::emit_error(name_of(&cli), &failure, true, 0);
             return std::process::ExitCode::from(failure.exit.as_u8());
         }
     }
 
     let started = Instant::now();
-    let command_name = cli.command.name();
+    let command_name = name_of(&cli);
     let json = cli.global.json;
     let select = cli.global.select.clone();
 
@@ -111,6 +112,10 @@ fn usage_error(error: &clap::Error) -> std::process::ExitCode {
         error.kind(),
         ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
     );
+    if error.kind() == ErrorKind::DisplayVersion && (json_flag || json_env) {
+        output::emit("version", &commands::version::this_build(), true, None, 0);
+        return std::process::ExitCode::SUCCESS;
+    }
     if informational || !(json_flag || json_env) {
         error.exit();
     }
@@ -135,8 +140,41 @@ fn usage_error(error: &clap::Error) -> std::process::ExitCode {
     std::process::ExitCode::from(failure.exit.as_u8())
 }
 
+fn name_of(cli: &Cli) -> &'static str {
+    match &cli.command {
+        _ if cli.about.agents_help => "commands",
+        _ if cli.about.changelog || cli.about.full_changelog => "version",
+        Some(command) => command.name(),
+        None => "confed",
+    }
+}
+
 fn run(cli: Cli, views: Views) -> anyhow::Result<Output> {
-    let Cli { global, command } = cli;
+    let Cli {
+        about,
+        global,
+        command,
+    } = cli;
+
+    match about {
+        AboutArgs {
+            agents_help: true, ..
+        } => return commands::command_tree::agents_help(global.flavor.as_deref()),
+        AboutArgs {
+            changelog: false,
+            full_changelog: false,
+            ..
+        } => {}
+        AboutArgs { full_changelog, .. } => {
+            return Ok(commands::version::release_notes(full_changelog))
+        }
+    }
+    let command = command.ok_or_else(|| {
+        ConfedError::usage_with_hint(
+            "no command was given",
+            "run `confed --help` for the commands and their flags",
+        )
+    })?;
 
     match &command {
         Command::Completion(args) => return commands::completion::run(args),

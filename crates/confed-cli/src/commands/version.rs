@@ -3,6 +3,7 @@
 //! Needs neither a workspace nor credentials: an agent that finds an unfamiliar
 //! confed must be able to ask what it is before doing anything else.
 
+use crate::build;
 use crate::changelog::{self, Release};
 use crate::cli::VersionArgs;
 use crate::output::{Output, JSON_SCHEMA_VERSION};
@@ -18,31 +19,14 @@ use std::fmt::Write as _;
 pub fn run(args: &VersionArgs) -> anyhow::Result<Output> {
     let releases = selected_releases(args)?;
 
-    let result = json!({
-        "version": changelog::VERSION,
-        "json_schema": JSON_SCHEMA_VERSION,
-        "state_schema": confed_core::state::SCHEMA_VERSION,
-        "changelog": releases,
-    });
-
-    let mut human = format!("confed {}\n", changelog::VERSION);
-    let _ = writeln!(human, "json envelope schema {JSON_SCHEMA_VERSION}");
-    let _ = writeln!(
-        human,
-        ".state.db schema {}",
-        confed_core::state::SCHEMA_VERSION
-    );
+    let mut output = this_build();
+    output.result["changelog"] = json!(releases);
 
     if args.changelog {
-        for release in &releases {
-            let _ = write!(human, "\n{}\n", heading(release));
-            if !release.notes.is_empty() {
-                let _ = writeln!(human, "\n{}", release.notes);
-            }
-        }
+        output.human.push('\n');
+        output.human.push_str(&notes_of(&releases));
     }
 
-    let mut output = Output::new(result, human);
     if args.changelog && releases.is_empty() {
         output = output.warn(match &args.since {
             Some(since) => format!("nothing newer than {since} is recorded in this build"),
@@ -53,6 +37,53 @@ pub fn run(args: &VersionArgs) -> anyhow::Result<Output> {
         });
     }
     Ok(output)
+}
+
+/// What this binary is: its versions, and what it was built from.
+#[must_use]
+pub fn this_build() -> Output {
+    let result = json!({
+        "version": changelog::VERSION,
+        "commit": build::COMMIT,
+        "built": build::built(),
+        "rustc": build::RUSTC,
+        "json_schema": JSON_SCHEMA_VERSION,
+        "state_schema": confed_core::state::SCHEMA_VERSION,
+        "changelog": [],
+    });
+    let human = format!(
+        "confed {}\njson envelope schema {JSON_SCHEMA_VERSION}\n.state.db schema {}\n",
+        *build::VERSION_TEXT,
+        confed_core::state::SCHEMA_VERSION
+    );
+    Output::new(result, human)
+}
+
+/// `confed --changelog` and `confed --full-changelog`: the notes alone.
+#[must_use]
+pub fn release_notes(full: bool) -> Output {
+    let releases: Vec<Release> = changelog::releases()
+        .into_iter()
+        .filter(|r| full || r.version == changelog::VERSION)
+        .collect();
+    let mut output = this_build();
+    output.human = notes_of(&releases);
+    output.result["changelog"] = json!(releases);
+    output
+}
+
+fn notes_of(releases: &[Release]) -> String {
+    let mut text = String::new();
+    for release in releases {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        let _ = writeln!(text, "{}", heading(release));
+        if !release.notes.is_empty() {
+            let _ = writeln!(text, "\n{}", release.notes);
+        }
+    }
+    text
 }
 
 /// The notes for this build, or every release after the `--since` version.
@@ -155,5 +186,27 @@ mod tests {
             .map(|r| r["version"].as_str().unwrap())
             .collect();
         assert!(versions.contains(&changelog::VERSION), "{versions:?}");
+    }
+
+    #[test]
+    fn the_version_says_what_it_was_built_from() {
+        let text = &*build::VERSION_TEXT;
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], changelog::VERSION);
+        assert!(lines[1].starts_with("commit:  "), "{text}");
+        assert!(lines[2].starts_with("built:   20"), "{text}");
+        assert!(lines[3].starts_with("rustc:   rustc "), "{text}");
+    }
+
+    #[test]
+    fn the_changelog_flags_print_one_release_or_all() {
+        let current = release_notes(false);
+        assert!(current.human.starts_with("## "), "{}", current.human);
+        assert_eq!(current.result["changelog"].as_array().unwrap().len(), 1);
+
+        let all = release_notes(true);
+        let count = all.result["changelog"].as_array().unwrap().len();
+        assert_eq!(count, changelog::releases().len());
+        assert!(all.human.contains(current.human.trim_end()));
     }
 }

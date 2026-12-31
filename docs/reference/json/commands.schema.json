@@ -4,9 +4,15 @@
   "title": "confed commands result",
   "description": "The `result` of `confed commands --json`: every command with its arguments and flags, read off the command-line definition of the binary that prints it. `confed commands admin perms` gives the one command named, with those below it.",
   "type": "object",
-  "required": ["version", "global_flags", "commands"],
+  "required": ["version", "flags", "global_flags", "commands"],
   "properties": {
     "version": { "type": "string", "description": "The binary's release." },
+    "contract": { "type": "string", "description": "Only with `confed --agents-help`: the rules for working in a workspace, as Markdown, with `<base url>` and `<KEY>` for the workspace's own." },
+    "flags": {
+      "type": "array",
+      "description": "The flags that stand in for a command: `confed --changelog`.",
+      "items": { "$ref": "#/$defs/flag" }
+    },
     "global_flags": {
       "type": "array",
       "description": "The flags every command takes, before or after it.",

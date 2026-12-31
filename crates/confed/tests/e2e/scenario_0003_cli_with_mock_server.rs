@@ -1442,11 +1442,34 @@ async fn help_and_a_bare_invocation_behave_like_a_normal_cli() {
 
     let output = run(confed(dir.path(), &["--version"]));
     assert_eq!(exit_code(&output), 0);
-    assert!(
-        stdout(&output).starts_with("confed "),
-        "{}",
-        stdout(&output)
-    );
+    let text = stdout(&output);
+    for start in ["confed ", "commit:  ", "built:   ", "rustc:   "] {
+        assert!(text.lines().any(|l| l.starts_with(start)), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn flags_about_confed_need_no_command() {
+    let dir = tempfile::tempdir().unwrap();
+    for (flag, command) in [
+        ("--version", "version"),
+        ("--changelog", "version"),
+        ("--full-changelog", "version"),
+        ("--agents-help", "commands"),
+    ] {
+        let output = run(confed(dir.path(), &[flag, "--json"]));
+        assert_eq!(exit_code(&output), 0, "{flag}: {}", stderr(&output));
+        let value = envelope(&output, command).unwrap();
+        schema::check_result(command, &value["result"]).unwrap();
+
+        let output = run(confed(dir.path(), &[flag]));
+        assert_eq!(exit_code(&output), 0, "{flag}: {}", stderr(&output));
+        assert!(!stdout(&output).is_empty(), "{flag}");
+    }
+
+    let output = run(confed(dir.path(), &["--json"]));
+    assert_eq!(exit_code(&output), 2, "no command and no question");
+    envelope(&output, "confed").unwrap();
 }
 
 #[tokio::test]

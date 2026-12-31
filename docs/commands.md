@@ -1013,6 +1013,25 @@ confed export "Runbooks/**" --format html --out /tmp/runbooks
 confed export --format storage --json | jq -r '.result.exported[].out'
 ```
 
+## Flags about confed itself
+
+They stand in for a command, and need neither a workspace nor credentials. Each takes
+`--json`.
+
+| Flag | Prints |
+|---|---|
+| `--version`, `-V` | The version. The long form adds the commit, the time of the build and the compiler. |
+| `--changelog` | The release notes of this version. |
+| `--full-changelog` | The release notes of every version. |
+| `--agents-help` | Everything an agent needs, as one Markdown document: the rules of a workspace, as in its `CLAUDE.md`, then every command with its flags. `--flavor dc` gives the rules for Data Center. |
+| `--help`, `-h` | Help for people: of confed, or of the command it follows. |
+
+```bash
+confed --version
+confed --agents-help
+confed --full-changelog --json | jq -r '.result.changelog[].version'
+```
+
 ## confed version
 
 Report what this binary is, and what changed in it. Needs neither a workspace nor
@@ -1025,7 +1044,8 @@ credentials.
 
 Three versions make up the compatibility contract, and all three are reported here:
 the binary's own release, the `--json` envelope schema (`json_schema`), and the highest
-`.state.db` schema this build understands (`state_schema`).
+`.state.db` schema this build understands (`state_schema`). Beside them are the commit it
+was built from, the time of the build and the compiler (`commit`, `built`, `rustc`).
 
 ```bash
 confed version
@@ -1141,8 +1161,6 @@ Places where the accepted command line is ahead of the behaviour, or where
 - **`spaces --mine`**, **`open --space` / `--comment`**, **`comment add --editor`**,
   **`export --format pdf`** and **`config --set default-labels`** are described in
   design 04 but are not implemented.
-- **`confed --version`** prints only the binary version; `confed version` is the one
-  that reports the JSON-schema and state-schema versions too.
 - **`errors[]` entries carry `code`, `message` and `hint` only** — the `page_id` and
   `path` fields sketched in design 04 are not emitted.
 

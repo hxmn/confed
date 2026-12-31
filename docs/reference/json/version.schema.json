@@ -6,6 +6,9 @@
   "type": "object",
   "required": [
     "version",
+    "commit",
+    "built",
+    "rustc",
     "json_schema",
     "state_schema",
     "changelog"
@@ -14,6 +17,18 @@
     "version": {
       "type": "string",
       "description": "The binary's release, the same string as confed.version in the envelope."
+    },
+    "commit": {
+      "type": "string",
+      "description": "The first seven digits of the commit it was built from, or \"unknown\"."
+    },
+    "built": {
+      "type": "string",
+      "description": "When it was built, in UTC: 2026-12-09T15:35:08Z."
+    },
+    "rustc": {
+      "type": "string",
+      "description": "The compiler, as rustc --version names it."
     },
     "json_schema": {
       "type": "integer",
@@ -27,7 +42,7 @@
     },
     "changelog": {
       "type": "array",
-      "description": "Release notes, newest first. Empty unless --changelog was given: with it, the section for this build, or with --since, every release after that version.",
+      "description": "Release notes, newest first. Empty unless --changelog was given: with it, the section for this build, or with --since, every release after that version. confed --full-changelog gives every release.",
       "items": {
         "type": "object",
         "required": [

@@ -2191,3 +2191,13 @@ hint do not depend on how many there are.
 A variant of `ConfedError` stands for an exit code of the public contract, not for a
 module. [CHOICE-0002](../choices/CHOICE-0002-one-error-type-in-core.md) has the
 alternatives.
+
+### D279
+
+**A build script records the commit, the time and the compiler.** (`confed-cli/build.rs`)
+
+`confed --version` prints them. A package from crates.io has no repository, so the commit
+comes from the `.cargo_vcs_info.json` cargo puts in it; a copy of the crate inside another
+repository reports `unknown`, not that repository's commit. The script runs again after a
+commit and after a change in `confed-cli`, not after a change in another crate: the time is
+exact for a clean build only. `SOURCE_DATE_EPOCH` sets it for a reproducible one.

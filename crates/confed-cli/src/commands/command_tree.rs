@@ -7,6 +7,7 @@
 use crate::cli::{Cli, CommandsArgs};
 use crate::output::Output;
 use clap::{Arg, ArgAction, Command, CommandFactory};
+use confed_api::Flavor;
 use confed_core::error::ConfedError;
 use serde_json::{json, Value};
 use std::fmt::Write;
@@ -74,11 +75,126 @@ pub fn run(args: &CommandsArgs) -> anyhow::Result<Output> {
     Ok(Output::new(
         json!({
             "version": env!("CARGO_PKG_VERSION"),
+            "flags": root
+                .get_arguments()
+                .filter(|a| !a.is_global_set() && shown(a))
+                .map(flag)
+                .collect::<Vec<_>>(),
             "global_flags": global_flags,
             "commands": commands,
         }),
         human,
     ))
+}
+
+/// `confed --agents-help`: everything an agent needs to use confed, in one
+/// answer. The rules a workspace's `CLAUDE.md` gives, then every command.
+///
+/// # Errors
+///
+/// Returns an error when `flavor` is neither `cloud` nor `dc`.
+pub fn agents_help(flavor: Option<&str>) -> anyhow::Result<Output> {
+    let flavor = match flavor {
+        Some(name) => name
+            .parse()
+            .map_err(|_| ConfedError::usage(format!("unknown flavor `{name}`")))?,
+        None => Flavor::Cloud,
+    };
+    let name = match flavor {
+        Flavor::Cloud => "Confluence Cloud",
+        Flavor::DataCenter => "Confluence Data Center",
+    };
+    let contract = confed_core::agent_docs::render("<base url>", flavor, "<KEY>");
+    let mut output = run(&CommandsArgs { path: Vec::new() })?;
+
+    let mut human = format!(
+        "# confed for agents\n\n\
+         Two parts: the rules for working in a workspace, as `confed init` writes them into its \
+         `CLAUDE.md` and `AGENTS.md`, and every command. `<base url>` and `<KEY>` stand for the \
+         workspace's own; the rules are for {name} (`--flavor` picks the other). \
+         `--json` gives both parts as data.\n\n{}\n\n# Commands\n",
+        contract.trim_end()
+    );
+    let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
+    human.push_str("\n## Flags in place of a command\n\n");
+    flag_lines(&list(&output.result["flags"]), &mut human);
+    human.push_str("\n## Flags every command takes\n\n");
+    flag_lines(&list(&output.result["global_flags"]), &mut human);
+    for command in list(&output.result["commands"]) {
+        command_section(&command, &mut human);
+    }
+
+    output.human = human;
+    output.result["contract"] = json!(contract);
+    Ok(output)
+}
+
+fn command_section(command: &Value, out: &mut String) {
+    let list = |key: &str| command[key].as_array().cloned().unwrap_or_default();
+    if list("commands").is_empty() {
+        let _ = writeln!(
+            out,
+            "\n## {}\n\n{}",
+            command["path"].as_str().unwrap_or_default(),
+            command["about"].as_str().unwrap_or_default()
+        );
+        let args = list("args");
+        let flags = list("flags");
+        if !args.is_empty() || !flags.is_empty() {
+            out.push('\n');
+        }
+        for arg in args {
+            let name = arg["name"].as_str().unwrap_or_default();
+            let _ = writeln!(out, "- `<{name}>`{}", said_of(&arg));
+        }
+        flag_lines(&flags, out);
+    }
+    for child in list("commands") {
+        command_section(&child, out);
+    }
+}
+
+fn flag_lines(flags: &[Value], out: &mut String) {
+    for flag in flags {
+        let names: Vec<&str> = ["short", "long"]
+            .iter()
+            .filter_map(|key| flag[*key].as_str())
+            .collect();
+        let value = flag["value"]
+            .as_str()
+            .map(|name| format!(" <{name}>"))
+            .unwrap_or_default();
+        let _ = writeln!(out, "- `{}{value}`{}", names.join(", "), said_of(flag));
+    }
+}
+
+fn said_of(arg: &Value) -> String {
+    let mut out = String::new();
+    if arg["required"] == json!(true) {
+        out.push_str(" (required)");
+    }
+    if arg["multiple"] == json!(true) {
+        out.push_str(" (repeatable)");
+    }
+    if let Some(help) = arg["help"].as_str() {
+        let stop = if help.ends_with(['.', '?', '!']) {
+            ""
+        } else {
+            "."
+        };
+        let _ = write!(out, " — {help}{stop}");
+    }
+    if let Some(values) = arg["values"].as_array() {
+        let values: Vec<&str> = values.iter().filter_map(Value::as_str).collect();
+        let _ = write!(out, " One of: {}.", values.join(", "));
+    }
+    if let Some(default) = arg["default"].as_str() {
+        let _ = write!(out, " Default: {default}.");
+    }
+    if let Some(env) = arg["env"].as_str() {
+        let _ = write!(out, " Environment: `{env}`.");
+    }
+    out
 }
 
 /// Whether a subcommand is one of confed's own: clap adds `help` to each.
@@ -384,5 +500,31 @@ mod tests {
             human.contains("Every command also takes: --json"),
             "{human}"
         );
+    }
+
+    #[test]
+    fn the_agents_help_covers_every_command() {
+        let output = agents_help(None).unwrap();
+        for path in [
+            "confed pull",
+            "confed admin perms copy",
+            "confed instance mv",
+        ] {
+            assert!(output.human.contains(&format!("\n## {path}\n")), "{path}");
+        }
+        assert!(output.human.contains("Frontmatter contract"));
+        assert!(output.human.contains("- `--full-changelog`"));
+        assert!(
+            !output.human.contains("- `--help"),
+            "clap's own are left out"
+        );
+    }
+
+    #[test]
+    fn the_agents_help_is_for_the_flavor_asked_for() {
+        let of = |flavor| agents_help(flavor).unwrap().human;
+        assert!(of(None).contains("are for Confluence Cloud"));
+        assert!(of(Some("dc")).contains("are for Confluence Data Center"));
+        assert_ne!(of(None), of(Some("dc")));
     }
 }
